@@ -4683,6 +4683,11 @@ type IndexingGroup = {
     stub?: boolean;
     /** The run:: record's stored error text, for a stub row's meta line. */
     stubError?: string;
+    /** Why the run failed, in the worker's own words, for the line under a failed row
+     *  (a DRM-protected file, a damaged one...). Loaded rows take it from the failed
+     *  pass's error bubble, falling back to this run's run:: record; a stub takes it
+     *  from its record. Read only while status is 'error'. */
+    errorReason?: string;
     /** A run:: row that is live with no pass running yet: waiting in the queue. */
     queued?: boolean;
     /** How long the file took to index (ms), from the run:: record's `started` to its

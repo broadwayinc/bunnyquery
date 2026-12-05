@@ -5,7 +5,7 @@ Changes to the widget (`bunnyquery.js` / `bunnyquery.css`) and the chat engine
 
 A few notes on how to read this:
 
-- **Published vs built.** The source tree is at **1.21.15**. The latest version on npm
+- **Published vs built.** The source tree is at **1.21.17**. The latest version on npm
   when this was written is 1.21.0. Versions that never reached npm on their own: 1.6.1, 1.6.3 and 1.6.4 (their changes shipped inside 1.6.2
   and 1.7.0) and the source bumps 1.8.7, 1.9.2, 1.9.12, 1.12.0, 1.14.0-beta.0 and
   1.15.0-beta.0. Two numbers were skipped outright and exist nowhere: 1.10.9 and 1.15.3.
@@ -24,6 +24,11 @@ A few notes on how to read this:
   and the dashboard's `bunnyquery` dependency is bumped.
 
 ---
+
+## 1.21.17 (2026-12-05, not yet published)
+
+- **A failed file says why, without opening its row.** An indexing row that ends in "Indexing failed:" now shows the reason on a line under its header, in the worker's own words: a file locked by a document security (DRM) program such as Fasoo, a damaged file, a file whose name does not match its contents. Before, the reason appeared only after expanding the row, and not at all when the row's steps were not in this chat. New engine field `IndexingGroup.errorReason` (from the failed pass's error bubble, else the run's `run::` record; a record-only row takes it from the record); new `.bq-index-reason` style in `chat.css` (four lines at most, the full text as the tooltip). Same in the widget and on bunnyquery.com.
+- **The run record keeps the whole reason.** The error text the engine writes to a `run::` record is now cut at 1,000 characters instead of 300, so the advice at the end of a refusal sentence survives a long file name.
 
 ## 1.21.15 (2026-11-27, not yet published)
 

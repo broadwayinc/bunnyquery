@@ -4625,6 +4625,13 @@ import {
 
     // The file renders as a BARE storage-path markdown link, the same form the
     // uncollapsed bubble used, so a click mints a fresh temporary URL.
+    // The reason a FAILED row failed, for the line under its head; empty while the
+    // row is anything else. Mirrors agent.vue's indexGroupErrorReason.
+    function indexGroupErrorReason(group) {
+        return group.status === "error" && group.finished && !group.resolving && !group.cancelling
+            ? (group.errorReason || "") : "";
+    }
+
     function indexGroupLabel(group) {
         var nameLabel = group.path ? "[" + group.name + "](" + group.path + ")" : group.name;
         return indexGroupVerb(group) + " " + nameLabel;
@@ -5223,6 +5230,13 @@ import {
                 class: "bq-index-note is-error",
                 text: "Could not stop this file: " + group.cancelError,
             }));
+        }
+        // Why a failed file failed (a DRM-protected file, a damaged one...), in the
+        // worker's words, without opening the row.
+        // An open row whose steps are on screen already shows it in the failed step's bubble.
+        var failReason = indexGroupErrorReason(group);
+        if (failReason && !(isOpen && group.visibleMembers && group.visibleMembers.length)) {
+            el.appendChild(h("div", { class: "bq-index-note is-error bq-index-reason", title: failReason, text: failReason }));
         }
         var paging = group.path ? session.runPassPaging(group.path) : null;
         if (isOpen && session.lazyIndexRowsEnabled()) {

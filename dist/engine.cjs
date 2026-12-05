@@ -3691,8 +3691,14 @@ function overlayRunRecordVerdict(grp, rec, liveIndexKeys) {
   if (when < lastTs - 5e3) return;
   if (rec.status === "error" || rec.status === "cancelled") {
     grp.status = rec.status;
+    var recWhy = rec.status === "error" && typeof rec.error === "string" ? rec.error.trim() : "";
+    if (recWhy && (!grp.errorReason || recWhy.length > grp.errorReason.length && recWhy.indexOf(grp.errorReason) === 0)) {
+      grp.errorReason = recWhy;
+    }
+    if (rec.status === "cancelled") grp.errorReason = void 0;
   } else if (rec.status === "done") {
     grp.status = "done";
+    grp.errorReason = void 0;
   } else {
     return;
   }
@@ -3918,6 +3924,7 @@ function buildChatDisplayList(messages, opts) {
       } else {
         var last = grp.members[li].msg;
         grp.status = last.isError ? "error" : "done";
+        grp.errorReason = last.isError && typeof last.content === "string" && last.content.trim() ? last.content.trim() : void 0;
       }
     }
     var sawFirstPass = false;
@@ -4108,6 +4115,7 @@ function buildChatDisplayList(messages, opts) {
         stub: true,
         queued: waitingStub || live && !!runningKeys && !runningKeys[sp] && !runningKeys[canonIndexKey(sp)] && !runningKeys[fname] ? true : void 0,
         stubError: rec.error || (st === "error" && !rec.error ? "Indexing did not finish." : void 0),
+        errorReason: st === "error" ? typeof rec.error === "string" && rec.error.trim() || "Indexing did not finish." : void 0,
         // The stub IS the record, so a 'done' record's span is this run's.
         durationMs: st === "done" ? runRecordDurationMs(rec) : void 0,
         linked: st === "done" && rec.linked && rec.alias_of ? { original: rec.alias_of, ms: typeof rec.link_ms === "number" ? rec.link_ms : void 0 } : void 0
@@ -13173,7 +13181,7 @@ var _ChatSession = class _ChatSession {
     } catch (_e) {
     }
     msg = msg.replace(/\s+/g, " ").trim();
-    return msg ? msg.slice(0, 300) : "Indexing failed.";
+    return msg ? msg.slice(0, 1e3) : "Indexing failed.";
   }
   /** Close the records of a run whose pass settled OFF-POLL — the answer came
    *  back as history (hidden tab, dead poll, resume refetch), so none of the
@@ -13198,7 +13206,7 @@ var _ChatSession = class _ChatSession {
       if (userMsg && userMsg.isCancelled || replyMsg && replyMsg.isCancelled) {
         this._flipRunRecord(entry2, "cancelled");
       } else if (replyMsg && replyMsg.isError) {
-        var errText = typeof replyMsg.content === "string" ? replyMsg.content.replace(/\s+/g, " ").trim().slice(0, 300) : "";
+        var errText = typeof replyMsg.content === "string" ? replyMsg.content.replace(/\s+/g, " ").trim().slice(0, 1e3) : "";
         this._flipRunRecord(entry2, "error", errText || "Indexing failed.");
       } else if (replyMsg) {
         this._mintDoneMarker(entry2);

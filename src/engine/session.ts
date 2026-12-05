@@ -8430,7 +8430,7 @@ export class ChatSession {
 		var msg = '';
 		try { msg = String(getErrorMessage(response) || ''); } catch (_e) { }
 		msg = msg.replace(/\s+/g, ' ').trim();
-		return msg ? msg.slice(0, 300) : 'Indexing failed.';
+		return msg ? msg.slice(0, 1000) : 'Indexing failed.';
 	}
 
 	/** Close the records of a run whose pass settled OFF-POLL — the answer came
@@ -8458,7 +8458,7 @@ export class ChatSession {
 				this._flipRunRecord(entry, 'cancelled');
 			} else if (replyMsg && replyMsg.isError) {
 				var errText = typeof replyMsg.content === 'string'
-					? replyMsg.content.replace(/\s+/g, ' ').trim().slice(0, 300) : '';
+					? replyMsg.content.replace(/\s+/g, ' ').trim().slice(0, 1000) : '';
 				this._flipRunRecord(entry, 'error', errText || 'Indexing failed.');
 			} else if (replyMsg) {
 				this._mintDoneMarker(entry);

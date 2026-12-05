@@ -221,6 +221,11 @@ export type IndexingGroup = {
 	stub?: boolean;
 	/** The run:: record's stored error text, for a stub row's meta line. */
 	stubError?: string;
+	/** Why the run failed, in the worker's own words, for the line under a failed row
+	 *  (a DRM-protected file, a damaged one...). Loaded rows take it from the failed
+	 *  pass's error bubble, falling back to this run's run:: record; a stub takes it
+	 *  from its record. Read only while status is 'error'. */
+	errorReason?: string;
 	/** A run:: row that is live with no pass running yet: waiting in the queue. */
 	queued?: boolean;
 	/** How long the file took to index (ms), from the run:: record's `started` to its
@@ -472,8 +477,19 @@ function overlayRunRecordVerdict(
 	if (when < lastTs - 5000) return;
 	if (rec.status === 'error' || rec.status === 'cancelled') {
 		grp.status = rec.status;
+		// The record speaks when no loaded bubble did, and also when it holds MORE of the
+		// same sentence: compact history cuts a failed pass's text at 300 characters on
+		// the server, the record keeps up to 1,000, so the advice at the end of a long
+		// refusal survives on the collapsed row.
+		var recWhy = rec.status === 'error' && typeof rec.error === 'string' ? rec.error.trim() : '';
+		if (recWhy && (!grp.errorReason
+			|| (recWhy.length > grp.errorReason.length && recWhy.indexOf(grp.errorReason) === 0))) {
+			grp.errorReason = recWhy;
+		}
+		if (rec.status === 'cancelled') grp.errorReason = undefined;
 	} else if (rec.status === 'done') {
 		grp.status = 'done';
+		grp.errorReason = undefined;
 	} else {
 		return;
 	}
@@ -875,6 +891,8 @@ export function buildChatDisplayList(
 			} else {
 				var last = grp.members[li].msg;
 				grp.status = last.isError ? 'error' : 'done';
+				grp.errorReason = last.isError && typeof last.content === 'string' && last.content.trim()
+					? last.content.trim() : undefined;
 			}
 		}
 		// A group whose passes are ALL continuations began before the loaded
@@ -1232,6 +1250,8 @@ export function buildChatDisplayList(
 					&& !runningKeys[sp] && !runningKeys[canonIndexKey(sp)] && !runningKeys[fname]) ? true : undefined,
 				stubError: rec.error || (st === 'error' && !rec.error
 					? 'Indexing did not finish.' : undefined),
+				errorReason: st === 'error'
+					? ((typeof rec.error === 'string' && rec.error.trim()) || 'Indexing did not finish.') : undefined,
 				// The stub IS the record, so a 'done' record's span is this run's.
 				durationMs: st === 'done' ? runRecordDurationMs(rec) : undefined,
 				linked: st === 'done' && rec.linked && rec.alias_of

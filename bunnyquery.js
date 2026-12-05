@@ -3349,8 +3349,14 @@ Index the REMAINING windows - one record per row/item, looking at any page image
     if (when < lastTs - 5e3) return;
     if (rec.status === "error" || rec.status === "cancelled") {
       grp.status = rec.status;
+      var recWhy = rec.status === "error" && typeof rec.error === "string" ? rec.error.trim() : "";
+      if (recWhy && (!grp.errorReason || recWhy.length > grp.errorReason.length && recWhy.indexOf(grp.errorReason) === 0)) {
+        grp.errorReason = recWhy;
+      }
+      if (rec.status === "cancelled") grp.errorReason = void 0;
     } else if (rec.status === "done") {
       grp.status = "done";
+      grp.errorReason = void 0;
     } else {
       return;
     }
@@ -3576,6 +3582,7 @@ Index the REMAINING windows - one record per row/item, looking at any page image
         } else {
           var last = grp.members[li].msg;
           grp.status = last.isError ? "error" : "done";
+          grp.errorReason = last.isError && typeof last.content === "string" && last.content.trim() ? last.content.trim() : void 0;
         }
       }
       var sawFirstPass = false;
@@ -3766,6 +3773,7 @@ Index the REMAINING windows - one record per row/item, looking at any page image
           stub: true,
           queued: waitingStub || live && !!runningKeys && !runningKeys[sp] && !runningKeys[canonIndexKey(sp)] && !runningKeys[fname] ? true : void 0,
           stubError: rec.error || (st === "error" && !rec.error ? "Indexing did not finish." : void 0),
+          errorReason: st === "error" ? typeof rec.error === "string" && rec.error.trim() || "Indexing did not finish." : void 0,
           // The stub IS the record, so a 'done' record's span is this run's.
           durationMs: st === "done" ? runRecordDurationMs(rec) : void 0,
           linked: st === "done" && rec.linked && rec.alias_of ? { original: rec.alias_of, ms: typeof rec.link_ms === "number" ? rec.link_ms : void 0 } : void 0
@@ -12804,7 +12812,7 @@ Index the REMAINING windows - one record per row/item, looking at any page image
       } catch (_e) {
       }
       msg = msg.replace(/\s+/g, " ").trim();
-      return msg ? msg.slice(0, 300) : "Indexing failed.";
+      return msg ? msg.slice(0, 1e3) : "Indexing failed.";
     }
     /** Close the records of a run whose pass settled OFF-POLL — the answer came
      *  back as history (hidden tab, dead poll, resume refetch), so none of the
@@ -12829,7 +12837,7 @@ Index the REMAINING windows - one record per row/item, looking at any page image
         if (userMsg && userMsg.isCancelled || replyMsg && replyMsg.isCancelled) {
           this._flipRunRecord(entry2, "cancelled");
         } else if (replyMsg && replyMsg.isError) {
-          var errText = typeof replyMsg.content === "string" ? replyMsg.content.replace(/\s+/g, " ").trim().slice(0, 300) : "";
+          var errText = typeof replyMsg.content === "string" ? replyMsg.content.replace(/\s+/g, " ").trim().slice(0, 1e3) : "";
           this._flipRunRecord(entry2, "error", errText || "Indexing failed.");
         } else if (replyMsg) {
           this._mintDoneMarker(entry2);
@@ -13894,7 +13902,7 @@ Index the REMAINING windows - one record per row/item, looking at any page image
   (function() {
     var MCP_PROD = "https://mcp.skapi.com";
     var MCP_DEV = "https://mcp.broadwayinc.computer";
-    var BQ_VERSION = "1.21.16" ;
+    var BQ_VERSION = "1.21.17" ;
     var ATTACHMENT_URL_EXPIRES_SECONDS = 600;
     var GOOGLE_AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth";
     var GOOGLE_TOKEN_URL = "https://oauth2.googleapis.com/token";
@@ -17869,6 +17877,9 @@ Index the REMAINING windows - one record per row/item, looking at any page image
       if (group.status === "error") return "Indexing failed:";
       return group.isReindex ? "Reindexed" : "Indexed";
     }
+    function indexGroupErrorReason(group) {
+      return group.status === "error" && group.finished && !group.resolving && !group.cancelling ? group.errorReason || "" : "";
+    }
     function indexGroupLabel(group) {
       var nameLabel = group.path ? "[" + group.name + "](" + group.path + ")" : group.name;
       return indexGroupVerb(group) + " " + nameLabel;
@@ -18324,6 +18335,10 @@ Index the REMAINING windows - one record per row/item, looking at any page image
           class: "bq-index-note is-error",
           text: "Could not stop this file: " + group.cancelError
         }));
+      }
+      var failReason = indexGroupErrorReason(group);
+      if (failReason && !(isOpen && group.visibleMembers && group.visibleMembers.length)) {
+        el.appendChild(h("div", { class: "bq-index-note is-error bq-index-reason", title: failReason, text: failReason }));
       }
       var paging = group.path ? session.runPassPaging(group.path) : null;
       if (isOpen && session.lazyIndexRowsEnabled()) {
