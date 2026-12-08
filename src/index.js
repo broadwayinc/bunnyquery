@@ -4453,11 +4453,12 @@ import {
             // Stop waiting for this reply. Only on a chat turn's own "Thinking"
             // bubble: an indexing pass is stopped from its collapsed row
             // (cancelIndexingGroup, the whole chain at once), and a recovery read
-            // is not a turn anyone is waiting on the provider for. Disabled until
-            // the ack has stamped the server id, exactly like the queued ×: with
-            // no id there is nothing to cancel yet. Mirrored in agent.vue.
+            // is not a turn anyone is waiting on the provider for. Usable from the
+            // first moment: a click before the ack (no server id yet) is remembered
+            // by the engine and sent when the id arrives (canCancelPendingReply).
+            // Disabled only while a cancel is out. Mirrored in agent.vue.
             if (msg.role === "assistant" && !msg.isBackgroundTask && !streamRecoveryPhase(msg)) {
-                var waitDisabled = !msg._serverItemId || msg._cancelling;
+                var waitDisabled = !session.canCancelPendingReply(msg);
                 var stopWaitBtn = h("button", {
                     class: "bq-cancel-wait-btn" + (waitDisabled ? " is-disabled" : ""),
                     type: "button", title: "Stop waiting for this reply", "aria-label": "Stop waiting for this reply", html: "&times;",

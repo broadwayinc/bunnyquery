@@ -6241,12 +6241,50 @@ declare class ChatSession {
      * to its end (a streamed one stops within about a second). A message sent
      * behind it on the same queue starts once the worker acks the cancelled row.
      *
-     * Refused without a server id (the ack has not come back yet; the views disable
-     * the control until it has) and while a cancel is already out. Indexing passes
+     * Before the ack (no server id yet) the click is remembered and carried out by the
+     * send's outcome (_requestCancelBeforeAck), so the control works from the first
+     * moment. Refused while a cancel is already out. Indexing passes
      * are not this method's business: their Stop is cancelIndexingGroup, which ends
      * the file's whole chain.
      */
     cancelPendingReply(msg: ChatMessage, idx: number): void;
+    /** Index of the turn's pending "Thinking" bubble on screen, by its server id. */
+    private _pendingReplyIndexFn;
+    /**
+     * The server half of a stop-waiting: csr-cancel by id, then settle. Shared by a
+     * click on an acked turn and by a click made before the ack (carried out at the ack
+     * or a cref match, with the turn's OWN project, owner, platform and queue, and its
+     * chat as `ownerKey` so a chat the user has since left is settled in its cache).
+     * `unmark` runs when the row was not removed (it had already finished, so its answer
+     * comes through the poll: errMsg undefined) or the cancel failed (errMsg set).
+     */
+    private _sendReplyCancel;
+    /**
+     * A stop-waiting click on a turn whose POST has not been answered yet (the first
+     * seconds of every send: "Reading your question"). There is no server id to cancel
+     * by, so the click is remembered against the placeholder's local id and the turn is
+     * dimmed as cancelling at once. The send's own outcome carries it out
+     * (_takePreAckCancel at each): the ack or a cref match sends the cancel by the new
+     * id; a POST that failed, or a send two listings never found ("Not sent"), had no
+     * server request to stop, so the turn simply settles as cancelled. A POST answered
+     * with the body itself (no queue) shows that answer, like a cancel that reaches a
+     * finished row. A reload before the ack forgets the click: the turn then runs.
+     */
+    private _requestCancelBeforeAck;
+    /** Is a stop-waiting click waiting on this send? Consumed: true at most once. */
+    private _takePreAckCancel;
+    /** Carry out a pre-ack stop-waiting now that the turn has its server id. */
+    private _cancelAfterAck;
+    /**
+     * A turn stopped before the server ever had it (its POST failed, or "Not sent"):
+     * nothing to cancel there, so its bubbles settle here, by local id, on screen or in
+     * its chat's cache. The request takes its cancelled form and the placeholder goes,
+     * as _settleCancelledTurn does for a turn that had an id.
+     */
+    private _settleLocalCancel;
+    /** Can the stop-waiting control of this "Thinking" bubble be used now? Before the ack
+     *  too: a click then is remembered and carried out when the id arrives. */
+    canCancelPendingReply(msg: ChatMessage): boolean;
     /** The cancelled form of a request bubble, with everything that keeps it in
      *  place carried over: the file markers that hold an indexing pass in its
      *  collapsed row, the chat it belongs to, its send time and its render key. */
@@ -6326,6 +6364,10 @@ declare class ChatSession {
     private _recPending?;
     /** "Not sent. Retry?" replies, by their local id. */
     private _notSent?;
+    /** Stop-waiting clicks made before the turn's ack, by the "Thinking" placeholder's
+     *  local id (cancelPendingReply). Carried out by whichever outcome of the send comes
+     *  first: the ack, a cref match, a failed POST or "Not sent" (_takePreAckCancel). */
+    private _preAckCancels;
     /** Chat turns shown as "could not be loaded", tried again later (_recRetryUnloadable). */
     private _recUnloadable?;
     /** A first-page read a look could not run yet (a load in flight, polling paused). */

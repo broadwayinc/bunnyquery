@@ -3873,6 +3873,15 @@ export class ChatSession {
 				// This poll's own registration: a reader the reconciler started after
 				// stopping this one (a return) is not this poll's to release.
 				var myHandle = self.historyItemPolls.get(itemId);
+				// A stop-waiting clicked before this ack: sent now, by the id just learned,
+				// with this turn's own identity (the user may have moved since). Its stop
+				// resolves `dp` below as a stopped poll.
+				if (self._takePreAckCancel(params.placeholderLid)) {
+					self._cancelAfterAck(itemId, {
+						key: params.key, placeholderLid: params.placeholderLid, platform: params.aiPlatform,
+						projectId: params.projectId, owner: params.owner, queue: params.userId,
+					});
+				}
 				return Promise.resolve(dp).then(function (res: any) {
 					if (self.historyItemPolls.get(itemId) === myHandle) self.historyItemPolls.delete(itemId);
 					// A stop is this client letting go of the read (a cancel it made, which
@@ -3895,6 +3904,9 @@ export class ChatSession {
 				});
 			}
 			markAck(undefined);
+			// No id to cancel by: a stop-waiting clicked before this ack is dropped and
+			// the answer shows when it lands, as with a cancel that reaches a finished row.
+			self._takePreAckCancel(params.placeholderLid);
 			if (queued) {
 				// A queued ack with no id (an SDK too old to stamp one): followed by its own
 				// poll and settled through the bubbles' local ids.
@@ -3943,8 +3955,13 @@ export class ChatSession {
 				return { error: err, cref: turn.cref, pending: true };
 			}
 			// The POST itself failed: the server has no request, so there is no id to
-			// settle by. The turn's own bubbles, found by their local ids, show the error.
+			// settle by. The turn's own bubbles, found by their local ids, show the error,
+			// or its cancelled form when the user had already stopped waiting for it.
 			self._settleChatTurnTools(turn, err, true);
+			if (self._takePreAckCancel(params.placeholderLid)) {
+				self._settleLocalCancel(params.key, params.userLid, params.placeholderLid);
+				return { error: err, cancelled: true };
+			}
 			self._settleLocalTurn(params.key, params.userLid, params.placeholderLid, { role: 'assistant', content: getErrorMessage(err), isError: true });
 			return { error: err };
 		});
@@ -4729,25 +4746,33 @@ export class ChatSession {
 	 * to its end (a streamed one stops within about a second). A message sent
 	 * behind it on the same queue starts once the worker acks the cancelled row.
 	 *
-	 * Refused without a server id (the ack has not come back yet; the views disable
-	 * the control until it has) and while a cancel is already out. Indexing passes
+	 * Before the ack (no server id yet) the click is remembered and carried out by the
+	 * send's outcome (_requestCancelBeforeAck), so the control works from the first
+	 * moment. Refused while a cancel is already out. Indexing passes
 	 * are not this method's business: their Stop is cancelIndexingGroup, which ends
 	 * the file's whole chain.
 	 */
 	cancelPendingReply(msg: ChatMessage, idx: number): void {
-		var self = this;
-		var id = this.host.getIdentity();
-		var serverId = msg._serverItemId;
-		if (!serverId || msg._cancelling) return;
+		if (!msg || msg._cancelling) return;
 		if (msg.role !== 'assistant' || !msg.isPending || msg.isBackgroundTask) return;
+		var id = this.host.getIdentity();
 		var platform = id.platform;
 		if (platform !== 'claude' && platform !== 'openai') return;
-		var url = platform === 'claude' ? ANTHROPIC_MESSAGES_API_URL : OPENAI_RESPONSES_API_URL;
+		var serverId = msg._serverItemId;
+		if (!serverId) {
+			// Before the ack. The view may have rendered a copy from a moment before the
+			// id landed: the live bubble decides, and an acked one takes the path below.
+			var lid = msg._localId;
+			if (!lid) return;
+			var live = this.state.messages.find(function (m) { return !!m && m._localId === lid && m.role === 'assistant'; });
+			if (!live || !live.isPending || live._cancelling) return;
+			if (!live._serverItemId) { this._requestCancelBeforeAck(live); return; }
+			msg = live;
+			serverId = live._serverItemId;
+		}
 		var queueBase = id.userId || id.projectId;
 		var queue = msg._useBgQueue ? bgIndexingQueueName(queueBase) : queueBase;
-		var findPlaceholder = function () {
-			return self.state.messages.findIndex(function (m) { return m._serverItemId === serverId && m.role === 'assistant' && !!m.isPending; });
-		};
+		var findPlaceholder = this._pendingReplyIndexFn(serverId as string);
 		// Same rule as cancelQueuedMessage: the rendered index is a hint, the server
 		// id is the identity, and the role test keeps this off the user bubble that
 		// shares the id.
@@ -4758,22 +4783,46 @@ export class ChatSession {
 			this.state.messages[at] = Object.assign({}, this.state.messages[at], { _cancelling: true, _cancelError: undefined });
 		}
 		this.host.notify();
-		var unmark = function (errMsg?: string) {
+		var self = this;
+		this._sendReplyCancel(serverId as string, {
+			platform: platform, projectId: id.projectId, owner: id.owner, queue: queue,
+		}, function (errMsg?: string) {
 			var ci = findPlaceholder();
 			if (ci === -1) return;
 			self.state.messages[ci] = Object.assign({}, self.state.messages[ci], { _cancelling: false, _cancelError: errMsg });
 			self.host.notify();
+		});
+	}
+
+	/** Index of the turn's pending "Thinking" bubble on screen, by its server id. */
+	private _pendingReplyIndexFn(serverId: string): () => number {
+		var self = this;
+		return function () {
+			return self.state.messages.findIndex(function (m) { return m._serverItemId === serverId && m.role === 'assistant' && !!m.isPending; });
 		};
+	}
+
+	/**
+	 * The server half of a stop-waiting: csr-cancel by id, then settle. Shared by a
+	 * click on an acked turn and by a click made before the ack (carried out at the ack
+	 * or a cref match, with the turn's OWN project, owner, platform and queue, and its
+	 * chat as `ownerKey` so a chat the user has since left is settled in its cache).
+	 * `unmark` runs when the row was not removed (it had already finished, so its answer
+	 * comes through the poll: errMsg undefined) or the cancel failed (errMsg set).
+	 */
+	private _sendReplyCancel(serverId: string, ctx: { platform: 'claude' | 'openai'; projectId: string; owner: string; queue: string; ownerKey?: string }, unmark: (errMsg?: string) => void): void {
+		var self = this;
+		var url = ctx.platform === 'claude' ? ANTHROPIC_MESSAGES_API_URL : OPENAI_RESPONSES_API_URL;
 		Promise.resolve(this.host.cancelRequest({
-			url: url, method: 'POST', id: serverId, queue: queue, service: id.projectId, owner: id.owner,
+			url: url, method: 'POST', id: serverId, queue: ctx.queue, service: ctx.projectId, owner: ctx.owner,
 		})).then(function (result: any) {
 			if (result && result.removed) {
 				// Stop asking about a row that will never answer, THEN settle the
 				// bubbles. The stop resolves the awaiting chain with a stopped result,
 				// and that chain's own settle then finds nothing left to do.
-				self._stopPoll(serverId as string);
-				self._closeItem(serverId as string);
-				self._settleCancelledTurn(serverId as string);
+				self._stopPoll(serverId);
+				self._closeItem(serverId);
+				self._settleCancelledTurn(serverId, ctx.ownerKey);
 				return;
 			}
 			// Not removed: the row had already finished (or was already gone), so the
@@ -4784,6 +4833,85 @@ export class ChatSession {
 		}).catch(function (err: any) {
 			unmark(err && typeof err.message === 'string' && err.message ? err.message : 'Could not stop this request.');
 		});
+	}
+
+	/**
+	 * A stop-waiting click on a turn whose POST has not been answered yet (the first
+	 * seconds of every send: "Reading your question"). There is no server id to cancel
+	 * by, so the click is remembered against the placeholder's local id and the turn is
+	 * dimmed as cancelling at once. The send's own outcome carries it out
+	 * (_takePreAckCancel at each): the ack or a cref match sends the cancel by the new
+	 * id; a POST that failed, or a send two listings never found ("Not sent"), had no
+	 * server request to stop, so the turn simply settles as cancelled. A POST answered
+	 * with the body itself (no queue) shows that answer, like a cancel that reaches a
+	 * finished row. A reload before the ack forgets the click: the turn then runs.
+	 */
+	private _requestCancelBeforeAck(placeholder: ChatMessage): void {
+		var lid = placeholder._localId as string;
+		this._preAckCancels[lid] = true;
+		var key = placeholder._ownerKey !== undefined ? placeholder._ownerKey : this.getHistoryCacheKey();
+		this._markLocalTurn(key, undefined, lid, { _cancelling: true, _cancelError: undefined });
+		this.host.notify();
+	}
+
+	/** Is a stop-waiting click waiting on this send? Consumed: true at most once. */
+	private _takePreAckCancel(placeholderLid: string | undefined): boolean {
+		if (!placeholderLid || !this._preAckCancels[placeholderLid]) return false;
+		delete this._preAckCancels[placeholderLid];
+		return true;
+	}
+
+	/** Carry out a pre-ack stop-waiting now that the turn has its server id. */
+	private _cancelAfterAck(itemId: string, ctx: { key: string; placeholderLid?: string; platform: string; projectId: string; owner: string; queue: string }): void {
+		var self = this;
+		var platform: 'claude' | 'openai' = ctx.platform === 'openai' ? 'openai' : 'claude';
+		this._sendReplyCancel(itemId, {
+			platform: platform, projectId: ctx.projectId, owner: ctx.owner, queue: ctx.queue, ownerKey: ctx.key,
+		}, function (errMsg?: string) {
+			// The bubble keeps its local id after the stamp, so it is found on screen
+			// or in its chat's cache, wherever the user is now.
+			self._markLocalTurn(ctx.key, undefined, ctx.placeholderLid, { _cancelling: undefined, _cancelError: errMsg });
+			self.host.notify();
+		});
+	}
+
+	/**
+	 * A turn stopped before the server ever had it (its POST failed, or "Not sent"):
+	 * nothing to cancel there, so its bubbles settle here, by local id, on screen or in
+	 * its chat's cache. The request takes its cancelled form and the placeholder goes,
+	 * as _settleCancelledTurn does for a turn that had an id.
+	 */
+	private _settleLocalCancel(key: string, userLid: string | undefined, placeholderLid: string | undefined): void {
+		if (!userLid && !placeholderLid) return;
+		var self = this;
+		var apply = function (list: ChatMessage[]): boolean {
+			var changed = false;
+			for (var i = list.length - 1; i >= 0; i--) {
+				var m = list[i];
+				if (!m || !m._localId) continue;
+				if (placeholderLid && m._localId === placeholderLid && m.role === 'assistant' && m.isPending) { list.splice(i, 1); changed = true; continue; }
+				if (userLid && m._localId === userLid && m.role === 'user' && !m.isCancelled) { list[i] = self._cancelledCopyOf(m); changed = true; }
+			}
+			return changed;
+		};
+		if (!key || key === this.getHistoryCacheKey()) {
+			if (apply(this.state.messages)) {
+				this.updateHistoryCache();
+				this.host.notify();
+				return;
+			}
+		}
+		var existing = key ? this.aiChatHistoryCache[key] : undefined;
+		if (!existing) return;
+		var msgs = existing.messages.slice();
+		if (apply(msgs)) this.aiChatHistoryCache[key] = { messages: msgs, endOfList: existing.endOfList, startKeyHistory: existing.startKeyHistory };
+	}
+
+	/** Can the stop-waiting control of this "Thinking" bubble be used now? Before the ack
+	 *  too: a click then is remembered and carried out when the id arrives. */
+	canCancelPendingReply(msg: ChatMessage): boolean {
+		if (!msg || msg._cancelling || msg.role !== 'assistant' || !msg.isPending || msg.isBackgroundTask) return false;
+		return !!msg._serverItemId || !!msg._localId;
 	}
 
 	/** The cancelled form of a request bubble, with everything that keeps it in
@@ -5241,6 +5369,10 @@ export class ChatSession {
 	private _recPending?: { [cref: string]: PendingSend };
 	/** "Not sent. Retry?" replies, by their local id. */
 	private _notSent?: { [lid: string]: PendingSend };
+	/** Stop-waiting clicks made before the turn's ack, by the "Thinking" placeholder's
+	 *  local id (cancelPendingReply). Carried out by whichever outcome of the send comes
+	 *  first: the ack, a cref match, a failed POST or "Not sent" (_takePreAckCancel). */
+	private _preAckCancels: { [placeholderLid: string]: true } = {};
 	/** Chat turns shown as "could not be loaded", tried again later (_recRetryUnloadable). */
 	private _recUnloadable?: { [id: string]: { item: OpenItem; tries: number; at: number } };
 	/** A first-page read a look could not run yet (a load in flight, polling paused). */
@@ -6415,12 +6547,25 @@ export class ChatSession {
 			kind: 'chat', state: row.status === 'running' ? 'running' : 'queued', cref: p.cref, uid: p.uid,
 		});
 		if (row.status === 'running') this._noteServerState(id, 'running', p.key);
+		// Stopped while its POST's answer was lost: cancelled now that it is found.
+		if (this._takePreAckCancel(p.placeholderLid)) {
+			this._cancelAfterAck(id, {
+				key: p.key, placeholderLid: p.placeholderLid, platform: p.platform,
+				projectId: p.projectId, owner: p.owner, queue: p.queue,
+			});
+		}
 	}
 
 	/** Two complete listings never showed the send: it did not reach the server. Shown as
 	 *  "Not sent. Retry?" and never sent again unless the user asks (retryNotSent). */
 	private _recNotSent(p: PendingSend): void {
 		if (this._recPending) delete this._recPending[p.cref];
+		// The user had stopped waiting for it: it never reached the server, so it ends
+		// as cancelled rather than offering a retry nobody wants.
+		if (this._takePreAckCancel(p.placeholderLid)) {
+			this._settleLocalCancel(p.key, p.userLid, p.placeholderLid);
+			return;
+		}
 		var lid = p.placeholderLid || this._newLocalId();
 		if (!this._notSent) this._notSent = {};
 		this._notSent[lid] = p;
