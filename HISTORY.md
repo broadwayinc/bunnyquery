@@ -28,6 +28,7 @@ A few notes on how to read this:
 ## 1.22.1 (2026-12-08, not yet published)
 
 - **Dark mode's pink is vivid instead of faded.** The widget's dark theme had a desaturated pink (`--bq-main` #f2709c) and a grey-brown tint (`--bq-main-bg` #2a1620, the user's chat bubble), which looked washed out on the near-black card. Dark `--bq-main` is now #ff4d94 (the light theme's hue at full saturation, 5.8:1 on the card), `--bq-light-main` #ff85b5 and `--bq-main-bg` a deep berry #3a0c22 (message text on it 14.2:1). Light mode is unchanged. The same values are on bunnyquery.com, so the widget and the dashboard chat still match.
+- **Attachment chips have a clearer edge.** A chip in the composer and its "Remove all" / "Cancel all uploads" control are now outlined in `--bq-input-line` (the text box's edge) instead of the faint divider grey `--bq-line`, the same as the chat on bunnyquery.com.
 
 ## 1.22.0 (2026-12-08)
 
