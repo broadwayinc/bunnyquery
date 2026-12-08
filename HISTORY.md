@@ -5,7 +5,7 @@ Changes to the widget (`bunnyquery.js` / `bunnyquery.css`) and the chat engine
 
 A few notes on how to read this:
 
-- **Published vs built.** The source tree is at **1.21.17**. The latest version on npm
+- **Published vs built.** The source tree is at **1.22.0**. The latest version on npm
   when this was written is 1.21.0. Versions that never reached npm on their own: 1.6.1, 1.6.3 and 1.6.4 (their changes shipped inside 1.6.2
   and 1.7.0) and the source bumps 1.8.7, 1.9.2, 1.9.12, 1.12.0, 1.14.0-beta.0 and
   1.15.0-beta.0. Two numbers were skipped outright and exist nowhere: 1.10.9 and 1.15.3.
@@ -24,6 +24,11 @@ A few notes on how to read this:
   and the dashboard's `bunnyquery` dependency is bumped.
 
 ---
+
+## 1.22.0 (2026-12-07, not yet published)
+
+- **Audio and video files are indexed.** An uploaded recording (mp4, mov, m4v, webm, mkv, avi, wmv, flv, mpg, mpeg, 3gp, mts, m2ts, ogv, asf; mp3, m4a, aac, wav, ogg, opus, flac, wma, amr, aiff, caf, weba, mka) now takes the same worker-driven loop as a PDF (`_skapi_render`, `auto_continue`): the server transcribes it (whisper large-v3-turbo) and picks the keyframes that show something new, then shows the model one PART (5 minutes of video, 10 of audio) per pass, the part's timestamped transcript plus its frames. The model saves one record per part in the new fixed table `media_segments` (`start_seconds` indexed, `end_seconds`, `start_time`, the transcript verbatim, speakers, summary, on-screen text), and the file record gets `duration_seconds`. Each frame shown is stored as `__MEDIA__/<file path>/frame HHhMMmSSsmmm.jpg` with its `__MEDIA__` record, like a document's pictures. Engine: new `isMediaFile` / `mediaFileKind` (`office.ts`, exported), `isImageVisionFile` and `isPagedReadFile` are true for them (so every "who drives this file" check treats a recording like a PDF: the row says indexed only after the last part), new prompts `buildIndexingMediaMessage` / `buildIndexingMediaContinueTemplate`, and the indexing system prompt's audio/video rule describes the parts. Needs a backend from 2026-12-07 (the media Lambda); against an older one a recording is indexed from its metadata as before.
+- **A link can open a recording at a moment.** `[12:30](db:talk.mp4#t=750)`: the chat prompt tells the model to cite a recording's moment this way, `classifyInlineLink` splits the `#t=<seconds>` off the storage path (new `InlineLinkPart.fragment`, `mediaTimeFragment`, the markup's `data-bq-fragment`), and both click handlers (this widget and bunnyquery.com) add it to the freshly signed url, so the browser starts playing there. A stored name that merely contains `#` keeps its whole path.
 
 ## 1.21.17 (2026-12-05, not yet published)
 

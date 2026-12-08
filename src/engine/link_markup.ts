@@ -45,6 +45,7 @@ export interface RenderableInlineLink {
 	expiredHref?: string;
 	remotePath?: string;
 	image?: { ext: string; contentType: string };
+	fragment?: string;
 }
 
 export interface InlineLinkMarkupOptions {
@@ -153,6 +154,8 @@ export function renderInlineLinkHtml(link: RenderableInlineLink, opts?: InlineLi
 	if (link.expired && !unavailable) attrs.push('data-bq-expired="1"');
 	if (link.expiredHref) attrs.push('data-bq-expired-href="' + escapeInlineHtml(link.expiredHref) + '"');
 	if (link.remotePath) attrs.push('data-bq-remote-path="' + escapeInlineHtml(link.remotePath) + '"');
+	// A media time (links.ts mediaTimeFragment): the click handler adds it to the fresh url.
+	if (link.fragment) attrs.push('data-bq-fragment="' + escapeInlineHtml(link.fragment) + '"');
 	if (link.fullLabel) attrs.push('data-bq-full-label="' + escapeInlineHtml(link.fullLabel) + '"');
 
 	if (!preview) return '<a ' + attrs.join(' ') + '>' + labelHtml + '</a>';

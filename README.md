@@ -49,7 +49,8 @@ release-by-release changelog is [HISTORY.md](HISTORY.md).
   large documents are read window by window in parallel lanes, spreadsheet rows
   are stored by the server directly, PDF pages are read as text where they have
   a text layer and rendered to page images where they do not, emails are read as
-  their headers, body and attachment text, and everything else extractable is
+  their headers, body and attachment text, audio and video are transcribed and
+  read part by part with their keyframes, and everything else extractable is
   inlined as text. A file the signed-in user already uploaded (same name, same
   size) that is indexed or still being indexed is not uploaded or indexed again
   (`skipDuplicateFiles`); a copy whose indexing failed or was cancelled is not
@@ -236,8 +237,8 @@ An attachment is used in two places, and they take different routes:
   project's knowledge. This is the path with the window and page loops below.
 
 The routes are tried in this order: a [parser plugin](#attachment-parser-plugins),
-then PDF page rendering, then windowed or paged reading, then server-side
-extraction, then a plain link.
+then PDF page rendering (and, for a recording, its transcript and keyframes), then
+windowed or paged reading, then server-side extraction, then a plain link.
 
 ### 1. Images: read directly by the model (vision + OCR)
 
@@ -369,7 +370,35 @@ Note the overlap between sections 3 and 4 is deliberate: a `.docx` or a `.csv`
 is windowed when it is indexed, and extracted whole when it rides along in a
 chat message.
 
-### 5. Anything else: a plain link
+### 5. Audio and video: transcript and keyframes, part by part
+
+```
+video  .mp4 .m4v .mov .webm .mkv .avi .wmv .flv .mpg .mpeg .3gp .3g2 .mts .m2ts .ogv .asf
+audio  .mp3 .m4a .aac .wav .ogg .oga .opus .flac .wma .amr .aiff .aif .caf .weba .mka
+```
+
+A recording is indexed in background indexing only (needs the 2026-12-07 skapi
+backend). The server decodes it once, transcribes the speech with whisper
+large-v3-turbo (any language; silence and music are skipped) and, for a video, keeps
+the keyframes that show something new: a cut to another shot, a slide or caption that
+stays on screen, and one picture every two minutes. Movement alone (a speaker, a sign
+interpreter, an animated backdrop) does not count as new. H.264, HEVC, VP8/VP9, AV1
+and the common older codecs are read; phone videos are turned upright.
+
+The model is then shown the recording one **part** at a time (5 minutes of video, 10
+of audio, longer parts for very long files), each part as its timestamped transcript
+plus up to 12 of its frames, and saves one record per part in the fixed table
+`media_segments` (`start_seconds` indexed, the transcript verbatim, speakers, a
+summary, the on-screen text). Every frame shown is also stored as a picture of its own,
+`__MEDIA__/<file path>/frame HHhMMmSSsmmm.jpg`, with a `__MEDIA__` record, like the
+pictures inside a document. In chat, an answer from a recording links to the moment,
+`[12:30](db:talk.mp4#t=750)`, and the link opens the recording there.
+
+Like PDFs, the worker drives the parts itself, so the tab may be closed. A one hour
+video is usually ready for its first part within five minutes. The minutes indexed
+are counted on the project's plan (Plan & Usage, "Audio/video indexing").
+
+### 6. Anything else: a plain link
 
 A file that is none of the above is handed to the model as a temporary link. The
 model can open it only with its built-in web tool (**Claude** via `web_fetch`,

@@ -13,6 +13,8 @@ export {
 	buildIndexingContinueMessage,
 	buildIndexingRenderMessage,
 	buildIndexingRenderContinueTemplate,
+	buildIndexingMediaMessage,
+	buildIndexingMediaContinueTemplate,
 	buildIndexingWindowMessage,
 	RENDER_FROM_TOKEN,
 	PAGE_TEXT_TABLE,

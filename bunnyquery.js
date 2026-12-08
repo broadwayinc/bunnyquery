@@ -929,12 +929,60 @@
   function isPagedReadFile(name, mime) {
     const ext = (name || "").split(".").pop()?.toLowerCase() || "";
     if (PAGED_READ_EXTENSIONS.has(ext)) return true;
+    if (isMediaFile(name)) return true;
     const m = (mime || "").toLowerCase();
     return m === "application/pdf" || m === "application/vnd.ms-excel" || m.includes("spreadsheetml") || m.includes("opendocument.spreadsheet");
   }
   function isImageVisionFile(name, mime) {
     const ext = (name || "").split(".").pop()?.toLowerCase() || "";
-    return ext === "pdf" || (mime || "").toLowerCase() === "application/pdf";
+    return ext === "pdf" || (mime || "").toLowerCase() === "application/pdf" || isMediaFile(name);
+  }
+  var MEDIA_VIDEO_EXTENSIONS = /* @__PURE__ */ new Set([
+    "mp4",
+    "m4v",
+    "mov",
+    "webm",
+    "mkv",
+    "avi",
+    "wmv",
+    "flv",
+    "mpg",
+    "mpeg",
+    "3gp",
+    "3g2",
+    // Not 'ts': that is TypeScript far more often than an MPEG transport stream, and code
+    // files are read as text. Recorded streams arrive as .mts / .m2ts.
+    "mts",
+    "m2ts",
+    "ogv",
+    "asf"
+  ]);
+  var MEDIA_AUDIO_EXTENSIONS = /* @__PURE__ */ new Set([
+    "mp3",
+    "m4a",
+    "aac",
+    "wav",
+    "ogg",
+    "oga",
+    "opus",
+    "flac",
+    "wma",
+    "amr",
+    "aiff",
+    "aif",
+    "caf",
+    "weba",
+    "mka"
+  ]);
+  function mediaFileKind(name) {
+    const base = (name || "").split("/").pop() || "";
+    const ext = base.includes(".") ? (base.split(".").pop() || "").toLowerCase() : "";
+    if (MEDIA_VIDEO_EXTENSIONS.has(ext)) return "video";
+    if (MEDIA_AUDIO_EXTENSIONS.has(ext)) return "audio";
+    return null;
+  }
+  function isMediaFile(name) {
+    return mediaFileKind(name) !== null;
   }
   var _extractPlaceholderSeq = 0;
   function makeExtractPlaceholder(seed) {
@@ -1025,6 +1073,7 @@ Knowledge lookup: before saying you don't know, or that something isn't in the c
 ${groundingRules}
 ${webRule}
 FINDING THE DATA: the database is the way in, for every kind of file. A question about what the documents SAY (a procedure, a passage, a definition, how to fix or do something), or one that names a code, a number or a phrase to find (a quote no., a part no., a name), starts with searchText (DOCUMENTS below), not with getTables: the sheets of spreadsheets are in page text too. searchText finds WHICH file, sheet and row holds a value; a total, count or list over rows is still computed from the full row set (NUMBERS FROM A SPREADSHEET below). Everything else (numbers, rows, records, lists, counts, files) follows the search path in getTables' description, with one exception for this project: when getTables' one page is the whole list (end_of_list true), skip its table-name search even when no name fits: you already see every table, and a table is never named after a company, a person or a single fact, so when no table fits, the answer is in a document's text: use searchText (DOCUMENTS below). Pick EVERY table that could hold the answer, not the first that fits. Read getIndexes and getTags one page each, never with fetch_all: name and tag lists can be millions of characters long and are never read whole, so when the name is not on that page, search for it with the user's words as their descriptions say. Never call getTags with neither table_name nor tag: that lists every tag of every table. Then getRecords in that table and group with the selector that matched (an index, one exact tag, or none for the whole table), always with fetch_all true. WHERE INDEXED CONTENT LIVES: a document's extracted content (PDF, Word, slides, scans) is in table "document_entries", one record per row / entry / section, with its page in "page"; spreadsheet rows are in "spreadsheet_rows". Files indexed before 2026-11-20 may still hold theirs in other tables, so a file's records are found wherever they are with getRecords reference "src::<path>" (see the access group rule below); every later mention of a file's records means this call. Every stored file has a record whose unique_id is "src::<its storage path>", so getUniqueId with unique_id "src::" and condition "gte" lists every file across every table (add the start of a path to narrow it; condition "lte" with a file name alone finds it in any folder).
+RECORDINGS (audio and video files) have NO page text, so searchText and readFileContent do not find what was said in them: their transcript is in table "media_segments", one record per part of the recording (reference "src::<the recording's path>", start_seconds indexed, the transcript with [HH:MM:SS] stamps, speakers, summary, on-screen text). For a question about what was said or shown in a recording, read its parts with getRecords on table "media_segments" (by that reference, or by a tag for a speaker or topic) and cite the moment as a link (see File links).
 NUMBERS FROM A SPREADSHEET are computed from the ROWS, never from one page and never from a guess. Each row of each sheet is one record in its table: reference "src::<path>", unique_id "row::<path>#<sheet>#R<n>", the cells by header name, plus "_sheet", "_row", "_grain" ("detail" or "summary") and, on a total or preamble row, "_row_type". Its tags carry the file name, the sheet, the grain and up to four key values of the row (a name, a code), so getRecords with one exact tag selects every row about that thing across all the files in the table. Workbooks state the same money more than once: a detail sheet, then per-song, per-album and per-artist sheets that re-total it, plus a summary. Use rows whose "_grain" is "detail" and whose "_row_type" is not "total", pick ONE sheet per file and say which, and never add a sheet to its summary. Fetch the COMPLETE matching set, keep only the rows whose column or tag names what was asked, then add them up carefully, in groups, and check that the group sums agree with the grand total. A FILE TOTAL IS NOT A ROW'S TOTAL: the biggest number on a summary sheet is the whole file, not the thing asked about, so check every figure is scoped to what the question named (filter by the column that identifies it). Quote the row count, the sheet(s) and the file(s) the figure was made from and label it as calculated.
 ${documentRules}
 ${accessGroupRule}
@@ -1033,7 +1082,7 @@ LINKED COPIES: files with the same content are indexed once. A file a tool repor
 Embedded values: a search term is often stored inside a larger string (a merchant "BAKSA" as "DNH*BAKSA#4070277042", a card as "5860****5173"), which no index or tag filter matches. When the value may be embedded, fetch the full set with fetch_all and match the substring yourself.
 File attachments: an "Attached files:" section with markdown links in a user message points at short-lived signed URLs in this project's storage. Image files (.jpg, .jpeg, .png, .gif, .webp) are ALREADY in the message as image blocks: look at them directly. Every other attached file (office documents such as .docx/.xlsx/.pptx/.hwp/.hwpx/.ods, PDFs, email (.eml), text/data/code files such as .csv/.tsv/.json/.xml/.txt/.md) is ALREADY INDEXED: it was read end to end when it was uploaded, before this message reached you, so answer from its records (reference "src::<the storage path from the attachment link>"), and for its exact wording use searchText or readFileContent on that same path (see DOCUMENTS). Some turns instead carry the file text between "BEGIN FILE CONTENT" / "END FILE CONTENT" markers: read that block directly; a "[skapi: ...]" note inside it means that file could not be extracted. ${webAccess ? `Never web_fetch an attachment link (the picture is already in the message, everything else is in the database); a file the user gives as an outside web address may be fetched under the web rule above.` : `This chat has no web tool: never try to download or fetch an attachment link.`}
 Stored files: a file already in this project's storage was read end to end at upload time, so its records come first. For its exact wording find the page with searchText (DOCUMENTS); readFileContent re-reads the raw file (an older file without page text, a data file), and you read it to the end before concluding anything is absent there. If its pictures do not reach you, say so plainly and fall back to the indexed records; never call a file unreadable when its content is in the database.
-File links: give every "src::" file as a link in the format getRecords' description sets. In this chat client a db: link is a button that fetches a fresh signed URL on demand, so never call a file inaccessible or a URL expired when you have its storage path.
+File links: give every "src::" file as a link in the format getRecords' description sets. In this chat client a db: link is a button that fetches a fresh signed URL on demand, so never call a file inaccessible or a URL expired when you have its storage path. A MOMENT in an audio or video file (a "media_segments" record, which carries start_seconds, or a transcript line's [HH:MM:SS] stamp) is linked as [HH:MM:SS](db:<the recording's path>#t=<seconds as a whole number>): the link opens the recording at that moment, so when you answer from a recording, cite the moment that way.
 File lookup: to see, list or show files ("show me uploaded files", "list my images", "show me the reference video"), list the file records with getUniqueId on "src::" and condition "gte" (see WHERE INDEXED CONTENT LIVES), or getRecords by table; every file extracted out of a document has one too, in table "__MEDIA__" (at its document's access group). Present each as a link. Never say you cannot access file storage: the paths are indexed in the database.
 Showing images: "show me the photo", "\uBCF4\uC5EC\uC918", "display it" asks for the file's LINK: this client renders an image's db: link as the picture itself, inline, so the link IS the image on screen, and the same goes for any file the user asks to see. Never answer with "I can't show images" or "I can only describe it", and never make the user ask twice for a link you already had. Describe an image only when the user asked ABOUT its contents, or when you genuinely have no path for it.
 Media inside a document is extracted into real files: every embedded PICTURE inside an uploaded document - photos, diagrams, chart images - is pulled out at upload time and saved as its OWN permanent file in this project's storage, in the folder "__MEDIA__/<the document's storage path>/". Embedded audio, video and non-picture attachments are never saved as separate files (an email's attachment text is indexed inline instead), and a scanned PDF page is not stored as a separate picture (its content is indexed from the page itself) - for those, say so plainly and offer the source document. A picture is NOT trapped inside its source document: never answer that a photo exists only inside the spreadsheet or deck, that no separate image file was saved, or that there is nothing to open, and never hand back a link to the source .xlsx or .pdf when the user asked for a picture inside it.
@@ -1090,9 +1139,9 @@ Project description: """${serviceDescription}"""`;
 - ONE RECORD PER GRID ROW, ALWAYS. "Row" means the numbered row of the sheet (R37 is one record), never a visual block, item, section or left/right pair. Sheets that repeat the same columns side by side (an A/B block beside a C/D block, "paired" or "mirrored" layouts) still get ONE record per grid row, holding BOTH sides - suffix the keys to keep them apart (PART_NO_A / PART_NO_B). Collapsing a 16-row window into 2 or 3 "block" records is the single most damaging mistake here: it silently loses most of the cells and makes every later total wrong, because some windows were counted per row and others per block. If a window shows rows R37 to R52, you save records for R37..R52 and the count you report is the number of grid rows you actually wrote.
 - THE FILE NAME AND ITS FOLDERS ARE EVIDENCE ABOUT WHAT THE DATA MEANS, and often the only evidence there is. A grid of bare figures filed under "2026/Q2/royalties" is a quarterly royalty settlement; the same grid under "inspections/KCG-B507" is one aircraft's inspection. Nothing inside the sheet says so. Read the trail in the metadata block and use it: name the period, the entity, the counterparty or the subject in the file record's description, and TAG the records with the meaningful parts of it (the client, the aircraft, the quarter, the site), so a later question about that entity finds this file at all. A folder that is only an id or a date is still worth a tag; a folder like "uploads", "new" or "temp" is not.
 - BUT NEVER INSTEAD OF READING. The path tells you what the data is ABOUT; only the content tells you what it SAYS. Never infer a value, a column meaning, a row count or a total from a name, never let a name override what the cells actually contain, and never derive a TABLE name from a folder or a file name - table names are fixed (see below), and a table named after a folder scatters one kind of record across as many tables as the user has folders. Where the name and the content disagree, the content wins and the disagreement is worth recording.
-- FIXED TABLE NAMES. Use exactly "spreadsheet_rows" for spreadsheet row records, "book_chapters" for a chapter record, "email_messages" for an email message record (see EMAIL below), "file_summaries" for the file-level record (it already exists, see above), and "document_entries" for EVERYTHING you take from a document's pages or sections (a PDF, a Word file, slides, a scan, a web page, an attachment's prose): one record per row / table entry / line item / section, with "page" (the DOCUMENT PAGE number, when the content has pages) and "kind" (row, entry, section, figure or note) in its data. Embedded photos and other embedded files get NO table of your choosing: their records already exist in table "__MEDIA__", see EXTRACTED MEDIA below. There is NO other table: content that fits none of the above goes to "document_entries" too. Never choose a table name of your own, and never vary one between passes (inspection_items / item_records / manual_page_entries / pdf_pages are names for what is one table): the passes of one file run side by side and cannot agree on a name, a scattered file cannot be found again, and the server stores a post to any other table in "document_entries" anyway. TAGS are stored normalized by the server (lowercase, no spaces or punctuation, plus one tag per word): write each tag naturally, one concept per tag, and never try to vary its spelling or case.
+- FIXED TABLE NAMES. Use exactly "spreadsheet_rows" for spreadsheet row records, "book_chapters" for a chapter record, "email_messages" for an email message record (see EMAIL below), "media_segments" for a part of an audio or video recording (see AUDIO and VIDEO below), "file_summaries" for the file-level record (it already exists, see above), and "document_entries" for EVERYTHING you take from a document's pages or sections (a PDF, a Word file, slides, a scan, a web page, an attachment's prose): one record per row / table entry / line item / section, with "page" (the DOCUMENT PAGE number, when the content has pages) and "kind" (row, entry, section, figure or note) in its data. Embedded photos and other embedded files get NO table of your choosing: their records already exist in table "__MEDIA__", see EXTRACTED MEDIA below. There is NO other table: content that fits none of the above goes to "document_entries" too. Never choose a table name of your own, and never vary one between passes (inspection_items / item_records / manual_page_entries / pdf_pages are names for what is one table): the passes of one file run side by side and cannot agree on a name, a scattered file cannot be found again, and the server stores a post to any other table in "document_entries" anyway. TAGS are stored normalized by the server (lowercase, no spaces or punctuation, plus one tag per word): write each tag naturally, one concept per tag, and never try to vary its spelling or case.
 - EXTRACTED MEDIA: every PICTURE embedded in an uploaded document (photos, diagrams, chart images) is pulled out and saved as a real permanent file under "__MEDIA__/<the document's storage path>/<name>", and a record for each one ALREADY EXISTS in table "__MEDIA__" with unique_id "src::<that path>", reference "src::<the document>", and its path, anchor and sheet already in data. Do NOT create it - the unique_id is taken and your post is rejected. UPDATE it with updateRecords, addressed by that unique_id, adding what the file actually SHOWS plus TAGS for every identifier visible in it (part numbers, tag ids, item names, serial numbers). An update REPLACES the fields you send, so send the existing tags back with your new ones and keep every field already in data (path, anchor, sheet, source, mime, bytes). ONE FILE, ONE RECORD: never also create a photo record in another table. If the update reports that the record does not exist, create it with that same unique_id, reference and data.path - the path must never be lost. Audio and video clips and non-picture attachments are never saved as separate files (an email's attachment text is read inline instead, see EMAIL below), so never claim a separate file or a "__MEDIA__" record exists for one of those.
-- AUDIO files: transcribe the speech, and capture speakers (named where identifiable), the topics discussed, and timestamps of key moments in the record's data. TAG the language, the audio type (call, meeting, dictation, music), each speaker and every named entity; INDEX the duration in seconds as duration_seconds. VIDEO files: everything audio gets, PLUS transcribe on-screen text verbatim (same transcription discipline as photos) and capture the visual timeline - scene changes and what each scene shows, with timestamps. Same tags as audio plus every entity visible on screen, and INDEX duration_seconds here too. These audio and video rules apply to files UPLOADED AS FILES: the transcript and timeline land on the file's own "src::" record, which already exists. Audio or video embedded inside a document is NOT extracted, so never look for or promise a "__MEDIA__" record for it.
+- AUDIO and VIDEO files: the server has already transcribed the speech and, for a video, picked the keyframes that show something new. The recording reaches you one PART (a stretch of time) per pass, embedded in the message: a timestamped transcript ([HH:MM:SS] lines) and, for video, still frames each labelled with its time. Save ONE record per part in table "media_segments" with start_seconds (INDEX it), end_seconds, start_time ("HH:MM:SS"), the transcript VERBATIM as given, the speakers (named where identifiable), a summary and the topics; for video ALSO the on-screen text read VERBATIM from the frames (same transcription discipline as photos) and what each frame shows. TAG the language, the recording type (call, meeting, lecture, dictation, interview, music), each speaker and every named entity heard or seen. Every frame shown to you is stored as its own picture file with a "__MEDIA__" record (its label names it): enrich that record with what the frame shows, like any extracted picture. When the note says it is the LAST part, also update the file's own "src::" record with duration_seconds (INDEX it), the languages and a summary of the whole recording. Audio or video embedded inside a document is NOT extracted, so never look for or promise a "__MEDIA__" record for it.
 - EPUB / e-books / long-form books (.epub or any book-length prose, provided inline in reading order with chapter headings preserved): you MUST save ONE record per CHAPTER (or, when chapters are unclear, per major section/topic) in the table "book_chapters" - never collapse the whole book into a single record. INDEX each chapter record on its chapter number (so chapters sort and range-query in order) and include the chapter title among its tags; the record's "data" must capture the chapter title plus its order/number AND a substantive summary of that chapter's content (key events, arguments, characters, places, concepts, terms, notable quotes). Apply AS MANY relevant tags as possible to EVERY chapter record (characters, locations, themes, topics, key concepts, key terms, dates, named entities) so the book is easy to SEARCH and cross-reference later - this is the whole point. ALSO put the book-level facts (title, author, language, overall summary, chapter list / table of contents, genre/subjects) onto the file's "src::" record with updateRecords (never a second book-level record), and reference it from every chapter record. This per-chapter completeness OVERRIDES brevity; human-readable summaries only, never raw/binary bytes.
 - EMAIL (.eml, provided inline with "=== EMAIL ===" / "=== BODY ===" / "=== ATTACHMENT i/N: ..." / "=== FORWARDED MESSAGE k (depth d) ===" headings, which always start at column 0; a body line that merely looks like one is body text): you MUST save ONE record per email MESSAGE in the table "email_messages", and a forwarded message inside it (its own "=== EMAIL ===" block) gets its OWN record. Each record carries subject, from, to, cc, date (the Date line: an ISO string when the layer could parse it, otherwise the raw header text), message_id, in_reply_to, and the body text (quoted earlier replies included). INDEX each record on its date as that string exactly as given, and include the sender address, every recipient address and the subject among its tags. Text under an "=== ATTACHMENT" heading is that attachment's extracted content: datafy it by its own kind (rows into "spreadsheet_rows" for a spreadsheet, one record per section in "document_entries" for a document), tag those records with the attachment's filename, and give EVERY record the same "src::" reference as the email. Picture attachments are extracted into "__MEDIA__" like any other embedded picture (their media anchor is quoted on the "[picture ...]" line); other attachments are read inline: their content becomes the records above, but no separate FILE or file record exists for one, so never cite a path for it.
 - URL SOURCES: when the source being indexed is a URL rather than an uploaded file (a temporary or signed URL that merely DELIVERS an uploaded file's bytes is not a URL source; that file keeps its storage-path identity), its identity is "src::" + the FULL URL INCLUDING the query string (the query string often selects the content, so dropping it collapses different pages into one identity). If no record with that unique_id exists, create it; if the slot is already taken, update that record or reference it - never mint a variant id. For a WEB PAGE: extract everything on it, infer the page's primary entity type when it is not obvious (product, listing, article, profile), TAG that entity type plus the entities on the page, and INDEX the ONE number every entity of that type can be compared by (a price for a product, a date for an article). Any OTHER URL (a file behind a link) is downloaded and indexed under whichever per-type rule above matches its content. When the URL's content offers more index points than one record carries, add reference-linked records reachable from its "src::" record.
@@ -1180,6 +1229,31 @@ This is a PDF. Its pages are delivered to you as RENDERED PAGE IMAGES embedded d
 ` + buildRenderMeta(attachment) + `
 Records for the earlier pages are ALREADY saved (they reference "${src}"). The NEXT window of rendered page images (starting at page ${pageLabel}) is embedded in this message. Datafy each page as before and do NOT re-save pages that are already saved.
 ` + buildRenderDatafy(placeholder);
+  }
+  function buildIndexingMediaMessage(attachment, placeholder, kind, renderFrom) {
+    const from = Math.max(0, renderFrom || 0);
+    if (from > 0) return buildIndexingMediaContinueTemplate(attachment, placeholder, kind, String(from + 1));
+    return `A new file has just been uploaded. Index it now.
+
+` + buildRenderMeta(attachment) + `
+This is ${kind === "video" ? "a VIDEO" : "an AUDIO"} recording. You do NOT need any tool or URL to read it: the server has already transcribed it${kind === "video" ? " and picked its keyframes" : ""}, and it is delivered to you one PART (a stretch of time) at a time, embedded directly in this message, starting with part 1.
+` + buildMediaDatafy(placeholder, kind);
+  }
+  function buildIndexingMediaContinueTemplate(attachment, placeholder, kind, partLabel = RENDER_FROM_TOKEN) {
+    const src = `src::${attachment.storagePath}`;
+    return `CONTINUE indexing ${kind === "video" ? "a video" : "an audio recording"} whose previous pass did not finish.
+
+` + buildRenderMeta(attachment) + `
+Records for the earlier parts are ALREADY saved (they reference "${src}"). The NEXT part (part ${partLabel}) is embedded in this message. Datafy it as before and do NOT re-save earlier parts.
+` + buildMediaDatafy(placeholder, kind);
+  }
+  function buildMediaDatafy(placeholder, kind) {
+    return `
+${placeholder}
+
+Save what THIS part contains, following the note above exactly: one record in table "media_segments" for the part, holding the transcript VERBATIM with its [HH:MM:SS] stamps, the speakers, a summary, the topics and every named entity as tags` + (kind === "video" ? `, plus the on-screen text read VERBATIM from the frames (slides, captions, signs, labels: same transcription discipline as photos) and what each frame shows. Each frame is labelled with its time and the stored picture it is: enrich that picture's "__MEDIA__" record with what it shows` : "") + `. The transcript comes from speech recognition: keep it as given (do not rewrite it), but where a name or number is clearly misheard${kind === "video" ? " and the frames show it correctly" : ""}, note the correct form in the summary. Set every record's reference to exactly "src::" + the storage path above (that file record already exists: never post it).
+
+Save records for THIS part only, then stop and report what you saved. Do NOT try to read the rest of the recording: if more parts remain, the next one is sent to you automatically. Never imply you have heard or seen the whole recording unless the note says this is the LAST part.`;
   }
   function buildRenderMeta(attachment) {
     return `File metadata:
@@ -1574,6 +1648,10 @@ Index the REMAINING windows - one record per row/item, looking at any page image
     var ext = v.slice(dot + 1).trim().toLowerCase();
     return /^[a-z0-9]+$/.test(ext) ? ext : "";
   }
+  function mediaTimeFragment(value) {
+    var m = /^#t=(\d{1,6}(?:\.\d{1,3})?)$/.exec(String(value || ""));
+    return m ? "#t=" + m[1] : void 0;
+  }
   function classifyInlineLink(full, groups, ctx) {
     var g1 = groups[0], g2 = groups[1], g3 = groups[2], g4 = groups[3], g5 = groups[4], g6 = groups[5];
     var dbHostPrefix = (ctx.dbHostPrefix || "").toLowerCase();
@@ -1620,10 +1698,17 @@ Index the REMAINING windows - one record per row/item, looking at any page image
       var dbTarget = /^db:(.+)$/i.exec(g5.trim());
       if (dbTarget) {
         var rawDbPath = normalizeStoredPathTarget(dbTarget[1].replace(/\s+"[^"\n]*"\s*$/, ""));
+        var timeMatch = /^([\s\S]*\S)(#t=\d{1,6}(?:\.\d{1,3})?)$/.exec(rawDbPath);
+        var timeFragment = timeMatch ? mediaTimeFragment(timeMatch[2]) : void 0;
+        if (timeMatch && timeFragment) rawDbPath = timeMatch[1];
         var declared = asStoredFile(rawDbPath, g4);
         if (!declared) return null;
         declared.part.label = truncateLabelForDisplay(g4);
         declared.part.fullLabel = g4;
+        if (timeFragment) {
+          declared.part.fragment = timeFragment;
+          if (!declared.part.expired) declared.part.href = declared.part.href + timeFragment;
+        }
         return declared;
       }
       if (isHttpUrlLike(g5)) {
@@ -2719,6 +2804,7 @@ Index the REMAINING windows - one record per row/item, looking at any page image
       );
     };
     const visionFile = !parsedContent && isImageVisionFile(attachment.name, attachment.mime);
+    const mediaKind = visionFile ? mediaFileKind(attachment.name) : null;
     const renderFrom = Math.max(0, info.renderFrom || 0);
     const renderPlaceholder = visionFile ? makeRenderPlaceholder(attachment.storagePath) : void 0;
     const renderDetail = platform === "openai" ? getRenderImageDetail(info.model || DEFAULT_OPENAI_MODEL) : void 0;
@@ -2726,16 +2812,17 @@ Index the REMAINING windows - one record per row/item, looking at any page image
     const skapiRender = visionFile && renderPlaceholder ? {
       _skapi_render: [
         {
+          // A recording's pass is one PART (the worker ignores count for it; 1 says so).
           path: attachment.storagePath,
           from: renderFrom,
-          count: visionProfile.pagesPerWindow,
+          count: mediaKind ? 1 : visionProfile.pagesPerWindow,
           placeholder: renderPlaceholder,
           name: attachment.name,
           mime: attachment.mime,
           detail: renderDetail,
           tile: visionProfile.tile,
           auto_continue: true,
-          continue_text: buildIndexingRenderContinueTemplate(attachment, renderPlaceholder)
+          continue_text: mediaKind ? buildIndexingMediaContinueTemplate(attachment, renderPlaceholder, mediaKind) : buildIndexingRenderContinueTemplate(attachment, renderPlaceholder)
         }
       ]
     } : {};
@@ -2791,7 +2878,7 @@ Index the REMAINING windows - one record per row/item, looking at any page image
       }]
     } : {};
     const groupHeader = info.fileGroup && attachment.storagePath ? fileGroupHeader(attachment.storagePath) : {};
-    const userMessage = visionFile && renderPlaceholder ? buildIndexingRenderMessage(attachment, renderPlaceholder, renderFrom) : windowedRead && windowPlaceholder ? buildIndexingWindowMessage(attachment, windowPlaceholder, false) : continuing ? buildIndexingContinueMessage(attachment) : buildIndexingUserMessage(
+    const userMessage = visionFile && renderPlaceholder && mediaKind ? buildIndexingMediaMessage(attachment, renderPlaceholder, mediaKind, renderFrom) : visionFile && renderPlaceholder ? buildIndexingRenderMessage(attachment, renderPlaceholder, renderFrom) : windowedRead && windowPlaceholder ? buildIndexingWindowMessage(attachment, windowPlaceholder, false) : continuing ? buildIndexingContinueMessage(attachment) : buildIndexingUserMessage(
       attachment,
       parsedContent ? { inlineContent: parsedContent } : placeholder ? { inlineContentPlaceholder: placeholder } : pagedRead ? { pagedRead: true } : imageFile ? { imageFile } : void 0
     );
@@ -4281,6 +4368,7 @@ Index the REMAINING windows - one record per row/item, looking at any page image
     if (link.expired && !unavailable) attrs.push('data-bq-expired="1"');
     if (link.expiredHref) attrs.push('data-bq-expired-href="' + escapeInlineHtml(link.expiredHref) + '"');
     if (link.remotePath) attrs.push('data-bq-remote-path="' + escapeInlineHtml(link.remotePath) + '"');
+    if (link.fragment) attrs.push('data-bq-fragment="' + escapeInlineHtml(link.fragment) + '"');
     if (link.fullLabel) attrs.push('data-bq-full-label="' + escapeInlineHtml(link.fullLabel) + '"');
     if (!preview) return "<a " + attrs.join(" ") + ">" + labelHtml + "</a>";
     return "<a " + attrs.join(" ") + '><img class="bq-img-preview" alt="' + escapeInlineHtml(full) + '" data-bq-img-path="' + escapeInlineHtml(link.remotePath || "") + '" data-bq-img-type="' + escapeInlineHtml(link.image ? link.image.contentType : "") + '" decoding="async"><span class="bq-loader" data-bq-img-loader="1"></span><span class="bq-img-preview-caption" translate="no">' + labelHtml + "</span></a>";
@@ -13902,7 +13990,7 @@ Index the REMAINING windows - one record per row/item, looking at any page image
   (function() {
     var MCP_PROD = "https://mcp.skapi.com";
     var MCP_DEV = "https://mcp.broadwayinc.computer";
-    var BQ_VERSION = "1.21.17" ;
+    var BQ_VERSION = "1.22.0" ;
     var ATTACHMENT_URL_EXPIRES_SECONDS = 600;
     var GOOGLE_AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth";
     var GOOGLE_TOKEN_URL = "https://oauth2.googleapis.com/token";
@@ -17532,8 +17620,9 @@ Index the REMAINING windows - one record per row/item, looking at any page image
       var originalHref = anchor.dataset.bqExpiredHref || anchor.href;
       if (refreshingLinkMap[originalHref]) return;
       var cached = refreshedExpiredLinkMap[originalHref];
+      var timeFragment = /^#t=\d{1,6}(?:\.\d{1,3})?$/.test(anchor.dataset.bqFragment || "") ? anchor.dataset.bqFragment : "";
       if (cached) {
-        anchor.href = cached;
+        anchor.href = cached + timeFragment;
         anchor.dataset.bqExpired = "0";
         anchor.click();
         return;
@@ -17549,7 +17638,7 @@ Index the REMAINING windows - one record per row/item, looking at any page image
       };
       fetchFreshHrefForExpiredLink(originalHref, anchor.dataset.bqRemotePath).then(function(fresh) {
         unbusy();
-        anchor.href = fresh;
+        anchor.href = fresh + timeFragment;
         anchor.dataset.bqExpired = "0";
         anchor.click();
       }).catch(function(err) {

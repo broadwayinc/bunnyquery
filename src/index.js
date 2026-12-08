@@ -4101,7 +4101,9 @@ import {
         // would open the file in several tabs at once when it resolves.
         if (refreshingLinkMap[originalHref]) return;
         var cached = refreshedExpiredLinkMap[originalHref];
-        if (cached) { anchor.href = cached; anchor.dataset.bqExpired = "0"; anchor.click(); return; }
+        // A media time ("#t=750", links.ts mediaTimeFragment) opens the file at that moment.
+        var timeFragment = /^#t=\d{1,6}(?:\.\d{1,3})?$/.test(anchor.dataset.bqFragment || "") ? anchor.dataset.bqFragment : "";
+        if (cached) { anchor.href = cached + timeFragment; anchor.dataset.bqExpired = "0"; anchor.click(); return; }
         // Show the chip as busy while its url is fetched (agent.vue repaints the
         // bubble off refreshingLinkMap; the same class and suffix
         // renderInlineLinkHtml gives a refreshing chip, applied in place so the
@@ -4120,7 +4122,7 @@ import {
         };
         fetchFreshHrefForExpiredLink(originalHref, anchor.dataset.bqRemotePath).then(function (fresh) {
             unbusy();
-            anchor.href = fresh; anchor.dataset.bqExpired = "0"; anchor.click();
+            anchor.href = fresh + timeFragment; anchor.dataset.bqExpired = "0"; anchor.click();
         }).catch(function (err) {
             unbusy();
             console.error("[bunnyquery] expired link refresh failed", err);

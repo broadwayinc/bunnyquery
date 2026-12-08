@@ -242,6 +242,71 @@ export function buildIndexingRenderContinueTemplate(
 	);
 }
 
+/**
+ * User message for an AUDIO or VIDEO file (2026-12-07). Same worker-driven loop as a PDF
+ * (`_skapi_render`, auto_continue), but a window is a PART of the recording, a stretch of
+ * time: the worker splices in the part's timestamped transcript (speech recognition run on
+ * the server) and, for video, the still frames in it that show something new, each labelled
+ * with its time. The worker's note beside them names the part, the exact record to save and
+ * whether more parts follow, so this message stays general.
+ */
+export function buildIndexingMediaMessage(
+	attachment: IndexingAttachmentInfo,
+	placeholder: string,
+	kind: 'video' | 'audio',
+	renderFrom: number,
+): string {
+	const from = Math.max(0, renderFrom || 0);
+	if (from > 0) return buildIndexingMediaContinueTemplate(attachment, placeholder, kind, String(from + 1));
+	return (
+		`A new file has just been uploaded. Index it now.\n\n` +
+		buildRenderMeta(attachment) +
+		`\nThis is ${kind === 'video' ? 'a VIDEO' : 'an AUDIO'} recording. You do NOT need any tool or URL to ` +
+		`read it: the server has already transcribed it${kind === 'video' ? ' and picked its keyframes' : ''}, and it ` +
+		`is delivered to you one PART (a stretch of time) at a time, embedded directly in this message, starting ` +
+		`with part 1.\n` +
+		buildMediaDatafy(placeholder, kind)
+	);
+}
+
+/** The CONTINUE pass for an audio/video file, as a template the worker fills in. */
+export function buildIndexingMediaContinueTemplate(
+	attachment: IndexingAttachmentInfo,
+	placeholder: string,
+	kind: 'video' | 'audio',
+	partLabel: string = RENDER_FROM_TOKEN,
+): string {
+	const src = `src::${attachment.storagePath}`;
+	return (
+		`CONTINUE indexing ${kind === 'video' ? 'a video' : 'an audio recording'} whose previous pass did not finish.\n\n` +
+		buildRenderMeta(attachment) +
+		`\nRecords for the earlier parts are ALREADY saved (they reference "${src}"). The NEXT part (part ` +
+		`${partLabel}) is embedded in this message. Datafy it as before and do NOT re-save earlier parts.\n` +
+		buildMediaDatafy(placeholder, kind)
+	);
+}
+
+function buildMediaDatafy(placeholder: string, kind: 'video' | 'audio'): string {
+	return (
+		`\n${placeholder}\n\n` +
+		`Save what THIS part contains, following the note above exactly: one record in table "media_segments" ` +
+		`for the part, holding the transcript VERBATIM with its [HH:MM:SS] stamps, the speakers, a summary, the ` +
+		`topics and every named entity as tags` +
+		(kind === 'video'
+			? `, plus the on-screen text read VERBATIM from the frames (slides, captions, signs, labels: same ` +
+			`transcription discipline as photos) and what each frame shows. Each frame is labelled with its time ` +
+			`and the stored picture it is: enrich that picture's "__MEDIA__" record with what it shows`
+			: '') +
+		`. The transcript comes from speech recognition: keep it as given (do not rewrite it), but where a ` +
+		`name or number is clearly misheard${kind === 'video' ? ' and the frames show it correctly' : ''}, note the ` +
+		`correct form in the summary. Set every record's reference to exactly "src::" + the storage path above ` +
+		`(that file record already exists: never post it).\n\n` +
+		`Save records for THIS part only, then stop and report what you saved. Do NOT try to read the rest of the ` +
+		`recording: if more parts remain, the next one is sent to you automatically. Never imply you have heard ` +
+		`or seen the whole recording unless the note says this is the LAST part.`
+	);
+}
+
 function buildRenderMeta(attachment: IndexingAttachmentInfo): string {
 	return (
 		`File metadata:\n` +

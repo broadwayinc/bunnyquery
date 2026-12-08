@@ -169,6 +169,9 @@ const PAGED_READ_EXTENSIONS = new Set([
 export function isPagedReadFile(name?: string, mime?: string): boolean {
 	const ext = (name || '').split('.').pop()?.toLowerCase() || '';
 	if (PAGED_READ_EXTENSIONS.has(ext)) return true;
+	// An audio/video file is read part by part too (2026-12-07): every "who drives the rest
+	// of this file" check starts here, and a recording must never count as one pass.
+	if (isMediaFile(name)) return true;
 	const m = (mime || '').toLowerCase();
 	return (
 		m === 'application/pdf' ||
@@ -187,7 +190,39 @@ export function isPagedReadFile(name?: string, mime?: string): boolean {
  */
 export function isImageVisionFile(name?: string, mime?: string): boolean {
 	const ext = (name || '').split('.').pop()?.toLowerCase() || '';
-	return ext === 'pdf' || (mime || '').toLowerCase() === 'application/pdf';
+	return ext === 'pdf' || (mime || '').toLowerCase() === 'application/pdf' || isMediaFile(name);
+}
+
+// Audio and video files (2026-12-07). They take the same worker-driven render loop as a PDF
+// (`_skapi_render`, auto_continue): the worker has the file transcribed and its keyframes
+// picked on the media Lambda, then shows the model one stretch of time per pass (transcript
+// plus the frames that show something new). Must match the worker's media_index.MEDIA_*_EXTS.
+const MEDIA_VIDEO_EXTENSIONS = new Set([
+	'mp4', 'm4v', 'mov', 'webm', 'mkv', 'avi', 'wmv', 'flv', 'mpg', 'mpeg', '3gp', '3g2',
+	// Not 'ts': that is TypeScript far more often than an MPEG transport stream, and code
+	// files are read as text. Recorded streams arrive as .mts / .m2ts.
+	'mts', 'm2ts', 'ogv', 'asf',
+]);
+const MEDIA_AUDIO_EXTENSIONS = new Set([
+	'mp3', 'm4a', 'aac', 'wav', 'ogg', 'oga', 'opus', 'flac', 'wma', 'amr', 'aiff', 'aif',
+	'caf', 'weba', 'mka',
+]);
+
+/**
+ * "video", "audio" or null, by extension only: the worker routes by the same list, so a
+ * bare audio/* or video/* mime type on a file with no known extension must not send it
+ * down this path (the worker would not take it for media).
+ */
+export function mediaFileKind(name?: string): 'video' | 'audio' | null {
+	const base = (name || '').split('/').pop() || '';
+	const ext = base.includes('.') ? (base.split('.').pop() || '').toLowerCase() : '';
+	if (MEDIA_VIDEO_EXTENSIONS.has(ext)) return 'video';
+	if (MEDIA_AUDIO_EXTENSIONS.has(ext)) return 'audio';
+	return null;
+}
+
+export function isMediaFile(name?: string): boolean {
+	return mediaFileKind(name) !== null;
 }
 
 // Monotonic counter so placeholders are unique even for same-named files in one

@@ -465,6 +465,18 @@ export interface InlineLinkPart {
 	 * label and never tests `href` (which is the _expired_.url placeholder).
 	 */
 	image?: { ext: string; contentType: string };
+	/**
+	 * A media time, "#t=<seconds>", split off a `db:` target (2026-12-07): the click
+	 * handlers add it to the freshly signed url so an audio/video file opens at that
+	 * moment. Never part of the storage path.
+	 */
+	fragment?: string;
+}
+
+/** "#t=<seconds>" when `value` is exactly a media time fragment, else undefined. */
+export function mediaTimeFragment(value: string | null | undefined): string | undefined {
+	var m = /^#t=(\d{1,6}(?:\.\d{1,3})?)$/.exec(String(value || ''));
+	return m ? '#t=' + m[1] : undefined;
 }
 
 export interface InlineLinkContext {
@@ -571,10 +583,20 @@ export function classifyInlineLink(
 			// does not exist. normalizeStoredPathTarget decodes only the visibly encoded.
 			// A markdown title, `[a](db:x.pdf "title")`, is not part of the path.
 			var rawDbPath = normalizeStoredPathTarget(dbTarget[1].replace(/\s+"[^"\n]*"\s*$/, ''));
+			// A moment in an audio/video file, `[12:30](db:talk.mp4#t=750)`: the time is
+			// the link's, not the file's. Only this exact shape is split off, so a stored
+			// name that merely contains "#" keeps its whole path.
+			var timeMatch = /^([\s\S]*\S)(#t=\d{1,6}(?:\.\d{1,3})?)$/.exec(rawDbPath);
+			var timeFragment = timeMatch ? mediaTimeFragment(timeMatch[2]) : undefined;
+			if (timeMatch && timeFragment) rawDbPath = timeMatch[1];
 			var declared = asStoredFile(rawDbPath, g4);
 			if (!declared) return null;
 			declared.part.label = truncateLabelForDisplay(g4);
 			declared.part.fullLabel = g4;
+			if (timeFragment) {
+				declared.part.fragment = timeFragment;
+				if (!declared.part.expired) declared.part.href = declared.part.href + timeFragment;
+			}
 			return declared;
 		}
 		// ...except when it is one. It only lands here because it contains

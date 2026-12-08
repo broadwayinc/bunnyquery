@@ -90,6 +90,8 @@ export {
 	isOfficeFile,
 	isPagedReadFile,
 	isImageVisionFile,
+	isMediaFile,
+	mediaFileKind,
 	isWindowedReadFile,
 	makeExtractPlaceholder,
 	composeUserMessage,

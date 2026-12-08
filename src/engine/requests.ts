@@ -12,8 +12,8 @@
  *                                    state that stays in the consumer, not here;
  *                                    only the BgTaskEntry TYPE lives here)
  */
-import { buildIndexingSystemPrompt, buildIndexingUserMessage, buildIndexingContinueMessage, buildIndexingRenderMessage, buildIndexingRenderContinueTemplate, buildIndexingWindowMessage } from './prompts';
-import { isServerExtractable, isPagedReadFile, isImageVisionFile, isWindowedReadFile, makeExtractPlaceholder, makeRenderPlaceholder, makeWindowPlaceholder, RENDER_PAGES_PER_WINDOW, type ExtractDirective, type FileUrlDirective } from './office';
+import { buildIndexingSystemPrompt, buildIndexingUserMessage, buildIndexingContinueMessage, buildIndexingRenderMessage, buildIndexingRenderContinueTemplate, buildIndexingMediaMessage, buildIndexingMediaContinueTemplate, buildIndexingWindowMessage } from './prompts';
+import { isServerExtractable, isPagedReadFile, isImageVisionFile, mediaFileKind, isWindowedReadFile, makeExtractPlaceholder, makeRenderPlaceholder, makeWindowPlaceholder, RENDER_PAGES_PER_WINDOW, type ExtractDirective, type FileUrlDirective } from './office';
 import { chatEngineConfig, resolveForwardRequest, resolveForwardRequestHistory, pollOpt, windowedIndexingEnabled, liveStreamingEnabled, liveStreamingSocketEnabled, resolveWebAccess, resolveAnswerMode, statusPushEnabled } from './config';
 import { type AnswerMode, projectShareIdenticalFiles } from './project_settings';
 import { csrEnvelopeError } from './errors';
@@ -1314,6 +1314,9 @@ export async function notifyAgentSaveAttachment(info: AttachmentSaveInfo) {
 	// the worker (`_skapi_render`), because tool-result images render on neither provider.
 	// Both the first pass and every resume pass use this; renderFrom advances the page window.
 	const visionFile = !parsedContent && isImageVisionFile(attachment.name, attachment.mime);
+	// An audio/video file rides the same loop; only its messages differ (a window is a part
+	// of the recording, see buildIndexingMediaMessage).
+	const mediaKind = visionFile ? mediaFileKind(attachment.name) : null;
 	const renderFrom = Math.max(0, info.renderFrom || 0);
 	const renderPlaceholder = visionFile ? makeRenderPlaceholder(attachment.storagePath) : undefined;
 	// Tell the worker what image `detail` to stamp on the injected page blocks.
@@ -1339,11 +1342,14 @@ export async function notifyAgentSaveAttachment(info: AttachmentSaveInfo) {
 		? {
 			_skapi_render: [
 				{
-					path: attachment.storagePath, from: renderFrom, count: visionProfile.pagesPerWindow,
+					// A recording's pass is one PART (the worker ignores count for it; 1 says so).
+					path: attachment.storagePath, from: renderFrom, count: mediaKind ? 1 : visionProfile.pagesPerWindow,
 					placeholder: renderPlaceholder, name: attachment.name, mime: attachment.mime, detail: renderDetail,
 					tile: visionProfile.tile,
 					auto_continue: true,
-					continue_text: buildIndexingRenderContinueTemplate(attachment, renderPlaceholder),
+					continue_text: mediaKind
+						? buildIndexingMediaContinueTemplate(attachment, renderPlaceholder, mediaKind)
+						: buildIndexingRenderContinueTemplate(attachment, renderPlaceholder),
 				},
 			],
 		}
@@ -1462,7 +1468,9 @@ export async function notifyAgentSaveAttachment(info: AttachmentSaveInfo) {
 	// pass the client sends itself joins the group the worker's own continuations use.
 	const groupHeader = info.fileGroup && attachment.storagePath ? fileGroupHeader(attachment.storagePath) : {};
 
-	const userMessage = (visionFile && renderPlaceholder)
+	const userMessage = (visionFile && renderPlaceholder && mediaKind)
+		? buildIndexingMediaMessage(attachment, renderPlaceholder, mediaKind, renderFrom)
+		: (visionFile && renderPlaceholder)
 		? buildIndexingRenderMessage(attachment, renderPlaceholder, renderFrom)
 		: (windowedRead && windowPlaceholder)
 		? buildIndexingWindowMessage(attachment, windowPlaceholder, false)
