@@ -5,8 +5,8 @@ Changes to the widget (`bunnyquery.js` / `bunnyquery.css`) and the chat engine
 
 A few notes on how to read this:
 
-- **Published vs built.** The source tree is at **1.22.0**. The latest version on npm
-  when this was written is 1.21.0. Versions that never reached npm on their own: 1.6.1, 1.6.3 and 1.6.4 (their changes shipped inside 1.6.2
+- **Published vs built.** The source tree is at **1.22.1**. The latest version on npm
+  when this was written is 1.22.0. Versions that never reached npm on their own: 1.6.1, 1.6.3 and 1.6.4 (their changes shipped inside 1.6.2
   and 1.7.0) and the source bumps 1.8.7, 1.9.2, 1.9.12, 1.12.0, 1.14.0-beta.0 and
   1.15.0-beta.0. Two numbers were skipped outright and exist nowhere: 1.10.9 and 1.15.3.
 - **Gap between 1.8.0 and 1.10.0.** Versions 1.8.1 to 1.9.12 shipped without
@@ -25,7 +25,11 @@ A few notes on how to read this:
 
 ---
 
-## 1.22.0 (2026-12-07, not yet published)
+## 1.22.1 (2026-12-08, not yet published)
+
+- **Dark mode's pink is vivid instead of faded.** The widget's dark theme had a desaturated pink (`--bq-main` #f2709c) and a grey-brown tint (`--bq-main-bg` #2a1620, the user's chat bubble), which looked washed out on the near-black card. Dark `--bq-main` is now #ff4d94 (the light theme's hue at full saturation, 5.8:1 on the card), `--bq-light-main` #ff85b5 and `--bq-main-bg` a deep berry #3a0c22 (message text on it 14.2:1). Light mode is unchanged. The same values are on bunnyquery.com, so the widget and the dashboard chat still match.
+
+## 1.22.0 (2026-12-08)
 
 - **Audio and video files are indexed.** An uploaded recording (mp4, mov, m4v, webm, mkv, avi, wmv, flv, mpg, mpeg, 3gp, mts, m2ts, ogv, asf; mp3, m4a, aac, wav, ogg, opus, flac, wma, amr, aiff, caf, weba, mka) now takes the same worker-driven loop as a PDF (`_skapi_render`, `auto_continue`): the server transcribes it (whisper large-v3-turbo) and picks the keyframes that show something new, then shows the model one PART (5 minutes of video, 10 of audio) per pass, the part's timestamped transcript plus its frames. The model saves one record per part in the new fixed table `media_segments` (`start_seconds` indexed, `end_seconds`, `start_time`, the transcript verbatim, speakers, summary, on-screen text), and the file record gets `duration_seconds`. Each frame shown is stored as `__MEDIA__/<file path>/frame HHhMMmSSsmmm.jpg` with its `__MEDIA__` record, like a document's pictures. Engine: new `isMediaFile` / `mediaFileKind` (`office.ts`, exported), `isImageVisionFile` and `isPagedReadFile` are true for them (so every "who drives this file" check treats a recording like a PDF: the row says indexed only after the last part), new prompts `buildIndexingMediaMessage` / `buildIndexingMediaContinueTemplate`, and the indexing system prompt's audio/video rule describes the parts. Needs a backend from 2026-12-07 (the media Lambda); against an older one a recording is indexed from its metadata as before.
 - **The dev MCP host is `mcp-dev.broadwayinc.computer`.** The widget's `dev: true` option (and the README) now point at it: since 2026-12-08 the dev MCP runs there, beside the legacy MCP that keeps `mcp.broadwayinc.computer` for AI connectors added before 2026-11-26. Production (`mcp.skapi.com`) is unchanged.
