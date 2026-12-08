@@ -6271,9 +6271,11 @@ declare class ChatSession {
      * finished row. A reload before the ack forgets the click: the turn then runs.
      */
     private _requestCancelBeforeAck;
-    /** Is a stop-waiting click waiting on this send? Consumed: true at most once. */
+    /** Is a cancel click waiting on this send, and on which bubble? Consumed: answered
+     *  at most once per click. An immediate send's request bubble is never queued, so
+     *  its user id only ever carries a 'queued' click of a queued send. */
     private _takePreAckCancel;
-    /** Carry out a pre-ack stop-waiting now that the turn has its server id. */
+    /** Carry out a pre-ack cancel click now that the turn has its server id. */
     private _cancelAfterAck;
     /**
      * A turn stopped before the server ever had it (its POST failed, or "Not sent"):
@@ -6285,6 +6287,39 @@ declare class ChatSession {
     /** Can the stop-waiting control of this "Thinking" bubble be used now? Before the ack
      *  too: a click then is remembered and carried out when the id arrives. */
     canCancelPendingReply(msg: ChatMessage): boolean;
+    /** Can the × of this queued request bubble be used now? An acked one cancels at once;
+     *  one whose POST is still out remembers the click (_requestQueuedCancelBeforeAck); a
+     *  staged one (files still uploading or indexing) is called off (_cancelStagedTurn). */
+    canCancelQueuedMessage(msg: ChatMessage): boolean;
+    /** Was this staged turn cancelled by the user (_cancelStagedTurn)? Consumes the
+     *  mark: the host asks when it would otherwise wait on the files' indexing or send
+     *  the turn, and then does neither. dispatchComposedMessage checks it too, for a
+     *  host that does not ask. */
+    takeCancelledStage(stageId?: string): boolean;
+    /**
+     * The queued-message × before the ack: the same idea as _requestCancelBeforeAck for
+     * the "Thinking" ×, on the request bubble. The click is remembered by the bubble's
+     * local id and the bubble dims as cancelling; the send's outcome carries it out
+     * (the ack or a cref match: csr-cancel by the new id; a failed POST or "Not sent":
+     * settled as cancelled here; an answer that comes back with no id: shown).
+     */
+    private _requestQueuedCancelBeforeAck;
+    /**
+     * Cancel a STAGED turn: its files are still uploading or indexing, and nothing has
+     * been sent for it. The bubble takes its cancelled form now and the dispatch that
+     * would follow the files (dispatchComposedMessage with this stage) is skipped. The
+     * files themselves are not touched: they are already the project's, uploading or
+     * indexing in their own rows, with their own cancel and stop controls.
+     */
+    private _cancelStagedTurn;
+    /**
+     * The server half of a queued-message cancel by id, with the turn's own identity:
+     * a click made before the ack, carried out at the ack or a cref match. Removed: the
+     * turn settles as cancelled (on screen, or in the cache of a chat the user left) and
+     * the next queued turn may run. Not removed (it had already started) or failed:
+     * `unmark` shows why, as cancelQueuedMessage does, and the turn carries on.
+     */
+    private _sendQueuedCancel;
     /** The cancelled form of a request bubble, with everything that keeps it in
      *  place carried over: the file markers that hold an indexing pass in its
      *  collapsed row, the chat it belongs to, its send time and its render key. */
@@ -6364,10 +6399,15 @@ declare class ChatSession {
     private _recPending?;
     /** "Not sent. Retry?" replies, by their local id. */
     private _notSent?;
-    /** Stop-waiting clicks made before the turn's ack, by the "Thinking" placeholder's
-     *  local id (cancelPendingReply). Carried out by whichever outcome of the send comes
-     *  first: the ack, a cref match, a failed POST or "Not sent" (_takePreAckCancel). */
+    /** Cancel clicks made before the turn's ack, by local id: the "Thinking"
+     *  placeholder's (cancelPendingReply, 'reply') or a queued request bubble's
+     *  (cancelQueuedMessage, 'queued'). Carried out by whichever outcome of the send
+     *  comes first: the ack, a cref match, a failed POST or "Not sent"
+     *  (_takePreAckCancel). */
     private _preAckCancels;
+    /** Staged turns (stageOutgoingMessage) the user cancelled while their files were
+     *  still uploading or indexing: the dispatch that would follow is skipped. */
+    private _cancelledStages;
     /** Chat turns shown as "could not be loaded", tried again later (_recRetryUnloadable). */
     private _recUnloadable?;
     /** A first-page read a look could not run yet (a load in flight, polling paused). */

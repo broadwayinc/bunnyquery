@@ -4491,7 +4491,10 @@ import {
         } else {
             bubble = h("div", { class: "bq-bubble" });
             if (msg.role === "user" && msg.isPendingQueued) {
-                var disabled = !msg._serverItemId || msg.isSendingToServer || msg._cancelling;
+                // Usable from the first moment: before the ack the engine remembers the
+                // click and carries it out when the send's outcome arrives
+                // (canCancelQueuedMessage). Disabled only while a cancel is out.
+                var disabled = !session.canCancelQueuedMessage(msg);
                 var cancelBtn = h("button", {
                     class: "bq-cancel-queue-btn" + (disabled ? " is-disabled" : ""),
                     type: "button", title: "Cancel queued message", html: "&times;",

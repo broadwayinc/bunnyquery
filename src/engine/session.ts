@@ -434,6 +434,17 @@ var NEXT_PASS_NOT_SENT_TEXT = 'Could not send the next indexing pass.';
 
 /** A send that got no answer is "Not sent" only this long after its POST, at the earliest. */
 var NOT_SENT_MIN_AGE_MS = 15 * 1000;
+
+/** The request id a listing's continuation key points at, or '' when it has none. A
+ *  csr listing's startKey `id` is "<queue>:[POST]<url>#<service>:<request id>", and the
+ *  request id ("33ESCAR8BEN46:OF...") sorts by time like every row id. */
+function startKeyRequestId(startKey: any): string {
+	var raw = startKey && typeof startKey === 'object' && typeof startKey.id === 'string' ? startKey.id : '';
+	var hash = raw.lastIndexOf('#');
+	if (hash === -1) return '';
+	var colon = raw.indexOf(':', hash);
+	return colon === -1 ? '' : raw.slice(colon + 1);
+}
 /** How many open items one look reads the status of, per project (3 batch calls). */
 var LOOK_READ_CAP = 300;
 /** A host's resumePolling this soon after a return look started rides on that look. */
@@ -3873,12 +3884,13 @@ export class ChatSession {
 				// This poll's own registration: a reader the reconciler started after
 				// stopping this one (a return) is not this poll's to release.
 				var myHandle = self.historyItemPolls.get(itemId);
-				// A stop-waiting clicked before this ack: sent now, by the id just learned,
+				// A cancel clicked before this ack: sent now, by the id just learned,
 				// with this turn's own identity (the user may have moved since). Its stop
 				// resolves `dp` below as a stopped poll.
-				if (self._takePreAckCancel(params.placeholderLid)) {
-					self._cancelAfterAck(itemId, {
-						key: params.key, placeholderLid: params.placeholderLid, platform: params.aiPlatform,
+				var earlyCancel = self._takePreAckCancel(params.placeholderLid, params.userLid);
+				if (earlyCancel) {
+					self._cancelAfterAck(itemId, earlyCancel, {
+						key: params.key, placeholderLid: params.placeholderLid, userLid: params.userLid, platform: params.aiPlatform,
 						projectId: params.projectId, owner: params.owner, queue: params.userId,
 					});
 				}
@@ -3904,9 +3916,11 @@ export class ChatSession {
 				});
 			}
 			markAck(undefined);
-			// No id to cancel by: a stop-waiting clicked before this ack is dropped and
-			// the answer shows when it lands, as with a cancel that reaches a finished row.
-			self._takePreAckCancel(params.placeholderLid);
+			// No id to cancel by: a cancel clicked before this ack is dropped and the
+			// answer shows when it lands, as with a cancel that reaches a finished row.
+			if (self._takePreAckCancel(params.placeholderLid, params.userLid)) {
+				self._markLocalTurn(params.key, params.userLid, params.placeholderLid, { _cancelling: undefined });
+			}
 			if (queued) {
 				// A queued ack with no id (an SDK too old to stamp one): followed by its own
 				// poll and settled through the bubbles' local ids.
@@ -3958,7 +3972,7 @@ export class ChatSession {
 			// settle by. The turn's own bubbles, found by their local ids, show the error,
 			// or its cancelled form when the user had already stopped waiting for it.
 			self._settleChatTurnTools(turn, err, true);
-			if (self._takePreAckCancel(params.placeholderLid)) {
+			if (self._takePreAckCancel(params.placeholderLid, params.userLid)) {
 				self._settleLocalCancel(params.key, params.userLid, params.placeholderLid);
 				return { error: err, cancelled: true };
 			}
@@ -4223,6 +4237,7 @@ export class ChatSession {
 		// Retired even when the bubble is not on screen (another project is): the
 		// chain is over either way, and a cached copy must not read as still working.
 		delete this._liveStages[stageId];
+		delete this._cancelledStages[stageId];
 		var idx = this._stageIndex(this.state.messages, stageId);
 		if (idx === -1) return;
 		var ex = this.state.messages[idx];
@@ -4245,6 +4260,9 @@ export class ChatSession {
 		// dispatching replaces it in place (so it keeps the position the user sent
 		// it in), and bailing settles it (so it never sits uploading forever).
 		var stageId = pinned ? pinned.stageId : undefined;
+		// Cancelled by the user while its files uploaded or indexed (_cancelStagedTurn):
+		// its bubble is already settled as cancelled, and nothing goes out.
+		if (stageId && this._cancelledStages[stageId]) { delete this._cancelledStages[stageId]; return; }
 		if (!composed) { if (stageId) this.settleStagedMessage(stageId); return; }
 		// A send can be dispatched LONG after the user hit Send (attachment
 		// uploads are awaited first), by which time the live identity may have
@@ -4587,10 +4605,27 @@ export class ChatSession {
 	cancelQueuedMessage(msg: ChatMessage, idx: number): void {
 		var self = this;
 		var id = this.host.getIdentity();
+		if (!msg || msg._cancelling) return;
 		var serverId = msg._serverItemId;
-		if (!serverId || msg._cancelling) return;
 		var platform = id.platform;
 		if (platform !== 'claude' && platform !== 'openai') return;
+		if (!serverId || msg.isSendingToServer) {
+			// No server id yet. The live bubble decides (the view may hold a copy from a
+			// moment before the ack): acked, it takes the path below; staged (its files
+			// still uploading or indexing), the send that would follow is called off; a
+			// queued send whose POST is out, the click waits for that POST's outcome.
+			var lid = msg._localId;
+			if (!lid) return;
+			var live = this.state.messages.find(function (m) { return !!m && m._localId === lid && m.role === 'user'; });
+			if (!live || live._cancelling || live.isCancelled || !live.isPendingQueued) return;
+			if (live._stageId) { this._cancelStagedTurn(live); return; }
+			if (!live._serverItemId || live.isSendingToServer) {
+				if (live.isSendingToServer) this._requestQueuedCancelBeforeAck(live);
+				return;
+			}
+			msg = live;
+			serverId = live._serverItemId;
+		}
 		var url = platform === 'claude' ? ANTHROPIC_MESSAGES_API_URL : OPENAI_RESPONSES_API_URL;
 		var queueBase = id.userId || id.projectId;
 		var queue = (msg.isBackgroundTask || msg._useBgQueue) ? bgIndexingQueueName(queueBase) : queueBase;
@@ -4848,23 +4883,40 @@ export class ChatSession {
 	 */
 	private _requestCancelBeforeAck(placeholder: ChatMessage): void {
 		var lid = placeholder._localId as string;
-		this._preAckCancels[lid] = true;
+		this._preAckCancels[lid] = 'reply';
 		var key = placeholder._ownerKey !== undefined ? placeholder._ownerKey : this.getHistoryCacheKey();
 		this._markLocalTurn(key, undefined, lid, { _cancelling: true, _cancelError: undefined });
 		this.host.notify();
 	}
 
-	/** Is a stop-waiting click waiting on this send? Consumed: true at most once. */
-	private _takePreAckCancel(placeholderLid: string | undefined): boolean {
-		if (!placeholderLid || !this._preAckCancels[placeholderLid]) return false;
-		delete this._preAckCancels[placeholderLid];
-		return true;
+	/** Is a cancel click waiting on this send, and on which bubble? Consumed: answered
+	 *  at most once per click. An immediate send's request bubble is never queued, so
+	 *  its user id only ever carries a 'queued' click of a queued send. */
+	private _takePreAckCancel(placeholderLid: string | undefined, userLid?: string): 'reply' | 'queued' | null {
+		var lids = [placeholderLid, userLid];
+		for (var i = 0; i < lids.length; i++) {
+			var lid = lids[i];
+			if (!lid || !this._preAckCancels[lid]) continue;
+			var kind = this._preAckCancels[lid];
+			delete this._preAckCancels[lid];
+			return kind;
+		}
+		return null;
 	}
 
-	/** Carry out a pre-ack stop-waiting now that the turn has its server id. */
-	private _cancelAfterAck(itemId: string, ctx: { key: string; placeholderLid?: string; platform: string; projectId: string; owner: string; queue: string }): void {
+	/** Carry out a pre-ack cancel click now that the turn has its server id. */
+	private _cancelAfterAck(itemId: string, kind: 'reply' | 'queued', ctx: { key: string; placeholderLid?: string; userLid?: string; platform: string; projectId: string; owner: string; queue: string }): void {
 		var self = this;
 		var platform: 'claude' | 'openai' = ctx.platform === 'openai' ? 'openai' : 'claude';
+		if (kind === 'queued') {
+			this._sendQueuedCancel(itemId, {
+				platform: platform, projectId: ctx.projectId, owner: ctx.owner, queue: ctx.queue, ownerKey: ctx.key,
+			}, function (errMsg: string) {
+				self._markLocalTurn(ctx.key, ctx.userLid, undefined, { _cancelling: undefined, _cancelError: errMsg });
+				self.host.notify();
+			});
+			return;
+		}
 		this._sendReplyCancel(itemId, {
 			platform: platform, projectId: ctx.projectId, owner: ctx.owner, queue: ctx.queue, ownerKey: ctx.key,
 		}, function (errMsg?: string) {
@@ -4912,6 +4964,92 @@ export class ChatSession {
 	canCancelPendingReply(msg: ChatMessage): boolean {
 		if (!msg || msg._cancelling || msg.role !== 'assistant' || !msg.isPending || msg.isBackgroundTask) return false;
 		return !!msg._serverItemId || !!msg._localId;
+	}
+
+	/** Can the × of this queued request bubble be used now? An acked one cancels at once;
+	 *  one whose POST is still out remembers the click (_requestQueuedCancelBeforeAck); a
+	 *  staged one (files still uploading or indexing) is called off (_cancelStagedTurn). */
+	canCancelQueuedMessage(msg: ChatMessage): boolean {
+		if (!msg || msg._cancelling || msg.isCancelled || msg.role !== 'user' || !msg.isPendingQueued) return false;
+		if (msg._serverItemId && !msg.isSendingToServer) return true;
+		if (msg._stageId) return !!msg._localId;
+		return !!msg.isSendingToServer && !!msg._localId;
+	}
+
+	/** Was this staged turn cancelled by the user (_cancelStagedTurn)? Consumes the
+	 *  mark: the host asks when it would otherwise wait on the files' indexing or send
+	 *  the turn, and then does neither. dispatchComposedMessage checks it too, for a
+	 *  host that does not ask. */
+	takeCancelledStage(stageId?: string): boolean {
+		if (!stageId || !this._cancelledStages[stageId]) return false;
+		delete this._cancelledStages[stageId];
+		return true;
+	}
+
+	/**
+	 * The queued-message × before the ack: the same idea as _requestCancelBeforeAck for
+	 * the "Thinking" ×, on the request bubble. The click is remembered by the bubble's
+	 * local id and the bubble dims as cancelling; the send's outcome carries it out
+	 * (the ack or a cref match: csr-cancel by the new id; a failed POST or "Not sent":
+	 * settled as cancelled here; an answer that comes back with no id: shown).
+	 */
+	private _requestQueuedCancelBeforeAck(bubble: ChatMessage): void {
+		var lid = bubble._localId as string;
+		this._preAckCancels[lid] = 'queued';
+		var key = bubble._ownerKey !== undefined ? bubble._ownerKey : this.getHistoryCacheKey();
+		this._markLocalTurn(key, lid, undefined, { _cancelling: true, _cancelError: undefined });
+		this.host.notify();
+	}
+
+	/**
+	 * Cancel a STAGED turn: its files are still uploading or indexing, and nothing has
+	 * been sent for it. The bubble takes its cancelled form now and the dispatch that
+	 * would follow the files (dispatchComposedMessage with this stage) is skipped. The
+	 * files themselves are not touched: they are already the project's, uploading or
+	 * indexing in their own rows, with their own cancel and stop controls.
+	 */
+	private _cancelStagedTurn(bubble: ChatMessage): void {
+		var stageId = bubble._stageId as string;
+		this._cancelledStages[stageId] = true;
+		delete this._liveStages[stageId];
+		var idx = this._stageIndex(this.state.messages, stageId);
+		if (idx !== -1) {
+			// _cancelledCopyOf keeps the local id (same render key), the send time and the
+			// chat; it drops the stage, so nothing below treats it as still on its way.
+			this.state.messages[idx] = this._cancelledCopyOf(this.state.messages[idx]);
+			this.updateHistoryCache();
+		}
+		this.host.notify();
+	}
+
+	/**
+	 * The server half of a queued-message cancel by id, with the turn's own identity:
+	 * a click made before the ack, carried out at the ack or a cref match. Removed: the
+	 * turn settles as cancelled (on screen, or in the cache of a chat the user left) and
+	 * the next queued turn may run. Not removed (it had already started) or failed:
+	 * `unmark` shows why, as cancelQueuedMessage does, and the turn carries on.
+	 */
+	private _sendQueuedCancel(serverId: string, ctx: { platform: 'claude' | 'openai'; projectId: string; owner: string; queue: string; ownerKey?: string }, unmark: (errMsg: string) => void): void {
+		var self = this;
+		var url = ctx.platform === 'claude' ? ANTHROPIC_MESSAGES_API_URL : OPENAI_RESPONSES_API_URL;
+		Promise.resolve(this.host.cancelRequest({
+			url: url, method: 'POST', id: serverId, queue: ctx.queue, service: ctx.projectId, owner: ctx.owner,
+		})).then(function (result: any) {
+			if (result && result.removed) {
+				self._stopPoll(serverId);
+				self._closeItem(serverId);
+				var qi = self.bgTaskQueue.findIndex(function (e) { return e.id === serverId; });
+				if (qi !== -1) self.bgTaskQueue.splice(qi, 1);
+				self._settleCancelledTurn(serverId, ctx.ownerKey);
+				// After the settle (which clears it): a late "running" read of the removed
+				// row must not bring back its Thinking.
+				self.cancelledServerIds.add(serverId);
+				return;
+			}
+			unmark(result && typeof result.message === 'string' && result.message ? result.message : 'Could not remove from queue.');
+		}).catch(function (err: any) {
+			unmark(err && typeof err.message === 'string' && err.message ? err.message : 'Could not remove from queue.');
+		});
 	}
 
 	/** The cancelled form of a request bubble, with everything that keeps it in
@@ -5369,10 +5507,15 @@ export class ChatSession {
 	private _recPending?: { [cref: string]: PendingSend };
 	/** "Not sent. Retry?" replies, by their local id. */
 	private _notSent?: { [lid: string]: PendingSend };
-	/** Stop-waiting clicks made before the turn's ack, by the "Thinking" placeholder's
-	 *  local id (cancelPendingReply). Carried out by whichever outcome of the send comes
-	 *  first: the ack, a cref match, a failed POST or "Not sent" (_takePreAckCancel). */
-	private _preAckCancels: { [placeholderLid: string]: true } = {};
+	/** Cancel clicks made before the turn's ack, by local id: the "Thinking"
+	 *  placeholder's (cancelPendingReply, 'reply') or a queued request bubble's
+	 *  (cancelQueuedMessage, 'queued'). Carried out by whichever outcome of the send
+	 *  comes first: the ack, a cref match, a failed POST or "Not sent"
+	 *  (_takePreAckCancel). */
+	private _preAckCancels: { [lid: string]: 'reply' | 'queued' } = {};
+	/** Staged turns (stageOutgoingMessage) the user cancelled while their files were
+	 *  still uploading or indexing: the dispatch that would follow is skipped. */
+	private _cancelledStages: { [stageId: string]: true } = {};
 	/** Chat turns shown as "could not be loaded", tried again later (_recRetryUnloadable). */
 	private _recUnloadable?: { [id: string]: { item: OpenItem; tries: number; at: number } };
 	/** A first-page read a look could not run yet (a load in flight, polling paused). */
@@ -6465,7 +6608,7 @@ export class ChatSession {
 				fields: 'ids', after: after || undefined, deadline: req.remaining(), signal: req.signal, fresh: true,
 			}, { limit: 100, fetchMore: false })).then(function (res: any) {
 				if (!req.alive()) return;
-				self._recApplyDiscovery(c, res, mine, known);
+				self._recApplyDiscovery(c, res, mine, known, after || undefined);
 			}, function (err: any) {
 				// A backend that refuses the light listing can never show the row: its
 				// waiting sends count the look as complete, so they end as "Not sent.
@@ -6475,9 +6618,19 @@ export class ChatSession {
 		})).then(function () { });
 	}
 
-	private _recApplyDiscovery(c: { key: string; projectId: string; owner: string; platform: 'claude' | 'openai'; queue: string }, res: any, mine: PendingSend[], known?: string): void {
+	private _recApplyDiscovery(c: { key: string; projectId: string; owner: string; platform: 'claude' | 'openai'; queue: string }, res: any, mine: PendingSend[], known?: string, after?: string): void {
 		var list: any[] = res && Array.isArray(res.list) ? res.list : [];
 		var complete = !res || res.endOfList !== false;
+		// The listing reads newest first and keeps only rows past `after`, so a page can
+		// come back cut off by the server's scan limit (an empty list with a startKey)
+		// once the scan is already among OLDER rows: nothing past `after` can follow. That
+		// page is complete. Without this a send made seconds after another turn of the same
+		// chat (its watermark = that turn) was never covered and waited for good, neither
+		// found nor "Not sent".
+		if (!complete && after) {
+			var sk = startKeyRequestId(res && res.startKey);
+			if (sk && sk < after) complete = true;
+		}
 		var pend = this._recPending || {};
 		var open = this._openMap(), tomb = this._tomb();
 		var unknown = false;
@@ -6547,10 +6700,11 @@ export class ChatSession {
 			kind: 'chat', state: row.status === 'running' ? 'running' : 'queued', cref: p.cref, uid: p.uid,
 		});
 		if (row.status === 'running') this._noteServerState(id, 'running', p.key);
-		// Stopped while its POST's answer was lost: cancelled now that it is found.
-		if (this._takePreAckCancel(p.placeholderLid)) {
-			this._cancelAfterAck(id, {
-				key: p.key, placeholderLid: p.placeholderLid, platform: p.platform,
+		// Cancelled while its POST's answer was lost: carried out now that it is found.
+		var earlyCancel = this._takePreAckCancel(p.placeholderLid, p.userLid);
+		if (earlyCancel) {
+			this._cancelAfterAck(id, earlyCancel, {
+				key: p.key, placeholderLid: p.placeholderLid, userLid: p.userLid, platform: p.platform,
 				projectId: p.projectId, owner: p.owner, queue: p.queue,
 			});
 		}
@@ -6560,9 +6714,9 @@ export class ChatSession {
 	 *  "Not sent. Retry?" and never sent again unless the user asks (retryNotSent). */
 	private _recNotSent(p: PendingSend): void {
 		if (this._recPending) delete this._recPending[p.cref];
-		// The user had stopped waiting for it: it never reached the server, so it ends
-		// as cancelled rather than offering a retry nobody wants.
-		if (this._takePreAckCancel(p.placeholderLid)) {
+		// The user had cancelled it: it never reached the server, so it ends as
+		// cancelled rather than offering a retry nobody wants.
+		if (this._takePreAckCancel(p.placeholderLid, p.userLid)) {
 			this._settleLocalCancel(p.key, p.userLid, p.placeholderLid);
 			return;
 		}

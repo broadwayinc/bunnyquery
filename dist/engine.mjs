@@ -6574,6 +6574,13 @@ var CHAIN_STORE_TTL_MS = 24 * 60 * 60 * 1e3;
 var CHAIN_LOST_TEXT = "Indexing stopped before the file finished (the page was closed). Index it again.";
 var NEXT_PASS_NOT_SENT_TEXT = "Could not send the next indexing pass.";
 var NOT_SENT_MIN_AGE_MS = 15 * 1e3;
+function startKeyRequestId(startKey) {
+  var raw = startKey && typeof startKey === "object" && typeof startKey.id === "string" ? startKey.id : "";
+  var hash = raw.lastIndexOf("#");
+  if (hash === -1) return "";
+  var colon = raw.indexOf(":", hash);
+  return colon === -1 ? "" : raw.slice(colon + 1);
+}
 var LOOK_READ_CAP = 300;
 var RETURN_COVER_MS = 15 * 1e3;
 var LOOK_HEAD_OF_LINE = 5;
@@ -6765,10 +6772,15 @@ var _ChatSession = class _ChatSession {
     this._recCountersOff = false;
     /** The backend refused the batch status read (too old): today's polls instead. */
     this._recReadsOff = false;
-    /** Stop-waiting clicks made before the turn's ack, by the "Thinking" placeholder's
-     *  local id (cancelPendingReply). Carried out by whichever outcome of the send comes
-     *  first: the ack, a cref match, a failed POST or "Not sent" (_takePreAckCancel). */
+    /** Cancel clicks made before the turn's ack, by local id: the "Thinking"
+     *  placeholder's (cancelPendingReply, 'reply') or a queued request bubble's
+     *  (cancelQueuedMessage, 'queued'). Carried out by whichever outcome of the send
+     *  comes first: the ack, a cref match, a failed POST or "Not sent"
+     *  (_takePreAckCancel). */
     this._preAckCancels = {};
+    /** Staged turns (stageOutgoingMessage) the user cancelled while their files were
+     *  still uploading or indexing: the dispatch that would follow is skipped. */
+    this._cancelledStages = {};
     /** A first-page read a look could not run yet (a load in flight, polling paused). */
     this._recFirstPageOwed = false;
     /** performance.now() of the last first-page read a look started. */
@@ -9216,10 +9228,12 @@ var _ChatSession = class _ChatSession {
         var dp = self._fgPollWithEarlyProbe(initial, itemId, void 0, streamCtx);
         self._trackPoll(itemId, "fg", dp);
         var myHandle = self.historyItemPolls.get(itemId);
-        if (self._takePreAckCancel(params.placeholderLid)) {
-          self._cancelAfterAck(itemId, {
+        var earlyCancel = self._takePreAckCancel(params.placeholderLid, params.userLid);
+        if (earlyCancel) {
+          self._cancelAfterAck(itemId, earlyCancel, {
             key: params.key,
             placeholderLid: params.placeholderLid,
+            userLid: params.userLid,
             platform: params.aiPlatform,
             projectId: params.projectId,
             owner: params.owner,
@@ -9245,7 +9259,9 @@ var _ChatSession = class _ChatSession {
         });
       }
       markAck(void 0);
-      self._takePreAckCancel(params.placeholderLid);
+      if (self._takePreAckCancel(params.placeholderLid, params.userLid)) {
+        self._markLocalTurn(params.key, params.userLid, params.placeholderLid, { _cancelling: void 0 });
+      }
       if (queued) {
         return Promise.resolve(initial.poll({ latency: POLL_INTERVAL })).then(function(res) {
           if (isPollStopped(res)) return { stopped: true };
@@ -9292,7 +9308,7 @@ var _ChatSession = class _ChatSession {
         return { error: err, cref: turn.cref, pending: true };
       }
       self._settleChatTurnTools(turn, err, true);
-      if (self._takePreAckCancel(params.placeholderLid)) {
+      if (self._takePreAckCancel(params.placeholderLid, params.userLid)) {
         self._settleLocalCancel(params.key, params.userLid, params.placeholderLid);
         return { error: err, cancelled: true };
       }
@@ -9562,6 +9578,7 @@ var _ChatSession = class _ChatSession {
    */
   settleStagedMessage(stageId) {
     delete this._liveStages[stageId];
+    delete this._cancelledStages[stageId];
     var idx = this._stageIndex(this.state.messages, stageId);
     if (idx === -1) return;
     var ex = this.state.messages[idx];
@@ -9579,6 +9596,10 @@ var _ChatSession = class _ChatSession {
   dispatchComposedMessage(composed, useBgQueue, composedForLlm, extractContent, fileUrls, pinned) {
     var self = this;
     var stageId = pinned ? pinned.stageId : void 0;
+    if (stageId && this._cancelledStages[stageId]) {
+      delete this._cancelledStages[stageId];
+      return;
+    }
     if (!composed) {
       if (stageId) this.settleStagedMessage(stageId);
       return;
@@ -9849,10 +9870,28 @@ var _ChatSession = class _ChatSession {
   cancelQueuedMessage(msg, idx) {
     var self = this;
     var id = this.host.getIdentity();
+    if (!msg || msg._cancelling) return;
     var serverId = msg._serverItemId;
-    if (!serverId || msg._cancelling) return;
     var platform = id.platform;
     if (platform !== "claude" && platform !== "openai") return;
+    if (!serverId || msg.isSendingToServer) {
+      var lid = msg._localId;
+      if (!lid) return;
+      var live = this.state.messages.find(function(m) {
+        return !!m && m._localId === lid && m.role === "user";
+      });
+      if (!live || live._cancelling || live.isCancelled || !live.isPendingQueued) return;
+      if (live._stageId) {
+        this._cancelStagedTurn(live);
+        return;
+      }
+      if (!live._serverItemId || live.isSendingToServer) {
+        if (live.isSendingToServer) this._requestQueuedCancelBeforeAck(live);
+        return;
+      }
+      msg = live;
+      serverId = live._serverItemId;
+    }
     var url = platform === "claude" ? ANTHROPIC_MESSAGES_API_URL : OPENAI_RESPONSES_API_URL;
     var queueBase = id.userId || id.projectId;
     var queue = msg.isBackgroundTask || msg._useBgQueue ? bgIndexingQueueName(queueBase) : queueBase;
@@ -10096,21 +10135,42 @@ var _ChatSession = class _ChatSession {
    */
   _requestCancelBeforeAck(placeholder) {
     var lid = placeholder._localId;
-    this._preAckCancels[lid] = true;
+    this._preAckCancels[lid] = "reply";
     var key = placeholder._ownerKey !== void 0 ? placeholder._ownerKey : this.getHistoryCacheKey();
     this._markLocalTurn(key, void 0, lid, { _cancelling: true, _cancelError: void 0 });
     this.host.notify();
   }
-  /** Is a stop-waiting click waiting on this send? Consumed: true at most once. */
-  _takePreAckCancel(placeholderLid) {
-    if (!placeholderLid || !this._preAckCancels[placeholderLid]) return false;
-    delete this._preAckCancels[placeholderLid];
-    return true;
+  /** Is a cancel click waiting on this send, and on which bubble? Consumed: answered
+   *  at most once per click. An immediate send's request bubble is never queued, so
+   *  its user id only ever carries a 'queued' click of a queued send. */
+  _takePreAckCancel(placeholderLid, userLid) {
+    var lids = [placeholderLid, userLid];
+    for (var i = 0; i < lids.length; i++) {
+      var lid = lids[i];
+      if (!lid || !this._preAckCancels[lid]) continue;
+      var kind = this._preAckCancels[lid];
+      delete this._preAckCancels[lid];
+      return kind;
+    }
+    return null;
   }
-  /** Carry out a pre-ack stop-waiting now that the turn has its server id. */
-  _cancelAfterAck(itemId, ctx) {
+  /** Carry out a pre-ack cancel click now that the turn has its server id. */
+  _cancelAfterAck(itemId, kind, ctx) {
     var self = this;
     var platform = ctx.platform === "openai" ? "openai" : "claude";
+    if (kind === "queued") {
+      this._sendQueuedCancel(itemId, {
+        platform,
+        projectId: ctx.projectId,
+        owner: ctx.owner,
+        queue: ctx.queue,
+        ownerKey: ctx.key
+      }, function(errMsg) {
+        self._markLocalTurn(ctx.key, ctx.userLid, void 0, { _cancelling: void 0, _cancelError: errMsg });
+        self.host.notify();
+      });
+      return;
+    }
     this._sendReplyCancel(itemId, {
       platform,
       projectId: ctx.projectId,
@@ -10165,6 +10225,90 @@ var _ChatSession = class _ChatSession {
   canCancelPendingReply(msg) {
     if (!msg || msg._cancelling || msg.role !== "assistant" || !msg.isPending || msg.isBackgroundTask) return false;
     return !!msg._serverItemId || !!msg._localId;
+  }
+  /** Can the × of this queued request bubble be used now? An acked one cancels at once;
+   *  one whose POST is still out remembers the click (_requestQueuedCancelBeforeAck); a
+   *  staged one (files still uploading or indexing) is called off (_cancelStagedTurn). */
+  canCancelQueuedMessage(msg) {
+    if (!msg || msg._cancelling || msg.isCancelled || msg.role !== "user" || !msg.isPendingQueued) return false;
+    if (msg._serverItemId && !msg.isSendingToServer) return true;
+    if (msg._stageId) return !!msg._localId;
+    return !!msg.isSendingToServer && !!msg._localId;
+  }
+  /** Was this staged turn cancelled by the user (_cancelStagedTurn)? Consumes the
+   *  mark: the host asks when it would otherwise wait on the files' indexing or send
+   *  the turn, and then does neither. dispatchComposedMessage checks it too, for a
+   *  host that does not ask. */
+  takeCancelledStage(stageId) {
+    if (!stageId || !this._cancelledStages[stageId]) return false;
+    delete this._cancelledStages[stageId];
+    return true;
+  }
+  /**
+   * The queued-message × before the ack: the same idea as _requestCancelBeforeAck for
+   * the "Thinking" ×, on the request bubble. The click is remembered by the bubble's
+   * local id and the bubble dims as cancelling; the send's outcome carries it out
+   * (the ack or a cref match: csr-cancel by the new id; a failed POST or "Not sent":
+   * settled as cancelled here; an answer that comes back with no id: shown).
+   */
+  _requestQueuedCancelBeforeAck(bubble) {
+    var lid = bubble._localId;
+    this._preAckCancels[lid] = "queued";
+    var key = bubble._ownerKey !== void 0 ? bubble._ownerKey : this.getHistoryCacheKey();
+    this._markLocalTurn(key, lid, void 0, { _cancelling: true, _cancelError: void 0 });
+    this.host.notify();
+  }
+  /**
+   * Cancel a STAGED turn: its files are still uploading or indexing, and nothing has
+   * been sent for it. The bubble takes its cancelled form now and the dispatch that
+   * would follow the files (dispatchComposedMessage with this stage) is skipped. The
+   * files themselves are not touched: they are already the project's, uploading or
+   * indexing in their own rows, with their own cancel and stop controls.
+   */
+  _cancelStagedTurn(bubble) {
+    var stageId = bubble._stageId;
+    this._cancelledStages[stageId] = true;
+    delete this._liveStages[stageId];
+    var idx = this._stageIndex(this.state.messages, stageId);
+    if (idx !== -1) {
+      this.state.messages[idx] = this._cancelledCopyOf(this.state.messages[idx]);
+      this.updateHistoryCache();
+    }
+    this.host.notify();
+  }
+  /**
+   * The server half of a queued-message cancel by id, with the turn's own identity:
+   * a click made before the ack, carried out at the ack or a cref match. Removed: the
+   * turn settles as cancelled (on screen, or in the cache of a chat the user left) and
+   * the next queued turn may run. Not removed (it had already started) or failed:
+   * `unmark` shows why, as cancelQueuedMessage does, and the turn carries on.
+   */
+  _sendQueuedCancel(serverId, ctx, unmark) {
+    var self = this;
+    var url = ctx.platform === "claude" ? ANTHROPIC_MESSAGES_API_URL : OPENAI_RESPONSES_API_URL;
+    Promise.resolve(this.host.cancelRequest({
+      url,
+      method: "POST",
+      id: serverId,
+      queue: ctx.queue,
+      service: ctx.projectId,
+      owner: ctx.owner
+    })).then(function(result) {
+      if (result && result.removed) {
+        self._stopPoll(serverId);
+        self._closeItem(serverId);
+        var qi = self.bgTaskQueue.findIndex(function(e) {
+          return e.id === serverId;
+        });
+        if (qi !== -1) self.bgTaskQueue.splice(qi, 1);
+        self._settleCancelledTurn(serverId, ctx.ownerKey);
+        self.cancelledServerIds.add(serverId);
+        return;
+      }
+      unmark(result && typeof result.message === "string" && result.message ? result.message : "Could not remove from queue.");
+    }).catch(function(err) {
+      unmark(err && typeof err.message === "string" && err.message ? err.message : "Could not remove from queue.");
+    });
   }
   /** The cancelled form of a request bubble, with everything that keeps it in
    *  place carried over: the file markers that hold an indexing pass in its
@@ -11603,16 +11747,20 @@ var _ChatSession = class _ChatSession {
         fresh: true
       }, { limit: 100, fetchMore: false })).then(function(res) {
         if (!req.alive()) return;
-        self._recApplyDiscovery(c, res, mine, known);
+        self._recApplyDiscovery(c, res, mine, known, after || void 0);
       }, function(err) {
         if (fail(err) === "refused" && req.alive()) self._recApplyDiscovery(c, { list: [], endOfList: true }, mine, known);
       });
     })).then(function() {
     });
   }
-  _recApplyDiscovery(c, res, mine, known) {
+  _recApplyDiscovery(c, res, mine, known, after) {
     var list = res && Array.isArray(res.list) ? res.list : [];
     var complete = !res || res.endOfList !== false;
+    if (!complete && after) {
+      var sk = startKeyRequestId(res && res.startKey);
+      if (sk && sk < after) complete = true;
+    }
     var pend = this._recPending || {};
     var open = this._openMap(), tomb = this._tomb();
     var unknown = false;
@@ -11698,10 +11846,12 @@ var _ChatSession = class _ChatSession {
       uid: p.uid
     });
     if (row.status === "running") this._noteServerState(id, "running", p.key);
-    if (this._takePreAckCancel(p.placeholderLid)) {
-      this._cancelAfterAck(id, {
+    var earlyCancel = this._takePreAckCancel(p.placeholderLid, p.userLid);
+    if (earlyCancel) {
+      this._cancelAfterAck(id, earlyCancel, {
         key: p.key,
         placeholderLid: p.placeholderLid,
+        userLid: p.userLid,
         platform: p.platform,
         projectId: p.projectId,
         owner: p.owner,
@@ -11713,7 +11863,7 @@ var _ChatSession = class _ChatSession {
    *  "Not sent. Retry?" and never sent again unless the user asks (retryNotSent). */
   _recNotSent(p) {
     if (this._recPending) delete this._recPending[p.cref];
-    if (this._takePreAckCancel(p.placeholderLid)) {
+    if (this._takePreAckCancel(p.placeholderLid, p.userLid)) {
       this._settleLocalCancel(p.key, p.userLid, p.placeholderLid);
       return;
     }
