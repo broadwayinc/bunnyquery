@@ -992,6 +992,7 @@
     background: transparent;
     color: var(--bq-muted);
     font-family: var(--bq-mono);
+    font-weight: 600;
     font-size: 0.72rem;
     cursor: pointer;
     align-self: center;
@@ -1008,7 +1009,10 @@
     border: none;
     background: transparent;
     color: var(--bq-muted);
+    font-family: var(--bq-mono);
+    font-weight: 600;
     font-size: 1rem;
+    line-height: 1;
     cursor: pointer;
 }
 .bq-attachment-remove:hover { color: var(--bq-ink); }

@@ -237,53 +237,56 @@
 .bq-cancel-queue-btn {
     float: right;
     margin: -0.25rem -0.25rem 0.2rem 0.4rem;
-    width: 1.1rem;
-    height: 1.1rem;
+    width: 1.2rem;
+    height: 1.2rem;
     min-height: 0;
     display: inline-flex;
     align-items: center;
     justify-content: center;
     padding: 0;
-    border: 1px solid var(--bq-warning-border);
+    border: none;
     background: transparent;
-    color: var(--bq-warning);
-    font-size: 0.85rem;
+    color: var(--bq-muted);
+    font-family: var(--bq-mono);
+    font-weight: 600;
+    font-size: 1rem;
     line-height: 1;
     cursor: pointer;
     box-shadow: none;
     border-radius: 0;
     flex-shrink: 0;
 }
-.bq-cancel-queue-btn:hover:not(.is-disabled) { background: var(--bq-warning-bg); color: var(--bq-warning); }
+.bq-cancel-queue-btn:hover:not(.is-disabled) { color: var(--bq-ink); }
 .bq-cancel-queue-btn.is-disabled { opacity: 0.3; cursor: not-allowed; pointer-events: none; }
 /* Stop waiting for a reply: sits INLINE after the dot-trail in a chat turn's own
    "Thinking" bubble, where the bunny is inline too (:has(> .bq-loader) above).
-   Same face as the queued-message × but placed differently: that one floats to
-   its bubble's corner, this one simply follows the dots. Muted at rest so the
-   dots stay the thing the eye lands on; hover changes opacity only, never its
-   colour. Shared by both chatboxes. */
+   The queued-message x floats to its bubble's corner, this one simply follows
+   the dots. Both look like the attachment chip's x (widget.css /
+   agent.vue .bq-attachment-remove): a plain muted glyph, no box, no shadow;
+   hover darkens it to ink. Shared by both chatboxes. */
 .bq-cancel-wait-btn {
     display: inline-flex;
     align-items: center;
     justify-content: center;
     vertical-align: middle;
     margin-left: 0.55rem;
-    width: 1.1rem;
-    height: 1.1rem;
+    width: 1.2rem;
+    height: 1.2rem;
     min-height: 0;
     padding: 0;
-    border: 1px solid var(--bq-line);
+    border: none;
     background: transparent;
     color: var(--bq-muted);
-    font-size: 0.85rem;
+    font-family: var(--bq-mono);
+    font-weight: 600;
+    font-size: 1rem;
     line-height: 1;
     cursor: pointer;
     box-shadow: none;
     border-radius: 0;
     flex-shrink: 0;
-    opacity: 0.7;
 }
-.bq-cancel-wait-btn:hover:not(.is-disabled) { opacity: 1; }
+.bq-cancel-wait-btn:hover:not(.is-disabled) { color: var(--bq-ink); }
 .bq-cancel-wait-btn.is-disabled { opacity: 0.3; cursor: not-allowed; pointer-events: none; }
 
 /* ---- unfinalized streamed answer (ask for it) ----------------------------
