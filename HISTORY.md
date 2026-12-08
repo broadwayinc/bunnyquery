@@ -5,8 +5,8 @@ Changes to the widget (`bunnyquery.js` / `bunnyquery.css`) and the chat engine
 
 A few notes on how to read this:
 
-- **Published vs built.** The source tree is at **1.22.1**. The latest version on npm
-  when this was written is 1.22.0. Versions that never reached npm on their own: 1.6.1, 1.6.3 and 1.6.4 (their changes shipped inside 1.6.2
+- **Published vs built.** The source tree is at **1.22.2**. The latest version on npm
+  when this was written is 1.22.1. Versions that never reached npm on their own: 1.6.1, 1.6.3 and 1.6.4 (their changes shipped inside 1.6.2
   and 1.7.0) and the source bumps 1.8.7, 1.9.2, 1.9.12, 1.12.0, 1.14.0-beta.0 and
   1.15.0-beta.0. Two numbers were skipped outright and exist nowhere: 1.10.9 and 1.15.3.
 - **Gap between 1.8.0 and 1.10.0.** Versions 1.8.1 to 1.9.12 shipped without
@@ -25,11 +25,14 @@ A few notes on how to read this:
 
 ---
 
-## 1.22.1 (2026-12-08, not yet published)
+## 1.22.2 (2026-12-08, not yet published)
+
+- **Every small × in the chat is the same plain glyph.** The queued message's × (a yellow box, yellow fill on hover) and the "Thinking" bubble's × (a grey box at 70% opacity) lost their boxes in `chat.css`: like the attachment chip's ×, each is now a muted × in the mono font (weight 600) that turns ink on hover, with no border, fill or opacity change. The attachment ×, which fell back to the browser's default button font, and "Remove all" now use the same mono font and weight as on bunnyquery.com. bunnyquery.com needs this version for the `chat.css` part.
+
+## 1.22.1 (2026-12-08)
 
 - **Dark mode's pink is vivid instead of faded.** The widget's dark theme had a desaturated pink (`--bq-main` #f2709c) and a grey-brown tint (`--bq-main-bg` #2a1620, the user's chat bubble), which looked washed out on the near-black card. Dark `--bq-main` is now #ff4d94 (the light theme's hue at full saturation, 5.8:1 on the card), `--bq-light-main` #ff85b5 and `--bq-main-bg` a deep berry #3a0c22 (message text on it 14.2:1). Light mode is unchanged. The same values are on bunnyquery.com, so the widget and the dashboard chat still match.
 - **Attachment chips have a clearer edge.** A chip in the composer and its "Remove all" / "Cancel all uploads" control are now outlined in `--bq-input-line` (the text box's edge) instead of the faint divider grey `--bq-line`, the same as the chat on bunnyquery.com.
-- **Every small × in the chat is the same plain glyph.** The queued message's × (a yellow box, yellow fill on hover) and the "Thinking" bubble's × (a grey box at 70% opacity) lost their boxes in `chat.css`: like the attachment chip's ×, each is now a muted × in the mono font (weight 600) that turns ink on hover, with no border, fill or opacity change. The attachment ×, which fell back to the browser's default button font, and "Remove all" now use the same mono font and weight as on bunnyquery.com. bunnyquery.com needs this version for the `chat.css` part.
 
 ## 1.22.0 (2026-12-08)
 
