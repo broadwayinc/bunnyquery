@@ -5,8 +5,8 @@ Changes to the widget (`bunnyquery.js` / `bunnyquery.css`) and the chat engine
 
 A few notes on how to read this:
 
-- **Published vs built.** The source tree is at **1.22.2**. The latest version on npm
-  when this was written is 1.22.1. Versions that never reached npm on their own: 1.6.1, 1.6.3 and 1.6.4 (their changes shipped inside 1.6.2
+- **Published vs built.** The source tree is at **1.22.3**. The latest version on npm
+  when this was written is 1.22.2. Versions that never reached npm on their own: 1.6.1, 1.6.3 and 1.6.4 (their changes shipped inside 1.6.2
   and 1.7.0) and the source bumps 1.8.7, 1.9.2, 1.9.12, 1.12.0, 1.14.0-beta.0 and
   1.15.0-beta.0. Two numbers were skipped outright and exist nowhere: 1.10.9 and 1.15.3.
 - **Gap between 1.8.0 and 1.10.0.** Versions 1.8.1 to 1.9.12 shipped without
@@ -25,7 +25,11 @@ A few notes on how to read this:
 
 ---
 
-## 1.22.2 (2026-12-08, not yet published)
+## 1.22.3 (2026-12-09, not yet published)
+
+- **A document's glossary and outline are built again on OpenAI models.** The window note asks the indexing model to post one `page_terms` item per page (the server turns them into the file's glossary `__TERMS__` and outline `__OUTLINE__`, which book search and `getFileOutline` read), but the system prompt's FIXED TABLE NAMES rule said "There is NO other table". Claude followed the note; OpenAI models often obeyed the rule and posted the terms to `document_entries`, where they became plain `kind: "note"` entries and no glossary or outline was written. Measured on dev: gpt-6.1-sol built it in 0 of 12 runs, gpt-6-luna in 5 of 10 on an e-book. The rule now names `page_terms` as its one exception (posted exactly as the note says, never stored as records). A/B on dev with the same files, alternating runs: gpt-6.1-sol 0 of 5 before, 5 of 5 after (a .docx and an 8-page PDF, whose 8 pages of terms and outline now exist), the stray notes are gone, and the rest of what is indexed is unchanged within run-to-run variation. Prompt only (`indexing_system_prompt.ts`); no backend change needed. bunnyquery.com and the widget need this version.
+
+## 1.22.2 (2026-12-08)
 
 - **The queued message's × works from the first moment too.** It was disabled until the queued send's POST came back with an id, and for minutes on a turn whose attachments were still uploading or indexing. `cancelQueuedMessage` now takes a click before the ack the same way as the "Thinking" × (remembered by the request bubble's local id, the bubble dims as cancelling; the ack or a cref match sends csr-cancel by the new id with the turn's own identity; a failed POST or "Not sent" settles it as cancelled; an answer with no id shows). A STAGED turn (files still uploading or indexing) is cancelled at once: its bubble takes the cancelled form and the send that would follow the files is skipped (`dispatchComposedMessage` checks the stage; new `takeCancelledStage(stageId)` lets a host stop waiting on the indexing). The files themselves carry on, with their own cancel and stop controls. New public `canCancelQueuedMessage(msg)`, used by both views.
 - **A lost send right after another turn now resolves.** A send whose POST answer was lost waits for the discovery listing to find it or to say "Not sent. Retry?". When the same chat had a turn seconds earlier, the listing (rows newer than that turn) came back as an empty page with a continuation key, which never counted as a complete look, so the bubble stayed "(In queue)" for good. A page whose continuation key already points at a row older than the cut-off is now complete (`startKeyRequestId`), and the send settles about 15 seconds later as it should.
