@@ -7801,7 +7801,7 @@ export class ChatSession {
 	static RUN_PASS_PAGE = 10;
 
 	/** The paging state of a file's passes, or null before its row was first opened. */
-	runPassPaging(storagePath?: string): { ids: string[]; loaded: number; loading: boolean; done: boolean; error?: string } | null {
+	runPassPaging(storagePath?: string): { ids: string[]; loaded: number; loading: boolean; done: boolean; error?: string; pagesRead?: number } | null {
 		if (!storagePath || !this.state.passPaging) return null;
 		return this.state.passPaging[storagePath] || null;
 	}
@@ -7826,7 +7826,10 @@ export class ChatSession {
 		var paging = this.state.passPaging[storagePath];
 		if (paging && (paging.loading || paging.done)) return Promise.resolve();
 		if (!paging) {
-			this.state.passPaging[storagePath] = { ids: [], loaded: 0, loading: false, done: false };
+			// pagesRead: pages of steps read so far. The views show their loader only while
+			// the FIRST page is read (nothing to offer yet); after that "Load more" stays in
+			// place as a busy button while its own page is read.
+			this.state.passPaging[storagePath] = { ids: [], loaded: 0, loading: false, done: false, pagesRead: 0 };
 		}
 		// Read back through the state, never the object just stored: a host may hold the state
 		// as a reactive proxy (Vue), and writes to the raw object would never reach the screen.
@@ -7924,6 +7927,7 @@ export class ChatSession {
 				// "Load more" (not done) instead of drawing them as failed passes.
 				p.loaded = retryFrom !== -1 ? retryFrom : next;
 				p.done = p.loaded >= ids.length;
+				p.pagesRead = (p.pagesRead || 0) + 1;
 			});
 		}).catch(function (err: any) {
 			p.error = getErrorMessage(err) || 'The steps could not be loaded.';

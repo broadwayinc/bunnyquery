@@ -5292,10 +5292,12 @@ import {
         }
         var paging = group.path ? session.runPassPaging(group.path) : null;
         if (isOpen && session.lazyIndexRowsEnabled()) {
-            // Rows that load their own steps (agent.vue same): a loader while a page of
-            // steps is read, Load more while older ones remain, and a plain note for a
-            // run from before steps were recorded.
-            if (paging && paging.loading) {
+            // Rows that load their own steps (agent.vue same): a loader while the FIRST
+            // page of steps is read (nothing to show yet, no button), Load more while older
+            // ones remain (busy in place while its page is read, never swapped for the
+            // loader), and a plain note for a run from before steps were recorded.
+            var firstPageLoading = !!(paging && paging.loading && !paging.pagesRead);
+            if (firstPageLoading) {
                 el.appendChild(h("div", { class: "bq-index-note" },
                     h("span", { text: "Loading this file's indexing steps" }),
                     h("span", { class: "bq-loader" })));
@@ -5309,8 +5311,10 @@ import {
                     text: "The steps of this indexing run were not recorded. Steps are kept for files indexed from now on.",
                 }));
             }
-            if (group.path && !(paging && (paging.loading || paging.done))) {
-                var moreBtn = h("button", { class: "bq-index-more", type: "button", text: "Load more" });
+            if (group.path && !(paging && paging.done) && !firstPageLoading) {
+                var moreBusy = !!(paging && paging.loading);
+                var moreBtn = h("button", { class: "bq-index-more" + (moreBusy ? " bq-busy" : ""), type: "button", text: "Load more" });
+                if (moreBusy) { moreBtn.disabled = true; moreBtn.setAttribute("aria-busy", "true"); }
                 moreBtn.addEventListener("click", function (ev) {
                     ev.stopPropagation();
                     void session.loadRunPasses(group.path, group.name);

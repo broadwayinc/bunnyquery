@@ -292,7 +292,7 @@ export interface ChatState {
 	/** Per-file paging of a run's passes loaded on demand (ChatSession.loadRunPasses), by
 	 *  storage path: every pass id the file has (newest first), how many are on screen,
 	 *  whether a load is in flight, and whether the oldest one is loaded. */
-	passPaging?: { [storagePath: string]: { ids: string[]; loaded: number; loading: boolean; done: boolean; error?: string } };
+	passPaging?: { [storagePath: string]: { ids: string[]; loaded: number; loading: boolean; done: boolean; error?: string; pagesRead?: number } };
 	/** Files the SERVER still has unresolved indexing work for, by the key a
 	 *  collapsed row uses (storage path, else filename). Lives on the state rather
 	 *  than privately so a reactive consumer re-renders when it changes. */

@@ -12995,7 +12995,7 @@ var _ChatSession = class _ChatSession {
     var paging = this.state.passPaging[storagePath];
     if (paging && (paging.loading || paging.done)) return Promise.resolve();
     if (!paging) {
-      this.state.passPaging[storagePath] = { ids: [], loaded: 0, loading: false, done: false };
+      this.state.passPaging[storagePath] = { ids: [], loaded: 0, loading: false, done: false, pagesRead: 0 };
     }
     var p = this.state.passPaging[storagePath];
     p.loading = true;
@@ -13089,6 +13089,7 @@ var _ChatSession = class _ChatSession {
         for (var k = 0; k < add.length; k++) self._insertByTime(add[k]);
         p.loaded = retryFrom !== -1 ? retryFrom : next;
         p.done = p.loaded >= ids.length;
+        p.pagesRead = (p.pagesRead || 0) + 1;
       });
     }).catch(function(err) {
       p.error = getErrorMessage(err) || "The steps could not be loaded.";

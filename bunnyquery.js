@@ -12596,7 +12596,7 @@ Project description: """${serviceDescription}"""`;
       var paging = this.state.passPaging[storagePath];
       if (paging && (paging.loading || paging.done)) return Promise.resolve();
       if (!paging) {
-        this.state.passPaging[storagePath] = { ids: [], loaded: 0, loading: false, done: false };
+        this.state.passPaging[storagePath] = { ids: [], loaded: 0, loading: false, done: false, pagesRead: 0 };
       }
       var p = this.state.passPaging[storagePath];
       p.loading = true;
@@ -12690,6 +12690,7 @@ Project description: """${serviceDescription}"""`;
           for (var k = 0; k < add.length; k++) self._insertByTime(add[k]);
           p.loaded = retryFrom !== -1 ? retryFrom : next;
           p.done = p.loaded >= ids.length;
+          p.pagesRead = (p.pagesRead || 0) + 1;
         });
       }).catch(function(err) {
         p.error = getErrorMessage(err) || "The steps could not be loaded.";
@@ -18861,7 +18862,8 @@ Project description: """${serviceDescription}"""`;
       }
       var paging = group.path ? session.runPassPaging(group.path) : null;
       if (isOpen && session.lazyIndexRowsEnabled()) {
-        if (paging && paging.loading) {
+        var firstPageLoading = !!(paging && paging.loading && !paging.pagesRead);
+        if (firstPageLoading) {
           el.appendChild(h(
             "div",
             { class: "bq-index-note" },
@@ -18878,8 +18880,13 @@ Project description: """${serviceDescription}"""`;
             text: "The steps of this indexing run were not recorded. Steps are kept for files indexed from now on."
           }));
         }
-        if (group.path && !(paging && (paging.loading || paging.done))) {
-          var moreBtn = h("button", { class: "bq-index-more", type: "button", text: "Load more" });
+        if (group.path && !(paging && paging.done) && !firstPageLoading) {
+          var moreBusy = !!(paging && paging.loading);
+          var moreBtn = h("button", { class: "bq-index-more" + (moreBusy ? " bq-busy" : ""), type: "button", text: "Load more" });
+          if (moreBusy) {
+            moreBtn.disabled = true;
+            moreBtn.setAttribute("aria-busy", "true");
+          }
           moreBtn.addEventListener("click", function(ev) {
             ev.stopPropagation();
             void session.loadRunPasses(group.path, group.name);

@@ -3401,6 +3401,7 @@ interface ChatState {
             loading: boolean;
             done: boolean;
             error?: string;
+            pagesRead?: number;
         };
     };
     /** Files the SERVER still has unresolved indexing work for, by the key a
@@ -6993,6 +6994,7 @@ declare class ChatSession {
         loading: boolean;
         done: boolean;
         error?: string;
+        pagesRead?: number;
     } | null;
     /**
      * Load the next page of a file's indexing passes into the chat, newest first (owner,

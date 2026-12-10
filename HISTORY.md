@@ -27,6 +27,7 @@ A few notes on how to read this:
 
 ## 1.23.1 (2026-12-10, not yet published)
 
+- **An indexing row's "Load more" stays in place while it loads.** It used to vanish for the whole read and give way to the "Loading this file's indexing steps" line, so the control the user had just clicked disappeared. Now that line is shown only while the FIRST page of a row's steps is read (nothing to offer yet); every later page keeps "Load more" where it is as a busy button (`.bq-busy`: same size, running dots, disabled). The engine counts the pages read per file (`passPaging[path].pagesRead`, new, also on `runPassPaging()`), which is what tells the first page from the rest: whether steps happen to be on screen does not (a row opened with live steps already in it, or a later page with none visible). Same on bunnyquery.com.
 - **The dot trail no longer changes width.** The widget's `.bq-loader` dots ("Fetching history...", "Loading indexing history...", the waiting bubbles) grew "." -> ".." -> "..." in a box sized to them, so anything sized to its content (a dialog, a centred line) moved every 0.4 s. The dots now grow inside a box as wide as "..." (`min-width: calc(3ch + 0.6em)`, the dots plus the span's letter-spacing), from its left edge, so they still sit right after their text. Same change on bunnyquery.com.
 
 ## 1.23.0 (2026-12-10)
