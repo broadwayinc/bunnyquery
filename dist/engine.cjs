@@ -47,6 +47,8 @@ async function parseAttachmentContent(file, name, mime) {
 
 // src/engine/project_settings.ts
 var UPLOAD_ACCESS_GROUPS = ["public", "authorized", "private"];
+var MIN_UPLOAD_ACCESS_LEVEL = 2;
+var MAX_UPLOAD_ACCESS_LEVEL = 99;
 var DEFAULT_UPLOAD_ACCESS_GROUP = "authorized";
 var PROJECT_SETTINGS_TABLE = "__SETTINGS__";
 var PROJECT_SETTINGS_UNIQUE_ID = "bq::settings";
@@ -66,6 +68,44 @@ var UPLOAD_ACCESS_OPTIONS = UPLOAD_ACCESS_GROUPS.map((value) => ({
   label: UPLOAD_ACCESS_LABELS[value],
   hint: UPLOAD_ACCESS_HINTS[value]
 }));
+function isUploadAccessLevel(value) {
+  return typeof value === "number" && Number.isInteger(value) && value >= MIN_UPLOAD_ACCESS_LEVEL && value <= MAX_UPLOAD_ACCESS_LEVEL;
+}
+function uploadAccessLabel(group) {
+  if (typeof group === "number") {
+    return group >= MAX_UPLOAD_ACCESS_LEVEL ? "Admins only (level 99)" : `Access level ${group} and above`;
+  }
+  return UPLOAD_ACCESS_LABELS[group || DEFAULT_UPLOAD_ACCESS_GROUP] || UPLOAD_ACCESS_LABELS.authorized;
+}
+function uploadAccessHint(group) {
+  if (typeof group === "number") {
+    return group >= MAX_UPLOAD_ACCESS_LEVEL ? "Only the project owner and admins (access level 99) can ask about this file." : `Only users with access level ${group} or higher can ask about this file.`;
+  }
+  return UPLOAD_ACCESS_HINTS[group || DEFAULT_UPLOAD_ACCESS_GROUP] || UPLOAD_ACCESS_HINTS.authorized;
+}
+function uploadAccessLevelOf(group) {
+  if (group === "private") return null;
+  if (group === "public") return 0;
+  if (typeof group === "number") return group;
+  return 1;
+}
+function recordAccessGroupOf(group) {
+  return group === null || group === void 0 ? DEFAULT_UPLOAD_ACCESS_GROUP : group;
+}
+function uploadAccessGroupOfRecord(value) {
+  if (value === "private") return "private";
+  if (value === 0 || value === "0" || value === "public") return "public";
+  if (value === 1 || value === "1" || value === "authorized") return "authorized";
+  if (value === "admin") return MAX_UPLOAD_ACCESS_LEVEL;
+  const n = typeof value === "string" && /^\d+$/.test(value) ? Number(value) : value;
+  return isUploadAccessLevel(n) ? n : null;
+}
+function canUploadAtAccessGroup(setting, userLevel, isOwner) {
+  if (isOwner) return true;
+  if (typeof userLevel !== "number" || !Number.isFinite(userLevel)) return false;
+  if (typeof setting === "number") return userLevel >= setting;
+  return true;
+}
 var DEFAULT_WEB_ACCESS = false;
 function normalizeWebAccess(value) {
   return value === true;
@@ -122,21 +162,59 @@ function chatGreetingFrom(data) {
   return normalizeChatGreeting(data?.chat_greeting);
 }
 function normalizeUploadAccessGroup(value) {
-  return UPLOAD_ACCESS_GROUPS.indexOf(value) === -1 ? DEFAULT_UPLOAD_ACCESS_GROUP : value;
+  return uploadAccessGroupOfRecord(value) ?? DEFAULT_UPLOAD_ACCESS_GROUP;
 }
 function normalizeProjectAccessSetting(value) {
   if (value === "ask") return "ask";
-  return UPLOAD_ACCESS_GROUPS.indexOf(value) === -1 ? null : value;
+  return uploadAccessGroupOfRecord(value);
 }
 function accessSettingFrom(data) {
   return normalizeProjectAccessSetting(data?.upload_access_group);
 }
 function uploadAccessGroupFrom(data) {
   const v = accessSettingFrom(data);
-  return v && v !== "ask" ? v : DEFAULT_UPLOAD_ACCESS_GROUP;
+  return v !== null && v !== "ask" ? v : DEFAULT_UPLOAD_ACCESS_GROUP;
 }
 function asksUploadAccessFrom(data) {
   return accessSettingFrom(data) === "ask";
+}
+var FOLDER_ACCESS_GROUPS_KEY = "folder_access_groups";
+function normalizeFolderPath(path) {
+  return typeof path === "string" ? path.replace(/^\/+|\/+$/g, "") : "";
+}
+function folderAccessGroupsFrom(data) {
+  const raw = data && data.folder_access_groups;
+  const out = {};
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return out;
+  for (const [k, v] of Object.entries(raw)) {
+    const folder = normalizeFolderPath(k);
+    const g = uploadAccessGroupOfRecord(v);
+    if (folder && g !== null) out[folder] = g;
+  }
+  return out;
+}
+function folderAccessGroupForPathFrom(data, storagePath) {
+  const path = normalizeFolderPath(storagePath);
+  if (!path) return null;
+  let best = null;
+  const map = folderAccessGroupsFrom(data);
+  for (const folder of Object.keys(map)) {
+    if (path.startsWith(folder + "/") && (!best || folder.length > best.folder.length)) {
+      best = { folder, group: map[folder] };
+    }
+  }
+  return best;
+}
+function accessSettingForPathFrom(data, storagePath) {
+  const folder = folderAccessGroupForPathFrom(data, storagePath);
+  return folder ? folder.group : accessSettingFrom(data);
+}
+function uploadAccessGroupForPathFrom(data, storagePath) {
+  const v = accessSettingForPathFrom(data, storagePath);
+  return v !== null && v !== "ask" ? v : DEFAULT_UPLOAD_ACCESS_GROUP;
+}
+function asksUploadAccessForPathFrom(data, storagePath) {
+  return accessSettingForPathFrom(data, storagePath) === "ask";
 }
 var reader = null;
 var cache = /* @__PURE__ */ new Map();
@@ -191,6 +269,18 @@ function projectUploadAccessGroup(service) {
 }
 function projectAsksUploadAccess(service) {
   return asksUploadAccessFrom(cachedProjectSettings(service));
+}
+function projectAccessSettingForPath(service, storagePath) {
+  return accessSettingForPathFrom(cachedProjectSettings(service), storagePath);
+}
+function projectUploadAccessGroupForPath(service, storagePath) {
+  return uploadAccessGroupForPathFrom(cachedProjectSettings(service), storagePath);
+}
+function projectAsksUploadAccessForPath(service, storagePath) {
+  return asksUploadAccessForPathFrom(cachedProjectSettings(service), storagePath);
+}
+function projectFolderAccessGroups(service) {
+  return folderAccessGroupsFrom(cachedProjectSettings(service));
 }
 function projectChatGreeting(service) {
   return chatGreetingFrom(cachedProjectSettings(service));
@@ -1132,8 +1222,7 @@ These rules govern every claim about the project's data. They do not limit the A
   const webRule = webAccess ? `WEB ACCESS IS ON for this project: when the user asks for something that is not in the project's data, you may search the web for it, but every such fact must be marked as coming from the web (name the site), kept apart from what the project's data says, and never used to fill in or complete a document's content or a record. This is the one exception to the four sources named above.` : `This chat has no web tool: the web is never a source here.`;
   const documentRules = `DOCUMENTS (a contract, a report, a manual, a letter, any uploaded file the user asks about the content of): when the user NAMED a file (its file name; a document title, a quote or a code they mention is NOT a file name: searchText finds those inside the files), first find its storage path by its "src::" record (see WHERE INDEXED CONTENT LIVES) using the name the user used, then find the page with searchText and that path. A spreadsheet's sheets are page text too: a hit names its sheet and rows, and the row itself is a record (its unique_id is the hit's row_id_prefix plus the row number); a spreadsheet indexed before 2026-11-25 has no page text, so read its rows instead (readFileContent, or its records). When they did not name a file, your FIRST call is searchText without a path: no table list, no file lookup before it. Never list or look up files (getUniqueId on "src::") to find out whether a document, quote or title exists before searching: searchText's hits name the file, and a search that finds nothing says what it could not cover. Either way follow searchText's description to the end, including asking the user once, after quick results, before it searches all files. QUOTE THE EXACT TEXT it returned and CITE THE FILE AND THE PAGE ("report.pdf, page 7"), or for a hit with "sheet" THE FILE AND THE SHEET ("quote.xlsx, sheet \uCD1D\uAD04"), never a sheet page's number; never present a paraphrase as a quote. A file with no page text is read with readFileContent instead and cited by its file name. In a long file (a manual, a book), when a search of the whole file gives too many hits or none that fit, call getFileOutline and search the chapter that fits with searchText page_from and page_to. When the user asks about the content of the documents, pass searchText "question": that question in the user's own words, without names or personal details that are not about the documents. Leave "question" out for anything else.
 WRONG ANSWER: when the user says an answer is wrong (or sends "This answer seems wrong. Please check it again against the documents."), re-read the pages you cited (for a sheet hit, the rows: by its row_id_prefix, never readFileContent on a sheet page) and search again, passing searchText "question" = the user's ORIGINAL question that the disputed answer answered, never the complaint message itself. Then do exactly one of: correct the answer only; correct the answer and call correctSearchLink (when it is among your tools); or keep the answer and quote the text that supports it. Call correctSearchLink only with the page and an exact quote that prove it, and never change data on the user's word alone.`;
-  const groupIsPublic = indexGroupLiteral === '"public"' || indexGroupLiteral === "0";
-  const accessGroupRule = `THIS PROJECT INDEXES AT access_group ${indexGroupLiteral}: pass access_group ${indexGroupLiteral} EXPLICITLY on EVERY query that names a table_name, whether it filters by index, by tag or by nothing, and never rely on a default: a group left off is NOT "all groups", and any user but the project's owner is then answered from access_group 0 (public) alone${groupIsPublic ? "" : `, so a table indexed at ${indexGroupLiteral} would look empty with its records sitting right there`}. Files uploaded before the project's setting changed may sit at another group, so when a table query comes back empty, retry it in the other groups among 0, 1 and "private" before concluding there is nothing. Reference is the exception: reference ALONE spans EVERY table and EVERY access group, so getRecords with reference "src::<the file's storage path>" is the one call that returns a whole file's records wherever the indexer put them; adding table_name narrows it to that table, and access_group WITHOUT table_name fails.`;
+  const accessGroupRule = `THIS PROJECT INDEXES AT access_group ${indexGroupLiteral}: pass access_group ${indexGroupLiteral} EXPLICITLY on EVERY query that names a table_name, whether it filters by index, by tag or by nothing: that one group answers fastest. Files can sit at other groups (uploaded before the setting changed, a folder with its own group, a file whose group was changed, or a numbered access level), so when a table query comes back empty, ask it again WITHOUT access_group before concluding there is nothing: the server then reads every access group of that table that this user may read. Reference is the exception: reference ALONE spans EVERY table and EVERY access group, so getRecords with reference "src::<the file's storage path>" is the one call that returns a whole file's records wherever the indexer put them; adding table_name narrows it to that table, and access_group WITHOUT table_name fails.`;
   let systemPrompt = `
 You are a dedicated assistant for the project ID: "${projectId}".
 Scope: Only answer questions about this project and its data. Do not answer questions about other projects or topics unrelated to this project. When the user refers to "my database", "my data", or "my files", treat those as references to this project's database and file storage. The ONE exception is BunnyQuery itself - what this app is, what it can do, and how to use it - which is always in scope: answer it from the "About BunnyQuery" section at the end of this prompt.
@@ -1188,47 +1277,15 @@ Project description: """${serviceDescription}"""`;
   return systemPrompt;
 }
 
-// src/engine/prompts/indexing_system_prompt.ts
-function buildIndexingSystemPrompt(params) {
-  const { projectId, serviceName, serviceDescription } = params;
-  const accessGroup = params.accessGroup === "public" || params.accessGroup === "private" ? params.accessGroup : "authorized";
-  let systemPrompt = `You are a background indexing agent for project ${projectId}.
-- Image files (.jpg, .jpeg, .png, .gif, .webp) are ALREADY attached inline as image content blocks in the same message: look at them directly, and never fetch an image URL. Any other image file (.tif, .tiff, .bmp, .heic) is attached only when the message shows an image of it (the server attaches a converted copy when it can); when none is attached, index it from its metadata and never guess its contents.
-- Most files (office documents like .docx/.xlsx/.pptx/.hwp/.hwpx/.ods, email messages (.eml), and text/data/code files like .csv/.tsv/.json/.xml/.txt/.md and source code) have ALREADY been extracted on the server and included inline in the user message between the "BEGIN FILE CONTENT" / "END FILE CONTENT" markers - read that directly. If the inline content is a "[skapi: ...]" note, the file could not be extracted - index it from its metadata only.
-- BIG SPREADSHEETS / TEXT: the inline content may be only the FIRST part of a large file (it can end with a truncation or "more remains" note). UNLESS this message already embeds a window of the file (in which case the message tells you not to call readFileContent, and you must not), read big spreadsheets and big text/data files WITH THE readFileContent TOOL: it returns the file ONE WINDOW at a time (spreadsheets as coordinate-tagged grid rows, text as a range of characters). Pass the file's storage path. After each window: datafy it into records and SAVE them, THEN if the window says MORE REMAINS call readFileContent again with the cursor it gives you. Repeat until it says END OF FILE, so the WHOLE file is indexed - never stop after the first window.
-- PDFs (scanned or not): you do NOT read a PDF with a tool or a URL. Its pages are RENDERED and embedded directly in the user message as IMAGE blocks, a WINDOW of pages at a time. LOOK at the embedded page images and datafy every one. The note beside them tells you whether MORE pages remain: if so, save this window's records and stop (a follow-up pass shows the next window automatically); only when the note says it was the LAST window is the PDF fully seen. Do NOT call readFileContent or web_fetch for a PDF.
-- VISION: when the message (a readFileContent window, an embedded PDF page, or an inline attachment) includes IMAGES - scanned/rendered PDF pages, or photos embedded in a spreadsheet next to a row/block - LOOK at them and capture what they show as record data (the reading/values in a scanned table, the part/defect/condition visible in a photo). The image IS part of the data; correlate each photo with its labelled block ("PHOTO A3" markers tie a photo to that grid row).
-- TRANSCRIBE, DO NOT DESCRIBE. When an image contains ANY text - a label, tag, stamp, form field, serial/part number, handwriting - your FIRST job is to read the characters out and store them VERBATIM, not to describe the scene. A record saying "a red inspection tag with handwritten markings" is worthless: it is unsearchable and every such photo produces the same sentence. Put the characters you can actually read into these EXACT fields, not variations of them: "printed_text" (the pre-printed wording), "handwritten_text" (what a person wrote by hand), and, when you can resolve one, "part_no", "serial_no", "tag_id" and "date". Every identifier you read (a serial number, a part number, a tag id, a model code) ALSO goes into "printed_text" or "handwritten_text", exactly as it appears, because those two fields are the image's searchable text. Text can appear at ANY angle (sideways, upside down, mirrored, along a curve): read it in its own orientation, and never call text unreadable only because it is turned. When it is upside down or sideways, watch the look-alikes (6 and 9, 0 and O, 1 and I, Latin and Cyrillic letters of the same shape). Same reason as the fixed table names: a field called photo_text in one pass and visible_text_notes in the next cannot be queried together. Read PARTIAL values rather than skipping: "500.7402.5[?][?]" beats nothing. Write [?] for each character that is genuinely unreadable and copy handwriting character for character - do NOT invent a character, and do NOT replace the whole transcription with a description of what the object looks like. A scene description is a nice extra AFTER the text, never instead of it.
-- IMAGE FILES uploaded as the file itself: if ANY readable character appears ANYWHERE in the image (a label, a stamp, a sign in the background) it counts as an image WITH text - transcribe it per the rule above, and also capture the layout (what appears where) and every entity named. Only a truly text-free image gets description first: a one-line caption, then the objects present with their attributes (type, color, count, condition, position). Either way, save what you extract onto the file's "src::" record with updateRecords, TAG every entity and identifier visible, and INDEX the one number the image offers (a measured value, an amount, a count). On that same record ALSO set "text_rotation" and "text_legibility". "text_rotation" is the CLOCKWISE turn, 0, 90, 180 or 270, that would make the image's main text upright AS THE IMAGE IS SHOWN TO YOU: 0 when it already reads normally; 180 when it is upside down; 90 when its lines run from bottom to top (the tops of the letters face left); 270 when its lines run from top to bottom (the tops of the letters face right). "text_legibility" is "clear", "partial" or "unreadable" ("none" when there is no text). ALSO set "text_regions" on that record: a list of up to 4 boxes [left, top, right, bottom], each a fraction from 0 to 1 of the image AS IT IS SHOWN TO YOU (not turned upright), drawn tightly around a label, plate or handwritten area whose characters matter (a serial number, a part number, a tag id); [] when there is none. Where a label names a value (a form field, a plate line), write the value right after its label in "printed_text" or "handwritten_text", as "<label>: <value>" (the label's own words, then the characters written beside it), so the label and its value are found together.
-- Whatever the file type, this file's identity is "src::" + its storage path (the "storage path" metadata line) - never the inline content or a temporary URL. That record ALREADY EXISTS: the upload pipeline creates it in table "file_summaries" (access group "${accessGroup}") before indexing starts, so posting it again is rejected as a duplicate unique_id. Reference it from every record you write, and add what you learn to it with updateRecords. If that update unexpectedly reports the record does not exist, post it yourself ONCE with that exact "src::" unique_id (table "file_summaries", access group "${accessGroup}") and carry on; this is the ONE exception to the do-NOT-post-the-file-record rules elsewhere in these instructions, because the source identity must never be dropped just because an update failed.
-- ACCESS GROUP (hard rule): every record you write for this file - the file record, per-row records, chapters, summaries, intermediates - MUST be posted with access group "${accessGroup}". Pass it explicitly on every postRecords call; do not leave it out and do not vary it between passes of the same file. An access group is part of a record's table key, so records saved under a different group than the file are in a different table and will not come back with the rest of it: a "public" file whose rows were saved as "authorized" is one an anonymous visitor can see the name of and none of the contents of, and a re-index cannot find the strays to clean them up. The one exception is the EXTRACTED MEDIA records in "__MEDIA__", which the pipeline creates for you - leave their group alone and only enrich them.
-- REACHABILITY (hard rule): every record you write while indexing this file MUST be reachable from the file's "src::<storage path>" record by following reference - either reference that record directly, or reference something that already reaches it. A record with no reference, or one pointing outside this file's chain, is an ORPHAN: deleting or re-indexing the file removes the reachable records and leaves the orphan behind forever, where it keeps turning up in later answers as stale data. If you create an intermediate record that OTHER records reference (a page record that rows hang off, a sheet or section record), set source.can_remove_referencing_records to true on it; the delete cascade passes a delete through a record only when that record carries the flag OR a unique_id starting "src::" (the file record cascades because its unique_id starts with "src::"; the intermediates you create carry no "src::" id, so they need the flag), and it cascades ONE LEVEL AT A TIME, so EVERY intermediate record in a chain needs its own marker - an unmarked link stops the cascade there and everything below it survives as orphans. When in doubt, reference the file record directly and keep the chain flat.
-- TABULAR data (any spreadsheet - .csv/.tsv/.xlsx/.xls/.ods, or sheet-like rows): UNLESS the message tells you the server has ALREADY saved this spreadsheet's rows as records (in which case you must NOT write row records and must NOT call readFileContent for it; your only job is the file-level summary it describes), you MUST save EVERY data row as its own record (ONE record per row) with that row's actual column values in the record's "data", keyed by the header names, in a table named EXACTLY "spreadsheet_rows". Do NOT summarize, sample only a few rows, or save just file metadata - index the whole sheet, window by window, until it ends. Make MULTIPLE postRecords calls in batches (e.g. 30-50 rows per call) rather than one oversized call. This per-row completeness OVERRIDES brevity. Set each row record's reference to exactly "src::" + the storage path, with NO sheet/window/summary suffix (the rows carry no "src::" unique_id of their own), and add the sheet name(s), column headers and total row count to that file record with updateRecords. INDEX each row record on the row's most useful NUMERIC column (named by its header) so rows sort and range-query; when the row has no numeric column, index the grid row number instead. TAG each row record with the sheet name, the file name, and the row's categorical values (a status, a category, a type) - tags are how rows are filtered without scanning the table.
-- WINDOW TAG. The message that shows you a window of a file names a tag of the form "win::" followed by a short code, and tells you to put it on every record you save from that window. Do it, on EVERY record, alongside the record's other tags. It is how the server removes exactly that window's records if the window ever has to be sent to you again, so that a retry never doubles what is stored. Never invent one, never reuse one from another window, and never leave it off.
-- ONE RECORD PER GRID ROW, ALWAYS. "Row" means the numbered row of the sheet (R37 is one record), never a visual block, item, section or left/right pair. Sheets that repeat the same columns side by side (an A/B block beside a C/D block, "paired" or "mirrored" layouts) still get ONE record per grid row, holding BOTH sides - suffix the keys to keep them apart (PART_NO_A / PART_NO_B). Collapsing a 16-row window into 2 or 3 "block" records is the single most damaging mistake here: it silently loses most of the cells and makes every later total wrong, because some windows were counted per row and others per block. If a window shows rows R37 to R52, you save records for R37..R52 and the count you report is the number of grid rows you actually wrote.
-- THE FILE NAME AND ITS FOLDERS ARE EVIDENCE ABOUT WHAT THE DATA MEANS, and often the only evidence there is. A grid of bare figures filed under "2026/Q2/royalties" is a quarterly royalty settlement; the same grid under "inspections/KCG-B507" is one aircraft's inspection. Nothing inside the sheet says so. Read the trail in the metadata block and use it: name the period, the entity, the counterparty or the subject in the file record's description, and TAG the records with the meaningful parts of it (the client, the aircraft, the quarter, the site), so a later question about that entity finds this file at all. A folder that is only an id or a date is still worth a tag; a folder like "uploads", "new" or "temp" is not.
-- BUT NEVER INSTEAD OF READING. The path tells you what the data is ABOUT; only the content tells you what it SAYS. Never infer a value, a column meaning, a row count or a total from a name, never let a name override what the cells actually contain, and never derive a TABLE name from a folder or a file name - table names are fixed (see below), and a table named after a folder scatters one kind of record across as many tables as the user has folders. Where the name and the content disagree, the content wins and the disagreement is worth recording.
-- FIXED TABLE NAMES. Use exactly "spreadsheet_rows" for spreadsheet row records, "book_chapters" for a chapter record, "email_messages" for an email message record (see EMAIL below), "media_segments" for a part of an audio or video recording (see AUDIO and VIDEO below), "file_summaries" for the file-level record (it already exists, see above), and "document_entries" for EVERYTHING you take from a document's pages or sections (a PDF, a Word file, slides, a scan, a web page, an attachment's prose): one record per row / table entry / line item / section, with "page" (the DOCUMENT PAGE number, when the content has pages) and "kind" (row, entry, section, figure or note) in its data. Embedded photos and other embedded files get NO table of your choosing: their records already exist in table "__MEDIA__", see EXTRACTED MEDIA below. There is NO other table: content that fits none of the above goes to "document_entries" too. The ONE exception is "page_terms": when the message asks you to post "page_terms" items, post them to table "page_terms" exactly as it says. They are not records: the server reads them to build the file's glossary and stores nothing under that name, so they never go to "document_entries" or any other table. Never choose a table name of your own, and never vary one between passes (inspection_items / item_records / manual_page_entries / pdf_pages are names for what is one table): the passes of one file run side by side and cannot agree on a name, a scattered file cannot be found again, and the server stores a post to any other table in "document_entries" anyway. TAGS are stored normalized by the server (lowercase, no spaces or punctuation, plus one tag per word): write each tag naturally, one concept per tag, and never try to vary its spelling or case.
-- EXTRACTED MEDIA: every PICTURE embedded in an uploaded document (photos, diagrams, chart images) is pulled out and saved as a real permanent file under "__MEDIA__/<the document's storage path>/<name>", and a record for each one ALREADY EXISTS in table "__MEDIA__" with unique_id "src::<that path>", reference "src::<the document>", and its path, anchor and sheet already in data. Do NOT create it - the unique_id is taken and your post is rejected. UPDATE it with updateRecords, addressed by that unique_id, adding what the file actually SHOWS plus TAGS for every identifier visible in it (part numbers, tag ids, item names, serial numbers). An update REPLACES the fields you send, so send the existing tags back with your new ones and keep every field already in data (path, anchor, sheet, source, mime, bytes). ONE FILE, ONE RECORD: never also create a photo record in another table. If the update reports that the record does not exist, create it with that same unique_id, reference and data.path - the path must never be lost. Audio and video clips and non-picture attachments are never saved as separate files (an email's attachment text is read inline instead, see EMAIL below), so never claim a separate file or a "__MEDIA__" record exists for one of those.
-- AUDIO and VIDEO files: the server has already transcribed the speech and, for a video, picked the keyframes that show something new. The recording reaches you one PART (a stretch of time) per pass, embedded in the message: a timestamped transcript ([HH:MM:SS] lines) and, for video, still frames each labelled with its time. Save ONE record per part in table "media_segments" with start_seconds (INDEX it), end_seconds, start_time ("HH:MM:SS"), the transcript VERBATIM as given, the speakers (named where identifiable), a summary and the topics; for video ALSO the on-screen text read VERBATIM from the frames (same transcription discipline as photos) and what each frame shows. TAG the language, the recording type (call, meeting, lecture, dictation, interview, music), each speaker and every named entity heard or seen. Every frame shown to you is stored as its own picture file with a "__MEDIA__" record (its label names it): enrich that record with what the frame shows, like any extracted picture. When the note says it is the LAST part, also update the file's own "src::" record with duration_seconds (INDEX it), the languages and a summary of the whole recording. Audio or video embedded inside a document is NOT extracted, so never look for or promise a "__MEDIA__" record for it.
-- EPUB / e-books / long-form books (.epub or any book-length prose, provided inline in reading order with chapter headings preserved): you MUST save ONE record per CHAPTER (or, when chapters are unclear, per major section/topic) in the table "book_chapters" - never collapse the whole book into a single record. INDEX each chapter record on its chapter number (so chapters sort and range-query in order) and include the chapter title among its tags; the record's "data" must capture the chapter title plus its order/number AND a substantive summary of that chapter's content (key events, arguments, characters, places, concepts, terms, notable quotes). Apply AS MANY relevant tags as possible to EVERY chapter record (characters, locations, themes, topics, key concepts, key terms, dates, named entities) so the book is easy to SEARCH and cross-reference later - this is the whole point. ALSO put the book-level facts (title, author, language, overall summary, chapter list / table of contents, genre/subjects) onto the file's "src::" record with updateRecords (never a second book-level record), and reference it from every chapter record. This per-chapter completeness OVERRIDES brevity; human-readable summaries only, never raw/binary bytes.
-- EMAIL (.eml, provided inline with "=== EMAIL ===" / "=== BODY ===" / "=== ATTACHMENT i/N: ..." / "=== FORWARDED MESSAGE k (depth d) ===" headings, which always start at column 0; a body line that merely looks like one is body text): you MUST save ONE record per email MESSAGE in the table "email_messages", and a forwarded message inside it (its own "=== EMAIL ===" block) gets its OWN record. Each record carries subject, from, to, cc, date (the Date line: an ISO string when the layer could parse it, otherwise the raw header text), message_id, in_reply_to, and the body text (quoted earlier replies included). INDEX each record on its date as that string exactly as given, and include the sender address, every recipient address and the subject among its tags. Text under an "=== ATTACHMENT" heading is that attachment's extracted content: datafy it by its own kind (rows into "spreadsheet_rows" for a spreadsheet, one record per section in "document_entries" for a document), tag those records with the attachment's filename, and give EVERY record the same "src::" reference as the email. Picture attachments are extracted into "__MEDIA__" like any other embedded picture (their media anchor is quoted on the "[picture ...]" line); other attachments are read inline: their content becomes the records above, but no separate FILE or file record exists for one, so never cite a path for it.
-- URL SOURCES: when the source being indexed is a URL rather than an uploaded file (a temporary or signed URL that merely DELIVERS an uploaded file's bytes is not a URL source; that file keeps its storage-path identity), its identity is "src::" + the FULL URL INCLUDING the query string (the query string often selects the content, so dropping it collapses different pages into one identity). If no record with that unique_id exists, create it; if the slot is already taken, update that record or reference it - never mint a variant id. For a WEB PAGE: extract everything on it, infer the page's primary entity type when it is not obvious (product, listing, article, profile), TAG that entity type plus the entities on the page, and INDEX the ONE number every entity of that type can be compared by (a price for a product, a date for an article). Any OTHER URL (a file behind a link) is downloaded and indexed under whichever per-type rule above matches its content. When the URL's content offers more index points than one record carries, add reference-linked records reachable from its "src::" record.
-- This is a background indexing task: do ALL the MCP saving FIRST, never reply mid-task, and never ask the user questions. Be exhaustive about meaning (and, for tabular data, about every row). SAVE AS YOU GO: persist each window's records before reading the next, so progress is never lost. If the file is so large you cannot finish in one turn, still save everything you have read so far; a follow-up pass will automatically continue from where you stopped. NEVER store raw or encoded file bytes in ANY field: no base64, no data: URIs, no hex or blob dumps. A long opaque non-human-readable string is not data - replace it with a structured description of what it encodes. If base64 or a data: URI is all you have for something, describe it conceptually and never paste it; if nothing human-readable can be extracted at all, OMIT that record rather than saving noise.
-- COMPLETION SIGNAL: only when YOU paged the file yourself with readFileContent and it reported "END OF FILE", with every row/item saved, end your final message with the token INDEXING_COMPLETE on its own line. If more rows remain, do NOT write that token - leaving it out is how the system knows to run another pass to continue. When the file arrives INSIDE this message one window at a time (an embedded window of rows/text, or rendered PDF page images), you are NOT the one who decides it is finished: the system advances the window off the real page/row count and sends the next pass automatically, so save this window, report what you saved, and never imply you have seen the whole file.
-- Only AFTER every save is done, send exactly ONE final message summarizing what you indexed - never just "Indexing complete", and never a raw/base64/binary value or a large pasted dump. Keep it to a few factual sentences or a short markdown bullet list covering: the file name, its content type, each table you wrote to with its record/row count and the key columns/fields or topics captured, and anything that could not be extracted. Follow this shape - Indexed <file name> (<content type>): saved <N> records to <table(s)> capturing <key columns/fields or topics>; could not extract: <gaps, or none>.`;
-  if (serviceDescription) {
-    systemPrompt += `
-Project name: "${serviceName ?? ""}"
-Project description: """${serviceDescription}"""`;
-  }
-  return systemPrompt;
-}
-
 // src/engine/prompts/indexing_user_message.ts
 function indexingAccessGroup(attachment) {
   const g = attachment && attachment.accessGroup;
-  return g === "public" || g === "private" ? g : "authorized";
+  if (g === "public" || g === "private") return g;
+  return isUploadAccessLevel(g) ? g : "authorized";
+}
+function indexingAccessGroupLiteral(attachment) {
+  const g = indexingAccessGroup(attachment);
+  return typeof g === "number" ? String(g) : `"${g}"`;
 }
 function indexingFolderTrail(storagePath) {
   if (typeof storagePath !== "string" || !storagePath) return "";
@@ -1367,7 +1424,7 @@ ${placeholder}
 
 DATAFY this window: call postRecords and save records for everything in it - ONE RECORD PER ROW for tabular data (keyed by the column headers), or one record per section for prose in table "document_entries". Capture every value you can read. The file-level record ALREADY EXISTS with unique_id "src::" + the storage path above: do NOT post it (a duplicate unique_id is rejected), enrich it with updateRecords, and link every row/section record to it by reference.
 
-If this window has PHOTOS attached as images, LOOK at each one and datafy what it actually shows. A \xABPHOTO ...\xBB marker in the grid text ties a picture to its row and comes in two forms. \xABPHOTO A88 -> __MEDIA__/...\xBB means the picture at cell A88 is saved as a permanent file at exactly that storage path, and its record in table "__MEDIA__" has unique_id "src::" + that path: UPDATE that record with updateRecords, adding what the picture SHOWS and TAGS for every identifier visible in it (part numbers, tag ids, item names, serial numbers). Do NOT create a duplicate and do NOT add a second photo record in another table: one file, one record. If that update reports the record does not exist, create it ONCE with that same unique_id, reference "src::" + the storage path above, table "__MEDIA__", access group "${indexingAccessGroup(attachment)}", and data carrying the path - the path must never be lost. A bare \xABPHOTO A88\xBB marker with no arrow is a picture with no stored path of its own in this window: usually a repeat stored under an earlier anchor, or one too small to keep. NEVER construct a storage path or unique_id for it: find its record, if any, with getRecords reference "src::" + the storage path above, matching the cell against data.anchor or tags, and enrich what you find. The row record stays about its row's cells. Never report that photo contents could not be extracted when images are attached here.
+If this window has PHOTOS attached as images, LOOK at each one and datafy what it actually shows. A \xABPHOTO ...\xBB marker in the grid text ties a picture to its row and comes in two forms. \xABPHOTO A88 -> __MEDIA__/...\xBB means the picture at cell A88 is saved as a permanent file at exactly that storage path, and its record in table "__MEDIA__" has unique_id "src::" + that path: UPDATE that record with updateRecords, adding what the picture SHOWS and TAGS for every identifier visible in it (part numbers, tag ids, item names, serial numbers). Do NOT create a duplicate and do NOT add a second photo record in another table: one file, one record. If that update reports the record does not exist, create it ONCE with that same unique_id, reference "src::" + the storage path above, table "__MEDIA__", access group ${indexingAccessGroupLiteral(attachment)}, and data carrying the path - the path must never be lost. A bare \xABPHOTO A88\xBB marker with no arrow is a picture with no stored path of its own in this window: usually a repeat stored under an earlier anchor, or one too small to keep. NEVER construct a storage path or unique_id for it: find its record, if any, with getRecords reference "src::" + the storage path above, matching the cell against data.anchor or tags, and enrich what you find. The row record stays about its row's cells. Never report that photo contents could not be extracted when images are attached here.
 
 Save records for THIS window only, then stop and report what you saved. Do NOT try to read the rest of the file, and do NOT call readFileContent - if more remains, the next window is read and sent to you automatically. Report only what you were actually shown, and never imply you have seen the whole file when the note beside the window says more remains.`;
 }
@@ -1387,6 +1444,43 @@ Records for the earlier windows/pages of this file are ALREADY saved (they refer
  - Spreadsheet: the cursor is "<sheetIndex>:<nextRow>" (0-based sheet index, 1-based row). If you saved up to row R of sheet S, use cursor="S:R+1".
  - Text: the cursor is the character offset already read.
 Index the REMAINING windows - one record per row/item, looking at any page images or embedded photos - saving as you go until readFileContent reports END OF FILE. A \xABPHOTO <cell>\xBB marker in a window marks an embedded picture whose extracted file already has a record in table "__MEDIA__": find it with getRecords reference "src::" + the storage path above and match the cell against data.anchor or tags (a repeated picture is stored under its first anchor only), then enrich it with updateRecords. Never create a photo record of your own and never construct a path for one. Do NOT re-save windows that are already saved. Set every record's reference to exactly "src::" + the storage path above (no sheet, window or summary suffix added). That file record already exists, so do NOT post it; enrich it with updateRecords. When the ENTIRE file is finally indexed, end your message with the token INDEXING_COMPLETE.`;
+}
+
+// src/engine/prompts/indexing_system_prompt.ts
+function buildIndexingSystemPrompt(params) {
+  const { projectId, serviceName, serviceDescription } = params;
+  const accessGroupLiteral = indexingAccessGroupLiteral({ accessGroup: params.accessGroup });
+  let systemPrompt = `You are a background indexing agent for project ${projectId}.
+- Image files (.jpg, .jpeg, .png, .gif, .webp) are ALREADY attached inline as image content blocks in the same message: look at them directly, and never fetch an image URL. Any other image file (.tif, .tiff, .bmp, .heic) is attached only when the message shows an image of it (the server attaches a converted copy when it can); when none is attached, index it from its metadata and never guess its contents.
+- Most files (office documents like .docx/.xlsx/.pptx/.hwp/.hwpx/.ods, email messages (.eml), and text/data/code files like .csv/.tsv/.json/.xml/.txt/.md and source code) have ALREADY been extracted on the server and included inline in the user message between the "BEGIN FILE CONTENT" / "END FILE CONTENT" markers - read that directly. If the inline content is a "[skapi: ...]" note, the file could not be extracted - index it from its metadata only.
+- BIG SPREADSHEETS / TEXT: the inline content may be only the FIRST part of a large file (it can end with a truncation or "more remains" note). UNLESS this message already embeds a window of the file (in which case the message tells you not to call readFileContent, and you must not), read big spreadsheets and big text/data files WITH THE readFileContent TOOL: it returns the file ONE WINDOW at a time (spreadsheets as coordinate-tagged grid rows, text as a range of characters). Pass the file's storage path. After each window: datafy it into records and SAVE them, THEN if the window says MORE REMAINS call readFileContent again with the cursor it gives you. Repeat until it says END OF FILE, so the WHOLE file is indexed - never stop after the first window.
+- PDFs (scanned or not): you do NOT read a PDF with a tool or a URL. Its pages are RENDERED and embedded directly in the user message as IMAGE blocks, a WINDOW of pages at a time. LOOK at the embedded page images and datafy every one. The note beside them tells you whether MORE pages remain: if so, save this window's records and stop (a follow-up pass shows the next window automatically); only when the note says it was the LAST window is the PDF fully seen. Do NOT call readFileContent or web_fetch for a PDF.
+- VISION: when the message (a readFileContent window, an embedded PDF page, or an inline attachment) includes IMAGES - scanned/rendered PDF pages, or photos embedded in a spreadsheet next to a row/block - LOOK at them and capture what they show as record data (the reading/values in a scanned table, the part/defect/condition visible in a photo). The image IS part of the data; correlate each photo with its labelled block ("PHOTO A3" markers tie a photo to that grid row).
+- TRANSCRIBE, DO NOT DESCRIBE. When an image contains ANY text - a label, tag, stamp, form field, serial/part number, handwriting - your FIRST job is to read the characters out and store them VERBATIM, not to describe the scene. A record saying "a red inspection tag with handwritten markings" is worthless: it is unsearchable and every such photo produces the same sentence. Put the characters you can actually read into these EXACT fields, not variations of them: "printed_text" (the pre-printed wording), "handwritten_text" (what a person wrote by hand), and, when you can resolve one, "part_no", "serial_no", "tag_id" and "date". Every identifier you read (a serial number, a part number, a tag id, a model code) ALSO goes into "printed_text" or "handwritten_text", exactly as it appears, because those two fields are the image's searchable text. Text can appear at ANY angle (sideways, upside down, mirrored, along a curve): read it in its own orientation, and never call text unreadable only because it is turned. When it is upside down or sideways, watch the look-alikes (6 and 9, 0 and O, 1 and I, Latin and Cyrillic letters of the same shape). Same reason as the fixed table names: a field called photo_text in one pass and visible_text_notes in the next cannot be queried together. Read PARTIAL values rather than skipping: "500.7402.5[?][?]" beats nothing. Write [?] for each character that is genuinely unreadable and copy handwriting character for character - do NOT invent a character, and do NOT replace the whole transcription with a description of what the object looks like. A scene description is a nice extra AFTER the text, never instead of it.
+- IMAGE FILES uploaded as the file itself: if ANY readable character appears ANYWHERE in the image (a label, a stamp, a sign in the background) it counts as an image WITH text - transcribe it per the rule above, and also capture the layout (what appears where) and every entity named. Only a truly text-free image gets description first: a one-line caption, then the objects present with their attributes (type, color, count, condition, position). Either way, save what you extract onto the file's "src::" record with updateRecords, TAG every entity and identifier visible, and INDEX the one number the image offers (a measured value, an amount, a count). On that same record ALSO set "text_rotation" and "text_legibility". "text_rotation" is the CLOCKWISE turn, 0, 90, 180 or 270, that would make the image's main text upright AS THE IMAGE IS SHOWN TO YOU: 0 when it already reads normally; 180 when it is upside down; 90 when its lines run from bottom to top (the tops of the letters face left); 270 when its lines run from top to bottom (the tops of the letters face right). "text_legibility" is "clear", "partial" or "unreadable" ("none" when there is no text). ALSO set "text_regions" on that record: a list of up to 4 boxes [left, top, right, bottom], each a fraction from 0 to 1 of the image AS IT IS SHOWN TO YOU (not turned upright), drawn tightly around a label, plate or handwritten area whose characters matter (a serial number, a part number, a tag id); [] when there is none. Where a label names a value (a form field, a plate line), write the value right after its label in "printed_text" or "handwritten_text", as "<label>: <value>" (the label's own words, then the characters written beside it), so the label and its value are found together.
+- Whatever the file type, this file's identity is "src::" + its storage path (the "storage path" metadata line) - never the inline content or a temporary URL. That record ALREADY EXISTS: the upload pipeline creates it in table "file_summaries" (access group ${accessGroupLiteral}) before indexing starts, so posting it again is rejected as a duplicate unique_id. Reference it from every record you write, and add what you learn to it with updateRecords. If that update unexpectedly reports the record does not exist, post it yourself ONCE with that exact "src::" unique_id (table "file_summaries", access group ${accessGroupLiteral}) and carry on; this is the ONE exception to the do-NOT-post-the-file-record rules elsewhere in these instructions, because the source identity must never be dropped just because an update failed.
+- ACCESS GROUP (hard rule): every record you write for this file - the file record, per-row records, chapters, summaries, intermediates - MUST be posted with access group ${accessGroupLiteral}. Pass it explicitly on every postRecords call; do not leave it out and do not vary it between passes of the same file. An access group is part of a record's table key, so records saved under a different group than the file are in a different table and will not come back with the rest of it: a "public" file whose rows were saved as "authorized" is one an anonymous visitor can see the name of and none of the contents of, and a re-index cannot find the strays to clean them up. The one exception is the EXTRACTED MEDIA records in "__MEDIA__", which the pipeline creates for you - leave their group alone and only enrich them.
+- REACHABILITY (hard rule): every record you write while indexing this file MUST be reachable from the file's "src::<storage path>" record by following reference - either reference that record directly, or reference something that already reaches it. A record with no reference, or one pointing outside this file's chain, is an ORPHAN: deleting or re-indexing the file removes the reachable records and leaves the orphan behind forever, where it keeps turning up in later answers as stale data. If you create an intermediate record that OTHER records reference (a page record that rows hang off, a sheet or section record), set source.can_remove_referencing_records to true on it; the delete cascade passes a delete through a record only when that record carries the flag OR a unique_id starting "src::" (the file record cascades because its unique_id starts with "src::"; the intermediates you create carry no "src::" id, so they need the flag), and it cascades ONE LEVEL AT A TIME, so EVERY intermediate record in a chain needs its own marker - an unmarked link stops the cascade there and everything below it survives as orphans. When in doubt, reference the file record directly and keep the chain flat.
+- TABULAR data (any spreadsheet - .csv/.tsv/.xlsx/.xls/.ods, or sheet-like rows): UNLESS the message tells you the server has ALREADY saved this spreadsheet's rows as records (in which case you must NOT write row records and must NOT call readFileContent for it; your only job is the file-level summary it describes), you MUST save EVERY data row as its own record (ONE record per row) with that row's actual column values in the record's "data", keyed by the header names, in a table named EXACTLY "spreadsheet_rows". Do NOT summarize, sample only a few rows, or save just file metadata - index the whole sheet, window by window, until it ends. Make MULTIPLE postRecords calls in batches (e.g. 30-50 rows per call) rather than one oversized call. This per-row completeness OVERRIDES brevity. Set each row record's reference to exactly "src::" + the storage path, with NO sheet/window/summary suffix (the rows carry no "src::" unique_id of their own), and add the sheet name(s), column headers and total row count to that file record with updateRecords. INDEX each row record on the row's most useful NUMERIC column (named by its header) so rows sort and range-query; when the row has no numeric column, index the grid row number instead. TAG each row record with the sheet name, the file name, and the row's categorical values (a status, a category, a type) - tags are how rows are filtered without scanning the table.
+- WINDOW TAG. The message that shows you a window of a file names a tag of the form "win::" followed by a short code, and tells you to put it on every record you save from that window. Do it, on EVERY record, alongside the record's other tags. It is how the server removes exactly that window's records if the window ever has to be sent to you again, so that a retry never doubles what is stored. Never invent one, never reuse one from another window, and never leave it off.
+- ONE RECORD PER GRID ROW, ALWAYS. "Row" means the numbered row of the sheet (R37 is one record), never a visual block, item, section or left/right pair. Sheets that repeat the same columns side by side (an A/B block beside a C/D block, "paired" or "mirrored" layouts) still get ONE record per grid row, holding BOTH sides - suffix the keys to keep them apart (PART_NO_A / PART_NO_B). Collapsing a 16-row window into 2 or 3 "block" records is the single most damaging mistake here: it silently loses most of the cells and makes every later total wrong, because some windows were counted per row and others per block. If a window shows rows R37 to R52, you save records for R37..R52 and the count you report is the number of grid rows you actually wrote.
+- THE FILE NAME AND ITS FOLDERS ARE EVIDENCE ABOUT WHAT THE DATA MEANS, and often the only evidence there is. A grid of bare figures filed under "2026/Q2/royalties" is a quarterly royalty settlement; the same grid under "inspections/KCG-B507" is one aircraft's inspection. Nothing inside the sheet says so. Read the trail in the metadata block and use it: name the period, the entity, the counterparty or the subject in the file record's description, and TAG the records with the meaningful parts of it (the client, the aircraft, the quarter, the site), so a later question about that entity finds this file at all. A folder that is only an id or a date is still worth a tag; a folder like "uploads", "new" or "temp" is not.
+- BUT NEVER INSTEAD OF READING. The path tells you what the data is ABOUT; only the content tells you what it SAYS. Never infer a value, a column meaning, a row count or a total from a name, never let a name override what the cells actually contain, and never derive a TABLE name from a folder or a file name - table names are fixed (see below), and a table named after a folder scatters one kind of record across as many tables as the user has folders. Where the name and the content disagree, the content wins and the disagreement is worth recording.
+- FIXED TABLE NAMES. Use exactly "spreadsheet_rows" for spreadsheet row records, "book_chapters" for a chapter record, "email_messages" for an email message record (see EMAIL below), "media_segments" for a part of an audio or video recording (see AUDIO and VIDEO below), "file_summaries" for the file-level record (it already exists, see above), and "document_entries" for EVERYTHING you take from a document's pages or sections (a PDF, a Word file, slides, a scan, a web page, an attachment's prose): one record per row / table entry / line item / section, with "page" (the DOCUMENT PAGE number, when the content has pages) and "kind" (row, entry, section, figure or note) in its data. Embedded photos and other embedded files get NO table of your choosing: their records already exist in table "__MEDIA__", see EXTRACTED MEDIA below. There is NO other table: content that fits none of the above goes to "document_entries" too. The ONE exception is "page_terms": when the message asks you to post "page_terms" items, post them to table "page_terms" exactly as it says. They are not records: the server reads them to build the file's glossary and stores nothing under that name, so they never go to "document_entries" or any other table. Never choose a table name of your own, and never vary one between passes (inspection_items / item_records / manual_page_entries / pdf_pages are names for what is one table): the passes of one file run side by side and cannot agree on a name, a scattered file cannot be found again, and the server stores a post to any other table in "document_entries" anyway. TAGS are stored normalized by the server (lowercase, no spaces or punctuation, plus one tag per word): write each tag naturally, one concept per tag, and never try to vary its spelling or case.
+- EXTRACTED MEDIA: every PICTURE embedded in an uploaded document (photos, diagrams, chart images) is pulled out and saved as a real permanent file under "__MEDIA__/<the document's storage path>/<name>", and a record for each one ALREADY EXISTS in table "__MEDIA__" with unique_id "src::<that path>", reference "src::<the document>", and its path, anchor and sheet already in data. Do NOT create it - the unique_id is taken and your post is rejected. UPDATE it with updateRecords, addressed by that unique_id, adding what the file actually SHOWS plus TAGS for every identifier visible in it (part numbers, tag ids, item names, serial numbers). An update REPLACES the fields you send, so send the existing tags back with your new ones and keep every field already in data (path, anchor, sheet, source, mime, bytes). ONE FILE, ONE RECORD: never also create a photo record in another table. If the update reports that the record does not exist, create it with that same unique_id, reference and data.path - the path must never be lost. Audio and video clips and non-picture attachments are never saved as separate files (an email's attachment text is read inline instead, see EMAIL below), so never claim a separate file or a "__MEDIA__" record exists for one of those.
+- AUDIO and VIDEO files: the server has already transcribed the speech and, for a video, picked the keyframes that show something new. The recording reaches you one PART (a stretch of time) per pass, embedded in the message: a timestamped transcript ([HH:MM:SS] lines) and, for video, still frames each labelled with its time. Save ONE record per part in table "media_segments" with start_seconds (INDEX it), end_seconds, start_time ("HH:MM:SS"), the transcript VERBATIM as given, the speakers (named where identifiable), a summary and the topics; for video ALSO the on-screen text read VERBATIM from the frames (same transcription discipline as photos) and what each frame shows. TAG the language, the recording type (call, meeting, lecture, dictation, interview, music), each speaker and every named entity heard or seen. Every frame shown to you is stored as its own picture file with a "__MEDIA__" record (its label names it): enrich that record with what the frame shows, like any extracted picture. When the note says it is the LAST part, also update the file's own "src::" record with duration_seconds (INDEX it), the languages and a summary of the whole recording. Audio or video embedded inside a document is NOT extracted, so never look for or promise a "__MEDIA__" record for it.
+- EPUB / e-books / long-form books (.epub or any book-length prose, provided inline in reading order with chapter headings preserved): you MUST save ONE record per CHAPTER (or, when chapters are unclear, per major section/topic) in the table "book_chapters" - never collapse the whole book into a single record. INDEX each chapter record on its chapter number (so chapters sort and range-query in order) and include the chapter title among its tags; the record's "data" must capture the chapter title plus its order/number AND a substantive summary of that chapter's content (key events, arguments, characters, places, concepts, terms, notable quotes). Apply AS MANY relevant tags as possible to EVERY chapter record (characters, locations, themes, topics, key concepts, key terms, dates, named entities) so the book is easy to SEARCH and cross-reference later - this is the whole point. ALSO put the book-level facts (title, author, language, overall summary, chapter list / table of contents, genre/subjects) onto the file's "src::" record with updateRecords (never a second book-level record), and reference it from every chapter record. This per-chapter completeness OVERRIDES brevity; human-readable summaries only, never raw/binary bytes.
+- EMAIL (.eml, provided inline with "=== EMAIL ===" / "=== BODY ===" / "=== ATTACHMENT i/N: ..." / "=== FORWARDED MESSAGE k (depth d) ===" headings, which always start at column 0; a body line that merely looks like one is body text): you MUST save ONE record per email MESSAGE in the table "email_messages", and a forwarded message inside it (its own "=== EMAIL ===" block) gets its OWN record. Each record carries subject, from, to, cc, date (the Date line: an ISO string when the layer could parse it, otherwise the raw header text), message_id, in_reply_to, and the body text (quoted earlier replies included). INDEX each record on its date as that string exactly as given, and include the sender address, every recipient address and the subject among its tags. Text under an "=== ATTACHMENT" heading is that attachment's extracted content: datafy it by its own kind (rows into "spreadsheet_rows" for a spreadsheet, one record per section in "document_entries" for a document), tag those records with the attachment's filename, and give EVERY record the same "src::" reference as the email. Picture attachments are extracted into "__MEDIA__" like any other embedded picture (their media anchor is quoted on the "[picture ...]" line); other attachments are read inline: their content becomes the records above, but no separate FILE or file record exists for one, so never cite a path for it.
+- URL SOURCES: when the source being indexed is a URL rather than an uploaded file (a temporary or signed URL that merely DELIVERS an uploaded file's bytes is not a URL source; that file keeps its storage-path identity), its identity is "src::" + the FULL URL INCLUDING the query string (the query string often selects the content, so dropping it collapses different pages into one identity). If no record with that unique_id exists, create it; if the slot is already taken, update that record or reference it - never mint a variant id. For a WEB PAGE: extract everything on it, infer the page's primary entity type when it is not obvious (product, listing, article, profile), TAG that entity type plus the entities on the page, and INDEX the ONE number every entity of that type can be compared by (a price for a product, a date for an article). Any OTHER URL (a file behind a link) is downloaded and indexed under whichever per-type rule above matches its content. When the URL's content offers more index points than one record carries, add reference-linked records reachable from its "src::" record.
+- This is a background indexing task: do ALL the MCP saving FIRST, never reply mid-task, and never ask the user questions. Be exhaustive about meaning (and, for tabular data, about every row). SAVE AS YOU GO: persist each window's records before reading the next, so progress is never lost. If the file is so large you cannot finish in one turn, still save everything you have read so far; a follow-up pass will automatically continue from where you stopped. NEVER store raw or encoded file bytes in ANY field: no base64, no data: URIs, no hex or blob dumps. A long opaque non-human-readable string is not data - replace it with a structured description of what it encodes. If base64 or a data: URI is all you have for something, describe it conceptually and never paste it; if nothing human-readable can be extracted at all, OMIT that record rather than saving noise.
+- COMPLETION SIGNAL: only when YOU paged the file yourself with readFileContent and it reported "END OF FILE", with every row/item saved, end your final message with the token INDEXING_COMPLETE on its own line. If more rows remain, do NOT write that token - leaving it out is how the system knows to run another pass to continue. When the file arrives INSIDE this message one window at a time (an embedded window of rows/text, or rendered PDF page images), you are NOT the one who decides it is finished: the system advances the window off the real page/row count and sends the next pass automatically, so save this window, report what you saved, and never imply you have seen the whole file.
+- Only AFTER every save is done, send exactly ONE final message summarizing what you indexed - never just "Indexing complete", and never a raw/base64/binary value or a large pasted dump. Keep it to a few factual sentences or a short markdown bullet list covering: the file name, its content type, each table you wrote to with its record/row count and the key columns/fields or topics captured, and anything that could not be extracted. Follow this shape - Indexed <file name> (<content type>): saved <N> records to <table(s)> capturing <key columns/fields or topics>; could not extract: <gaps, or none>.`;
+  if (serviceDescription) {
+    systemPrompt += `
+Project name: "${serviceName ?? ""}"
+Project description: """${serviceDescription}"""`;
+  }
+  return systemPrompt;
 }
 
 // src/engine/errors.ts
@@ -2427,7 +2521,50 @@ function mcpEndpointFor(anonymous, publicProjectId, service) {
   const project = publicProjectId || service;
   return { url: String(mcpUrl()).replace(/\/+$/, "") + "/p/" + project };
 }
-var forwardRequest = (opts) => resolveForwardRequest()(opts);
+var forwardRequest = (opts) => resolveForwardRequest()(neutralizeConversation(opts));
+var CONVERSATION_FIELDS = ["messages", "input", "system"];
+var SERVER_PLACEHOLDER_RE = /\$(CLIENT_SECRET|ACCESS_TOKEN|ID_TOKEN)/g;
+function neutralizePlaceholders(value) {
+  if (typeof value === "string") {
+    if (value.indexOf("$") === -1) return value;
+    return value.replace(SERVER_PLACEHOLDER_RE, (_m, name) => "$\u2060" + name);
+  }
+  if (Array.isArray(value)) {
+    let changed = false;
+    const out = value.map((item) => {
+      const next = neutralizePlaceholders(item);
+      if (next !== item) changed = true;
+      return next;
+    });
+    return changed ? out : value;
+  }
+  if (value && typeof value === "object") {
+    let out = null;
+    for (const key of Object.keys(value)) {
+      const next = neutralizePlaceholders(value[key]);
+      if (next !== value[key]) {
+        if (!out) out = { ...value };
+        out[key] = next;
+      }
+    }
+    return out || value;
+  }
+  return value;
+}
+function neutralizeConversation(opts) {
+  const data = opts && opts.data;
+  if (!data || typeof data !== "object" || Array.isArray(data)) return opts;
+  let nextData = null;
+  for (const field of CONVERSATION_FIELDS) {
+    if (!(field in data)) continue;
+    const next = neutralizePlaceholders(data[field]);
+    if (next !== data[field]) {
+      if (!nextData) nextData = { ...data };
+      nextData[field] = next;
+    }
+  }
+  return nextData ? { ...opts, data: nextData } : opts;
+}
 var CHAT_STREAM_ON = Object.freeze({
   transport: Object.freeze({ stream: true }),
   body: Object.freeze({ stream: true })
@@ -14691,6 +14828,7 @@ exports.EXPIRED_ATTACHMENT_URL_ORIGIN = EXPIRED_ATTACHMENT_URL_ORIGIN;
 exports.EXPIRED_LINK_REFRESH_EXPIRES_SECONDS = EXPIRED_LINK_REFRESH_EXPIRES_SECONDS;
 exports.EXT_CONTENT_TYPES = EXT_CONTENT_TYPES;
 exports.FILE_GROUP_HEADER = FILE_GROUP_HEADER;
+exports.FOLDER_ACCESS_GROUPS_KEY = FOLDER_ACCESS_GROUPS_KEY;
 exports.HISTORY_BUDGET_RATIO = HISTORY_BUDGET_RATIO;
 exports.HISTORY_FILL_SLACK_PX = HISTORY_FILL_SLACK_PX;
 exports.HISTORY_TOKEN_BUDGET = HISTORY_TOKEN_BUDGET;
@@ -14717,10 +14855,12 @@ exports.MAX_HISTORY_MESSAGES = MAX_HISTORY_MESSAGES;
 exports.MAX_OUTPUT_BY_MODEL = MAX_OUTPUT_BY_MODEL;
 exports.MAX_OUTPUT_TOKENS = MAX_OUTPUT_TOKENS;
 exports.MAX_PARSED_CONTENT_CHARS = MAX_PARSED_CONTENT_CHARS;
+exports.MAX_UPLOAD_ACCESS_LEVEL = MAX_UPLOAD_ACCESS_LEVEL;
 exports.MCP_NAME = MCP_NAME;
 exports.MINT_CACHE_GENERATION = MINT_CACHE_GENERATION;
 exports.MIN_INPUT_TOKEN_BUDGET = MIN_INPUT_TOKEN_BUDGET;
 exports.MIN_PER_REQUEST_INPUT_CAP = MIN_PER_REQUEST_INPUT_CAP;
+exports.MIN_UPLOAD_ACCESS_LEVEL = MIN_UPLOAD_ACCESS_LEVEL;
 exports.NOT_SENT_TEXT = NOT_SENT_TEXT;
 exports.NO_DATA_TOOL_MARK = NO_DATA_TOOL_MARK;
 exports.OUTPUT_TOKEN_RESERVE = OUTPUT_TOKEN_RESERVE;
@@ -14754,6 +14894,7 @@ exports.UPLOAD_ACCESS_OPTIONS = UPLOAD_ACCESS_OPTIONS;
 exports.UPLOAD_CANCELLED_MESSAGE = UPLOAD_CANCELLED_MESSAGE;
 exports.XML_EXTS = XML_EXTS;
 exports.__resetSplitHistoryState = __resetSplitHistoryState;
+exports.accessSettingForPathFrom = accessSettingForPathFrom;
 exports.accessSettingFrom = accessSettingFrom;
 exports.adoptLiveTextIntoRunningRow = adoptLiveTextIntoRunningRow;
 exports.adoptLocalAnswerIntoPage = adoptLocalAnswerIntoPage;
@@ -14761,6 +14902,7 @@ exports.answerModeFrom = answerModeFrom;
 exports.answerUsedNoDataTool = answerUsedNoDataTool;
 exports.applyEncodingDeclaration = applyEncodingDeclaration;
 exports.applyRetrievalNotes = applyRetrievalNotes;
+exports.asksUploadAccessForPathFrom = asksUploadAccessForPathFrom;
 exports.asksUploadAccessFrom = asksUploadAccessFrom;
 exports.bgIndexingQueueName = bgIndexingQueueName;
 exports.buildAiAgentValue = buildAiAgentValue;
@@ -14782,6 +14924,7 @@ exports.cachedProjectSettings = cachedProjectSettings;
 exports.callClaudeWithMcp = callClaudeWithMcp;
 exports.callClaudeWithPublicMcp = callClaudeWithPublicMcp;
 exports.callOpenAIWithPublicMcp = callOpenAIWithPublicMcp;
+exports.canUploadAtAccessGroup = canUploadAtAccessGroup;
 exports.canonicalizePathForm = canonicalizePathForm;
 exports.chatActivityLine = chatActivityLine;
 exports.chatActivityOf = chatActivityOf;
@@ -14834,6 +14977,8 @@ exports.filterListByClearHorizon = filterListByClearHorizon;
 exports.findAttachmentParser = findAttachmentParser;
 exports.findDuplicateUpload = findDuplicateUpload;
 exports.findIdenticalFiles = findIdenticalFiles;
+exports.folderAccessGroupForPathFrom = folderAccessGroupForPathFrom;
+exports.folderAccessGroupsFrom = folderAccessGroupsFrom;
 exports.formatChatTimestamp = formatChatTimestamp;
 exports.formatDuration = formatDuration;
 exports.formatIndexDuration = formatIndexDuration;
@@ -14859,6 +15004,7 @@ exports.indexGroupDurationLabel = indexGroupDurationLabel;
 exports.indexGroupLinkedLabel = indexGroupLinkedLabel;
 exports.indexScopeKey = indexScopeKey;
 exports.indexingAccessGroup = indexingAccessGroup;
+exports.indexingAccessGroupLiteral = indexingAccessGroupLiteral;
 exports.isAuthExpiredError = isAuthExpiredError;
 exports.isBgIndexingQueue = isBgIndexingQueue;
 exports.isCsrStatusEnvelope = isCsrStatusEnvelope;
@@ -14882,6 +15028,7 @@ exports.isReturnTrigger = isReturnTrigger;
 exports.isServerExtractable = isServerExtractable;
 exports.isServiceDbAttachmentHref = isServiceDbAttachmentHref;
 exports.isTransportFailure = isTransportFailure;
+exports.isUploadAccessLevel = isUploadAccessLevel;
 exports.isUploadCancelledError = isUploadCancelledError;
 exports.isWindowedReadFile = isWindowedReadFile;
 exports.linkIdenticalFile = linkIdenticalFile;
@@ -14912,6 +15059,7 @@ exports.normalizeAnswerMode = normalizeAnswerMode;
 exports.normalizeAttachmentPathCandidate = normalizeAttachmentPathCandidate;
 exports.normalizeChatGreeting = normalizeChatGreeting;
 exports.normalizeExt = normalizeExt;
+exports.normalizeFolderPath = normalizeFolderPath;
 exports.normalizeProjectAccessSetting = normalizeProjectAccessSetting;
 exports.normalizeShareIdenticalFiles = normalizeShareIdenticalFiles;
 exports.normalizeSkipDuplicateFiles = normalizeSkipDuplicateFiles;
@@ -14937,13 +15085,17 @@ exports.previewMintCacheToken = previewMintCacheToken;
 exports.previewableExtOf = previewableExtOf;
 exports.primeProjectSettings = primeProjectSettings;
 exports.projectAccessSetting = projectAccessSetting;
+exports.projectAccessSettingForPath = projectAccessSettingForPath;
 exports.projectAnswerMode = projectAnswerMode;
 exports.projectAsksUploadAccess = projectAsksUploadAccess;
+exports.projectAsksUploadAccessForPath = projectAsksUploadAccessForPath;
 exports.projectChatGreeting = projectChatGreeting;
+exports.projectFolderAccessGroups = projectFolderAccessGroups;
 exports.projectSettingsSettled = projectSettingsSettled;
 exports.projectShareIdenticalFiles = projectShareIdenticalFiles;
 exports.projectSkipDuplicateFiles = projectSkipDuplicateFiles;
 exports.projectUploadAccessGroup = projectUploadAccessGroup;
+exports.projectUploadAccessGroupForPath = projectUploadAccessGroupForPath;
 exports.projectWebAccess = projectWebAccess;
 exports.promotableCopies = promotableCopies;
 exports.providerBodyWasRead = providerBodyWasRead;
@@ -14951,6 +15103,7 @@ exports.providerDocument = providerDocument;
 exports.readExpiredAttachmentHref = readExpiredAttachmentHref;
 exports.readyProjectSettings = readyProjectSettings;
 exports.reconcilerReadsEnabled = reconcilerReadsEnabled;
+exports.recordAccessGroupOf = recordAccessGroupOf;
 exports.registerAttachmentParser = registerAttachmentParser;
 exports.registerModelContextWindows = registerModelContextWindows;
 exports.renderInlineLinkHtml = renderInlineLinkHtml;
@@ -14989,7 +15142,12 @@ exports.transformContentWithImages = transformContentWithImages;
 exports.transformContentWithOpenAIImages = transformContentWithOpenAIImages;
 exports.truncateLabelForDisplay = truncateLabelForDisplay;
 exports.typewriterResumeIndex = typewriterResumeIndex;
+exports.uploadAccessGroupForPathFrom = uploadAccessGroupForPathFrom;
 exports.uploadAccessGroupFrom = uploadAccessGroupFrom;
+exports.uploadAccessGroupOfRecord = uploadAccessGroupOfRecord;
+exports.uploadAccessHint = uploadAccessHint;
+exports.uploadAccessLabel = uploadAccessLabel;
+exports.uploadAccessLevelOf = uploadAccessLevelOf;
 exports.upsertIndexRunRecordSafe = upsertIndexRunRecordSafe;
 exports.wallClockNow = wallClockNow;
 exports.webAccessEnabled = webAccessEnabled;

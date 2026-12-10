@@ -5,7 +5,7 @@ Changes to the widget (`bunnyquery.js` / `bunnyquery.css`) and the chat engine
 
 A few notes on how to read this:
 
-- **Published vs built.** The source tree is at **1.22.3**. The latest version on npm
+- **Published vs built.** The source tree is at **1.23.0**. The latest version on npm
   when this was written is 1.22.2. Versions that never reached npm on their own: 1.6.1, 1.6.3 and 1.6.4 (their changes shipped inside 1.6.2
   and 1.7.0) and the source bumps 1.8.7, 1.9.2, 1.9.12, 1.12.0, 1.14.0-beta.0 and
   1.15.0-beta.0. Two numbers were skipped outright and exist nowhere: 1.10.9 and 1.15.3.
@@ -25,9 +25,19 @@ A few notes on how to read this:
 
 ---
 
+## 1.23.0 (2026-12-09, not yet published)
+
+Carries 1.22.3's changes too (1.22.3 was never published on its own).
+
+- **Access levels 2 to 99.** `UploadAccessGroup` is now the three named groups or an access level (`project_settings.ts`): a file recorded at level N is read by users whose account access group is N or higher. New helpers: `isUploadAccessLevel`, `uploadAccessLabel`/`uploadAccessHint` ("Access level 5 and above", "Admins only (level 99)"), `uploadAccessLevelOf`, `recordAccessGroupOf`, `uploadAccessGroupOfRecord` (reads a stored record's group, levels included), and `canUploadAtAccessGroup(setting, userLevel, isOwner)`. `normalizeUploadAccessGroup` and `normalizeProjectAccessSetting` keep a level (as a number or a digit string) instead of turning it into "authorized"; 0 and 1 read as public and authorized. The indexing prompts write a level as a bare number (`indexingAccessGroupLiteral`), the named groups render exactly as before. `UPLOAD_ACCESS_LABELS`/`HINTS`/`OPTIONS` still cover the named groups only; use `uploadAccessLabel` for any group.
+- **Per-folder default access.** `folder_access_groups` in `bq::settings` maps a folder to the group new uploads into it (and its subfolders) get; the deepest folder wins and it overrides "Ask every time". Readers: `folderAccessGroupsFrom`, `folderAccessGroupForPathFrom`, `accessSettingForPathFrom`, `uploadAccessGroupForPathFrom`, `asksUploadAccessForPathFrom`, and the cache conveniences `projectAccessSettingForPath`, `projectUploadAccessGroupForPath`, `projectAsksUploadAccessForPath`, `projectFolderAccessGroups`.
+- **Below the level, no uploads.** The widget hides its attach button and ignores dropped files for a signed-in user whose access level is below the level in force for their upload folder (`uploadsFrozenForUser`), takes the button away when the settings record arrives after the composer was drawn, and refuses an upload that was attached before that (`BELOW_UPLOAD_LEVEL`, checked before any byte is sent). The chat prompt follows it (`canUpload`). The upload group is now decided per folder (`decideUploadAccessGroup`), and a reindex or overwrite of a file at a level keeps the level (`readFileIndexAccessGroupDb`).
+- **Chat prompt: empty table reads.** The rule told the model to retry an empty table query in groups 0, 1 and "private", which never reaches a file at a level. It now says to ask again without `access_group`: the MCP then reads every group of that table the user may read. Needs an MCP with that fan-out (2026-12-09); deploy the MCP first.
+
 ## 1.22.3 (2026-12-09, not yet published)
 
 - **A document's glossary and outline are built again on OpenAI models.** The window note asks the indexing model to post one `page_terms` item per page (the server turns them into the file's glossary `__TERMS__` and outline `__OUTLINE__`, which book search and `getFileOutline` read), but the system prompt's FIXED TABLE NAMES rule said "There is NO other table". Claude followed the note; OpenAI models often obeyed the rule and posted the terms to `document_entries`, where they became plain `kind: "note"` entries and no glossary or outline was written. Measured on dev: gpt-6.1-sol built it in 0 of 12 runs, gpt-6-luna in 5 of 10 on an e-book. The rule now names `page_terms` as its one exception (posted exactly as the note says, never stored as records). A/B on dev with the same files, alternating runs: gpt-6.1-sol 0 of 5 before, 5 of 5 after (a .docx and an 8-page PDF, whose 8 pages of terms and outline now exist), the stray notes are gone, and the rest of what is indexed is unchanged within run-to-run variation. Prompt only (`indexing_system_prompt.ts`); no backend change needed. bunnyquery.com and the widget need this version.
+- **Text in a conversation is never filled in by the server.** The backend replaces `$CLIENT_SECRET`, `$ACCESS_TOKEN` and `$ID_TOKEN` in the strings of a forwarded request, so a user who typed one of them into a message had their own sign-in token (or, for a key that is not header-only, the project's AI key) written into what the model read and into the saved chat. Every engine request now passes `messages`, `input` and `system` through `neutralizeConversation` (`engine/requests.ts`), which puts a word joiner (U+2060, invisible, read the same by the model) after the `$`; headers, `tools` and `mcp_servers`, where the engine's own `$ACCESS_TOKEN` lives, are untouched. Goes with the backend's header-only client secrets (bunnyquery.com registers `claude` and `openai` header-only and limited to the provider's API). The widget and bunnyquery.com need this version.
 
 ## 1.22.2 (2026-12-08)
 

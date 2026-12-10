@@ -15,7 +15,7 @@
 import { buildIndexingSystemPrompt, buildIndexingUserMessage, buildIndexingContinueMessage, buildIndexingRenderMessage, buildIndexingRenderContinueTemplate, buildIndexingMediaMessage, buildIndexingMediaContinueTemplate, buildIndexingWindowMessage } from './prompts';
 import { isServerExtractable, isPagedReadFile, isImageVisionFile, mediaFileKind, isWindowedReadFile, makeExtractPlaceholder, makeRenderPlaceholder, makeWindowPlaceholder, RENDER_PAGES_PER_WINDOW, type ExtractDirective, type FileUrlDirective } from './office';
 import { chatEngineConfig, resolveForwardRequest, resolveForwardRequestHistory, pollOpt, windowedIndexingEnabled, liveStreamingEnabled, liveStreamingSocketEnabled, resolveWebAccess, resolveAnswerMode, statusPushEnabled } from './config';
-import { type AnswerMode, projectShareIdenticalFiles } from './project_settings';
+import { type AnswerMode, type UploadAccessGroup, projectShareIdenticalFiles } from './project_settings';
 import { csrEnvelopeError } from './errors';
 import type { ChatIdentity } from './host';
 // Output sizing lives in budget.ts so the request cap and the reserve the input
@@ -183,7 +183,62 @@ function mcpEndpointFor(
 // the host's two transport families it reaches, and the rename back to
 // `clientSecretName` for a host on the old one, is decided in resolveForwardRequest
 // and nowhere else, so no builder ever spells the old name.
-const forwardRequest = (opts: any) => resolveForwardRequest()(opts);
+const forwardRequest = (opts: any) => resolveForwardRequest()(neutralizeConversation(opts));
+
+/**
+ * The backend fills $CLIENT_SECRET, $ACCESS_TOKEN and $ID_TOKEN into the strings of a
+ * request. Conversation text (what a user typed, earlier turns, the system text) must never
+ * be filled in: typed "$ACCESS_TOKEN" would put the user's own sign-in token into the model's
+ * context and the saved chat, and "$CLIENT_SECRET" the project's key wherever its secret is
+ * not header-only. So in `messages`, `input` and `system` a word joiner (U+2060, invisible,
+ * read the same by the model) goes after the "$", and the backend no longer sees the token.
+ * Headers, `tools` and `mcp_servers` are left alone: the engine's own $ACCESS_TOKEN lives there.
+ */
+const CONVERSATION_FIELDS = ['messages', 'input', 'system'];
+const SERVER_PLACEHOLDER_RE = /\$(CLIENT_SECRET|ACCESS_TOKEN|ID_TOKEN)/g;
+
+function neutralizePlaceholders(value: any): any {
+	if (typeof value === 'string') {
+		if (value.indexOf('$') === -1) return value;
+		return value.replace(SERVER_PLACEHOLDER_RE, (_m: string, name: string) => '$⁠' + name);
+	}
+	if (Array.isArray(value)) {
+		let changed = false;
+		const out = value.map((item) => {
+			const next = neutralizePlaceholders(item);
+			if (next !== item) changed = true;
+			return next;
+		});
+		return changed ? out : value;
+	}
+	if (value && typeof value === 'object') {
+		let out: Record<string, any> | null = null;
+		for (const key of Object.keys(value)) {
+			const next = neutralizePlaceholders(value[key]);
+			if (next !== value[key]) {
+				if (!out) out = { ...value };
+				out[key] = next;
+			}
+		}
+		return out || value;
+	}
+	return value;
+}
+
+export function neutralizeConversation(opts: any): any {
+	const data = opts && opts.data;
+	if (!data || typeof data !== 'object' || Array.isArray(data)) return opts;
+	let nextData: Record<string, any> | null = null;
+	for (const field of CONVERSATION_FIELDS) {
+		if (!(field in data)) continue;
+		const next = neutralizePlaceholders(data[field]);
+		if (next !== data[field]) {
+			if (!nextData) nextData = { ...data };
+			nextData[field] = next;
+		}
+	}
+	return nextData ? { ...opts, data: nextData } : opts;
+}
 
 /**
  * THE two `stream` flags of a streamed chat turn, produced together or not at all.
@@ -1223,7 +1278,7 @@ export type AttachmentSaveInfo = {
 		 * prompts so the agent's own records land in the same group; omitted
 		 * means "authorized", the group everything used before the setting existed.
 		 */
-		accessGroup?: 'public' | 'authorized' | 'private';
+		accessGroup?: UploadAccessGroup;
 	};
 	/**
 	 * Content parsed CLIENT-SIDE by an attachment-parser plugin (e.g. an .hwp

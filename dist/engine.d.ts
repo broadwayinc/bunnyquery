@@ -92,16 +92,26 @@ declare function parseAttachmentContent(file: File, name: string, mime?: string)
  * TRANSPORT-FREE, like the rest of the engine. The store never imports a skapi
  * instance; the consumer injects a reader. See configureProjectSettings.
  */
-/** The access groups a BunnyQuery upload may be recorded at. */
-type UploadAccessGroup = 'public' | 'authorized' | 'private';
-declare const UPLOAD_ACCESS_GROUPS: UploadAccessGroup[];
+/** The three NAMED access groups a BunnyQuery upload may be recorded at. */
+type NamedUploadAccessGroup = 'public' | 'authorized' | 'private';
 /**
- * What the project's upload-access setting may be: one of the three groups the
- * dashboard offers, or 'ask' to be prompted per upload.
+ * The access groups a BunnyQuery upload may be recorded at: the three named
+ * groups, or an ACCESS LEVEL from 2 to 99 (owner, 2026-12-09).
  *
- * `'admin'` (99) is deliberately not offered: a file only a master can read is
- * indistinguishable from one that failed to upload, and no dashboard control
- * would produce it.
+ * An access level is skapi's own numbered group: a record at level N is read by
+ * users whose account access group is N or higher (the project owner and admins
+ * read every level). 0 and 1 are not levels here, they are 'public' and
+ * 'authorized' under their names, so one group is never spelled two ways. 99 is
+ * "admins only".
+ */
+type UploadAccessGroup = NamedUploadAccessGroup | number;
+declare const UPLOAD_ACCESS_GROUPS: NamedUploadAccessGroup[];
+/** The lowest and highest access LEVEL a file can be given (0 and 1 have names). */
+declare const MIN_UPLOAD_ACCESS_LEVEL = 2;
+declare const MAX_UPLOAD_ACCESS_LEVEL = 99;
+/**
+ * What the project's upload-access setting may be: one of the groups above, or
+ * 'ask' to be prompted per upload.
  */
 type ProjectAccessSetting = UploadAccessGroup | 'ask';
 /**
@@ -116,14 +126,50 @@ declare const DEFAULT_UPLOAD_ACCESS_GROUP: UploadAccessGroup;
 declare const PROJECT_SETTINGS_TABLE = "__SETTINGS__";
 declare const PROJECT_SETTINGS_UNIQUE_ID = "bq::settings";
 declare const PROJECT_SETTINGS_ACCESS_GROUP = "public";
-declare const UPLOAD_ACCESS_LABELS: Record<UploadAccessGroup, string>;
-declare const UPLOAD_ACCESS_HINTS: Record<UploadAccessGroup, string>;
-/** Menu/modal option list, in the order they should be shown. */
+declare const UPLOAD_ACCESS_LABELS: Record<NamedUploadAccessGroup, string>;
+declare const UPLOAD_ACCESS_HINTS: Record<NamedUploadAccessGroup, string>;
+/** Menu/modal option list of the NAMED groups, in the order they should be shown. */
 declare const UPLOAD_ACCESS_OPTIONS: {
-    value: UploadAccessGroup;
+    value: NamedUploadAccessGroup;
     label: string;
     hint: string;
 }[];
+/** True for an access LEVEL (an integer 2 to 99), the numbered groups. */
+declare function isUploadAccessLevel(value: any): value is number;
+/** A group's label for any group, numbered ones included ("Access level 5 and above"). */
+declare function uploadAccessLabel(group: UploadAccessGroup | null | undefined): string;
+/** A group's one-line explanation, numbered ones included. */
+declare function uploadAccessHint(group: UploadAccessGroup | null | undefined): string;
+/**
+ * The skapi access level a group needs to be read: 0 for public, 1 for
+ * authorized, N for a level, and null for private (only its own user reads it).
+ */
+declare function uploadAccessLevelOf(group: UploadAccessGroup | null | undefined): number | null;
+/**
+ * A group as a skapi record's `table.access_group` (skapi-js maps the names to 0
+ * and 1 itself; a level is sent as its number).
+ */
+declare function recordAccessGroupOf(group: UploadAccessGroup | null | undefined): 'public' | 'authorized' | 'private' | number;
+/**
+ * The group a STORED record carries, as an upload group, or null when it is not
+ * one (absent, or a value no BunnyQuery client writes). Records come back with
+ * `table.access_group` as a number (0, 1, N) or 'private'; older clients wrote
+ * the names. A re-index, an overwrite and an access change read the file's group
+ * through this, so a file at level 5 keeps level 5 instead of falling back to the
+ * project default.
+ */
+declare function uploadAccessGroupOfRecord(value: any): UploadAccessGroup | null;
+/**
+ * Whether a user may upload (or change data) where files are recorded at `group`
+ * (owner, 2026-12-09): a user whose access level is BELOW a numbered group cannot
+ * upload or alter anything there, and the chat hides its attachment button. The
+ * named groups keep their old rule (any signed-in user), and 'ask' lets the user
+ * choose a group they can write. The project owner and admins write anywhere.
+ *
+ * `userLevel` is the signed-in user's account access group (skapi profile
+ * `access_group`); null or undefined means signed out, who never uploads.
+ */
+declare function canUploadAtAccessGroup(setting: ProjectAccessSetting | null | undefined, userLevel: number | null | undefined, isOwner?: boolean): boolean;
 /** The settings record's `data`. Open-ended: future settings are new keys. */
 type ProjectSettingsData = {
     upload_access_group?: unknown;
@@ -132,6 +178,7 @@ type ProjectSettingsData = {
     skip_duplicate_files?: unknown;
     share_identical_files?: unknown;
     answer_mode?: unknown;
+    folder_access_groups?: unknown;
     [key: string]: unknown;
 };
 /**
@@ -260,7 +307,11 @@ declare const CHAT_GREETING_MAX_LENGTH = 400;
 declare function normalizeChatGreeting(value: any): string;
 /** The project's custom opening line, or '' when it has never set one. */
 declare function chatGreetingFrom(data: ProjectSettingsData | null | undefined): string;
-/** Narrow an unknown stored value to a usable group, falling back to the default. */
+/**
+ * Narrow an unknown stored value to a usable group, falling back to the default.
+ * Accepts a level as a number or as a digit string (a hand-edited record), and
+ * the numbers 0 and 1 as the names they are.
+ */
 declare function normalizeUploadAccessGroup(value: any): UploadAccessGroup;
 /**
  * The stored setting as written, or null when the project has never set one.
@@ -276,6 +327,37 @@ declare function accessSettingFrom(data: ProjectSettingsData | null | undefined)
 declare function uploadAccessGroupFrom(data: ProjectSettingsData | null | undefined): UploadAccessGroup;
 /** True when the project wants to be asked per upload rather than told once. */
 declare function asksUploadAccessFrom(data: ProjectSettingsData | null | undefined): boolean;
+/**
+ * PER-FOLDER DEFAULT ACCESS (owner, 2026-12-09). Same record, its own
+ * `folder_access_groups` key: a map from a folder's storage path (no leading or
+ * trailing slash, "reports/2026") to the group new uploads INTO that folder, and
+ * into its subfolders, are recorded at. The deepest folder with an entry wins; a
+ * file in no such folder uses the project's setting. A folder entry is always a
+ * group, never 'ask': picking a folder default IS the answer.
+ */
+declare const FOLDER_ACCESS_GROUPS_KEY = "folder_access_groups";
+/** Clean a folder path the way the map keys it: no leading/trailing slashes. */
+declare function normalizeFolderPath(path: any): string;
+/** The folder map held in a settings-record `data`, with every value narrowed. */
+declare function folderAccessGroupsFrom(data: ProjectSettingsData | null | undefined): Record<string, UploadAccessGroup>;
+/**
+ * The folder default that covers a storage path (the deepest folder entry the
+ * path is inside), with the folder it came from, or null when none does.
+ */
+declare function folderAccessGroupForPathFrom(data: ProjectSettingsData | null | undefined, storagePath: string): {
+    folder: string;
+    group: UploadAccessGroup;
+} | null;
+/**
+ * The access SETTING that applies to an upload at `storagePath`: its folder's
+ * default when one covers it, else the project's setting (which may be 'ask').
+ * Unset is null, as for accessSettingFrom.
+ */
+declare function accessSettingForPathFrom(data: ProjectSettingsData | null | undefined, storagePath: string): ProjectAccessSetting | null;
+/** The group an upload at `storagePath` lands in when it is not asked about. */
+declare function uploadAccessGroupForPathFrom(data: ProjectSettingsData | null | undefined, storagePath: string): UploadAccessGroup;
+/** True when an upload at `storagePath` is asked about (its folder has no default and the project asks). */
+declare function asksUploadAccessForPathFrom(data: ProjectSettingsData | null | undefined, storagePath: string): boolean;
 /**
  * Fetch one project's settings record. Resolves the record's `data`, or null
  * when there is no record.
@@ -326,6 +408,14 @@ declare function projectAccessSetting(service: string): ProjectAccessSetting | n
 declare function projectUploadAccessGroup(service: string): UploadAccessGroup;
 /** Sync convenience: does this project want a per-upload prompt? */
 declare function projectAsksUploadAccess(service: string): boolean;
+/** Sync convenience: the setting that applies at a storage path (folder default, else project). */
+declare function projectAccessSettingForPath(service: string, storagePath: string): ProjectAccessSetting | null;
+/** Sync convenience: the upload group at a storage path, falling back to the default. */
+declare function projectUploadAccessGroupForPath(service: string, storagePath: string): UploadAccessGroup;
+/** Sync convenience: is an upload at this storage path asked about? */
+declare function projectAsksUploadAccessForPath(service: string, storagePath: string): boolean;
+/** Sync convenience: the per-folder defaults, {} until the fetch settles. */
+declare function projectFolderAccessGroups(service: string): Record<string, UploadAccessGroup>;
 /**
  * Sync convenience: the project's custom opening line, '' when unset.
  *
@@ -1361,7 +1451,7 @@ type IndexingSystemPromptParams = {
      * the "src::" file record before indexing starts. Defaults to "authorized",
      * which is what every record written before this setting existed used.
      */
-    accessGroup?: 'public' | 'authorized' | 'private';
+    accessGroup?: UploadAccessGroup;
 };
 declare function buildIndexingSystemPrompt(params: IndexingSystemPromptParams): string;
 
@@ -1397,7 +1487,7 @@ type IndexingAttachmentInfo = {
      * of and none of the contents of. Omitted means "authorized", which is what
      * every record written before this setting existed used.
      */
-    accessGroup?: 'public' | 'authorized' | 'private';
+    accessGroup?: UploadAccessGroup;
 };
 type BuildIndexingUserMessageOptions = {
     /**
@@ -1434,8 +1524,12 @@ type BuildIndexingUserMessageOptions = {
  * message, the continue message and the system prompt cannot disagree.
  */
 declare function indexingAccessGroup(attachment: {
-    accessGroup?: string;
-}): 'public' | 'authorized' | 'private';
+    accessGroup?: UploadAccessGroup | string;
+}): UploadAccessGroup;
+/** The same group as the model must write it in a tool call: a name in quotes, a level bare. */
+declare function indexingAccessGroupLiteral(attachment: {
+    accessGroup?: UploadAccessGroup | string;
+}): string;
 declare function buildIndexingUserMessage(attachment: IndexingAttachmentInfo, options?: BuildIndexingUserMessageOptions): string;
 /**
  * Token the WORKER substitutes with the 1-based first page of the window it is about to
@@ -3460,7 +3554,7 @@ interface ChatHost {
         name?: string;
         mime?: string;
         size?: number;
-    }, accessGroup?: 'public' | 'authorized' | 'private'): Promise<any>;
+    }, accessGroup?: UploadAccessGroup): Promise<any>;
     /**
      * The access group a file's EXISTING "src::" record is at, or null when it has
      * none (never indexed). Read by the engine BEFORE it deletes that record for a
@@ -3472,7 +3566,7 @@ interface ChatHost {
      * without it re-decides the group as before. Should reject (not answer null)
      * when the record could not be read, so a read failure never re-classifies.
      */
-    readFileAccessGroup?(storagePath: string): Promise<'public' | 'authorized' | 'private' | null>;
+    readFileAccessGroup?(storagePath: string): Promise<UploadAccessGroup | null>;
     /**
      * The access group this file's records must be written at: the uploader's
      * choice, which is the project default or a per-upload answer.
@@ -3488,7 +3582,7 @@ interface ChatHost {
      * nothing) gets "authorized", which is what every record used before the
      * setting existed.
      */
-    uploadAccessGroup?(storagePath: string): 'public' | 'authorized' | 'private' | undefined | Promise<'public' | 'authorized' | 'private' | undefined>;
+    uploadAccessGroup?(storagePath: string): UploadAccessGroup | undefined | Promise<UploadAccessGroup | undefined>;
     /**
      * "Has the signed-in user already uploaded this file to this project?" Asked
      * BEFORE a member's bytes go up, only while the skip-duplicates switch resolves
@@ -3734,7 +3828,7 @@ type AttachmentSaveInfo = {
          * prompts so the agent's own records land in the same group; omitted
          * means "authorized", the group everything used before the setting existed.
          */
-        accessGroup?: 'public' | 'authorized' | 'private';
+        accessGroup?: UploadAccessGroup;
     };
     /**
      * Content parsed CLIENT-SIDE by an attachment-parser plugin (e.g. an .hwp
@@ -7209,4 +7303,4 @@ declare function linkIdenticalFile(args: {
 /** Plain words for identical-link's refusal reasons. */
 declare function identicalLinkReasonText(reason?: string): string;
 
-export { ANSWER_MODES, ANSWER_MODE_HINTS, ANSWER_MODE_LABELS, ANSWER_MODE_OPTIONS, ANSWER_MODE_SETTING_LABEL, type AiAgentPlatform, type AnchorBoxEl, type AnchorRowEl, type AnswerMode, type AttachmentFailureGroup, type AttachmentParser, type AttachmentSaveInfo, BG_INDEXING_QUEUE_SUFFIX, BOM, BOM_EXTS, type BgTaskEntry, type BoundedChatOptions, type BuildDisplayListOptions, type BuildIndexingUserMessageOptions, CHAT_ACTIVITY_ROTATE_MS, CHAT_GREETING_MAX_LENGTH, CLAUDE_INPUT_CAP_RATIO, CLAUDE_PER_REQUEST_INPUT_CAP, CONTENT_CLAIM_PREFIX, CONTEXT_WINDOW_BY_MODEL, CONTEXT_WINDOW_DEFAULT, type CallClaudeWithMcpParams, type ChatActivity, type ChatActivityStep, type ChatEngineConfig, type ChatGreetingParams, type ChatGreetingParts, type ChatHost, type ChatIdentity, type ChatMessage, ChatSession, type ChatState, type ChatStreamWiring, type ChatSystemPromptParams, type ChatTurnContext, type Citation, type CitationLinkPart, type ClaudeMcpServerRequest, type ClaudeMcpToolConfig, type ClaudeMessage, type ClaudeRole, type ComposedUserMessage, type CopyStatus, type CopyStatusKind, DATA_TOOL_NAMES, DEFAULT_ANSWER_MODE, DEFAULT_CLAUDE_MODEL, DEFAULT_CONTEXT_WINDOW, DEFAULT_OPENAI_MODEL, DEFAULT_SHARE_IDENTICAL_FILES, DEFAULT_SKIP_DUPLICATE_FILES, DEFAULT_UPLOAD_ACCESS_GROUP, DEFAULT_WEB_ACCESS, DUPLICATE_LOOKUP_LIMIT, DUPLICATE_LOOKUP_MAX_CANDIDATES, DUPLICATE_LOOKUP_TIMEOUT_MS, type DisplayEntry, type DuplicateUploadFile, type DuplicateUploadMatch, EMPTY_INDEXING_REPLY, EXPIRED_ATTACHMENT_URL_HOST, EXPIRED_ATTACHMENT_URL_ORIGIN, EXPIRED_LINK_REFRESH_EXPIRES_SECONDS, EXT_CONTENT_TYPES, type EncodingClass, type ExtractDirective, FILE_GROUP_HEADER, type FillHistoryViewportOptions, HISTORY_BUDGET_RATIO, HISTORY_FILL_SLACK_PX, HISTORY_TOKEN_BUDGET, HTML_EXTS, HTML_HEAD_WINDOW, IMAGE_PREVIEWS_PER_MESSAGE, INDEXING_COMPLETE_MARKER, INDEXING_MAX_OUTPUT_TOKENS, INLINE_LINK_GLYPH, INLINE_LINK_UNAVAILABLE_GLYPH, INLINE_LINK_UNAVAILABLE_SUFFIX, INPUT_CAP_RATIO, type IdenticalFileEntry, type IdenticalGroup, type IdenticalScan, type ImagePreviewContext, type IndexQueueIdentity, type IndexQueueSnapshot, type IndexQueueWatchHandle, type IndexQueueWatchOptions, type IndexResetResult, type IndexRunPatch, type IndexRunStatus, type IndexingAttachmentInfo, type IndexingFileRef, type IndexingGroup, type IndexingGroupStatus, type IndexingRequestRef, type IndexingSystemPromptParams, type InlineLinkContext, type InlineLinkMarkupOptions, type InlineLinkPart, LINKED_COPY_TAG, LINK_LABEL_MAX_DISPLAY_CHARS, LINK_REFRESH_WINDOW_MS, LOOK_DEADLINE_MS, LOOK_FAST_MS, LOOK_SLOW_MS, LOOK_STALE_MS, type LinkedMarker, type LiveStreamUpdate, type LookOutcome, type LookRequest, LookScheduler, type LookTrigger, MAX_CONCURRENT_BG_POLLS, MAX_HISTORY_FILL_PAGES, MAX_HISTORY_MESSAGES, MAX_OUTPUT_BY_MODEL, MAX_OUTPUT_TOKENS, MAX_PARSED_CONTENT_CHARS, MCP_NAME, MINT_CACHE_GENERATION, MIN_INPUT_TOKEN_BUDGET, MIN_PER_REQUEST_INPUT_CAP, type MapHistoryOptions, NOT_SENT_TEXT, NO_DATA_TOOL_MARK, OUTPUT_TOKEN_RESERVE, type OpenAIMessage, type OpenItem, type OpenItemInit, type OriginalState, PAGE_TEXT_TABLE, POLL_INTERVAL, PRESIGN_SAFETY_MARGIN_MS, PREVIEWABLE_IMAGE_CONTENT_TYPES, PREVIEW_BROWSER_CACHE_SECONDS, PREVIEW_LAYOUT_BOX_SELECTOR, PREVIEW_URL_EXPIRES_SECONDS, PROJECT_SETTINGS_ACCESS_GROUP, PROJECT_SETTINGS_TABLE, PROJECT_SETTINGS_UNIQUE_ID, type ParsedAiAgent, type PinnedDispatchContext, type PreviewImageEl, type ProjectAccessSetting, type ProjectSettingsData, type ProjectSettingsReader, type PromotionActor, RENDER_FROM_TOKEN, REQUEST_GONE_TEXT, REQUEST_UNREACHABLE_TEXT, RETRIEVAL_NOTES_MAX, RETRIEVAL_NOTES_TOKEN_BUDGET, RETRIEVAL_NOTE_MAX_CHARS, RETRIEVAL_NOTE_MAX_ITEMS, RETRIEVAL_NOTE_PREFIX, RTF_EXTS, RUN_RECORD_WORKING_STALE_MS, type RenderableInlineLink, type RescueDecisionContext, type RetrievalHit, type RetrievalNote, type RowAnchor, type RunStubInfo, SHARE_IDENTICAL_FILES_KEY, STREAM_POLL_INTERVAL, type ScrollAnchor, type ScrollAnchorOptions, type SseChunk, type SseParser, type SseProvider, type SseSnapshot, type SseToolCall, type StoredCopyIndexing, type StreamDispatchContext, TOOL_AND_RESPONSE_BUFFER, type TerminalContext, UPLOAD_ACCESS_GROUPS, UPLOAD_ACCESS_HINTS, UPLOAD_ACCESS_LABELS, UPLOAD_ACCESS_OPTIONS, UPLOAD_CANCELLED_MESSAGE, type UploadAccessGroup, type VisionProfile, XML_EXTS, __resetSplitHistoryState, accessSettingFrom, adoptLiveTextIntoRunningRow, adoptLocalAnswerIntoPage, answerModeFrom, answerUsedNoDataTool, applyEncodingDeclaration, applyRetrievalNotes, asksUploadAccessFrom, bgIndexingQueueName, buildAiAgentValue, buildBoundedChatMessages, buildChatDisplayList, buildChatGreeting, buildChatSystemPrompt, buildDisplayExpiredAttachmentHref, buildHistoryItemFullId, buildIndexingContinueMessage, buildIndexingMediaContinueTemplate, buildIndexingMediaMessage, buildIndexingRenderContinueTemplate, buildIndexingRenderMessage, buildIndexingSystemPrompt, buildIndexingUserMessage, buildIndexingWindowMessage, cachedProjectSettings, callClaudeWithMcp, callClaudeWithPublicMcp, callOpenAIWithPublicMcp, canonicalizePathForm, chatActivityLine, chatActivityOf, chatCacheKey, chatEffortFields, chatEngineConfig, chatGreetingFrom, chatStreamWiring, citationFileName, citationLinkPart, citationsFor, classifyInlineLink, clearAttachmentParsers, clearImagePreviewCache, clearProjectSettings, composeUserMessage, configureChatEngine, configureProjectSettings, contentTypeForExt, copiesByOriginal, copiesToPromote, copyCountLabel, copyCountTitle, copyStatusOf, createHistoryFiller, createInlineLinkRegex, createScrollAnchor, createSseParser, crefSupported, csrEnvelopeError, encodePathSegments, encodingClassForExt, ensureHtmlCharset, ensureXmlEncoding, escapeInlineHtml, escapeRtfNonAscii, estimateMessageTokens, estimateTextTokens, extOf, extractClaudeText, extractLastUserTextFromRequest, extractOpenAIText, extractRemotePathFromAttachmentHref, extractRetrievalNote, fetchLiveIndexingKeys, fileGroupHeader, fileNameOf, fillHistoryViewport, filterListByClearHorizon, findAttachmentParser, findDuplicateUpload, findIdenticalFiles, formatChatTimestamp, formatDuration, formatIndexDuration, formatLinkDuration, formatRetrievalNote, getAttachmentParsers, getChatHistory, getContextWindow, getErrorMessage, getExpiredAttachmentVisiblePath, getInputTokenBudget, getMaxOutputTokens, getModelContextWindow, getProjectContextWindow, getSplitChatHistory, getVisionProfile, groupAttachmentFailures, hasBom, hydrateImagePreviews, identicalLinkReasonText, indexDoneUniqueId, indexGroupDurationLabel, indexGroupLinkedLabel, indexScopeKey, indexingAccessGroup, isAuthExpiredError, isBgIndexingQueue, isCsrStatusEnvelope, isDataToolName, isDuplicateCandidateId, isErrorResponseBody, isHttpUrlLike, isImageVisionFile, isIndexingRequestText, isLinkUnavailable, isMediaFile, isNonRetryableRequestError, isNotExistsError, isOfficeFile, isPagedReadFile, isPreviewableImagePath, isProviderApiKeyError, isRetriedFailure, isRetrievalNote, isReturnTrigger, isServerExtractable, isServiceDbAttachmentHref, isTransportFailure, isUploadCancelledError, isWindowedReadFile, linkIdenticalFile, linkUnavailableKeyForHref, linkUnavailableKeyForPath, linkUnavailableKeysForPath, linkedMarkerOf, linkedRowLabel, listClaudeModels, listContentClaims, listLinkedCopies, listOpenAIModels, listedRequestText, liveSafePrefix, loadProjectSettings, looksLikeRtf, makeExtractPlaceholder, mapHistoryListToMessages, markImagePreviewStale, mayKeepStreamedAnswer, mediaFileKind, mediaTimeFragment, messageTimeMs, mintCacheBustStamp, needsBomForExt, newClientRef, normalizeAnswerMode, normalizeAttachmentPathCandidate, normalizeChatGreeting, normalizeExt, normalizeProjectAccessSetting, normalizeShareIdenticalFiles, normalizeSkipDuplicateFiles, normalizeStoredPathTarget, normalizeTextContent, normalizeTrailingInlineToken, normalizeUploadAccessGroup, normalizeWebAccess, noteChatActivity, notifyAgentSaveAttachment, parseAiAgentValue, parseAttachmentContent, parseIndexingLabel, parseIndexingRequestText, parseLinkedReply, patchProjectSettings, peekImagePreviewUrl, prepareDownloadText, presignExpiryEpochMs, previewImageContentType, previewLayoutBox, previewMintCacheToken, previewableExtOf, primeProjectSettings, projectAccessSetting, projectAnswerMode, projectAsksUploadAccess, projectChatGreeting, projectSettingsSettled, projectShareIdenticalFiles, projectSkipDuplicateFiles, projectUploadAccessGroup, projectWebAccess, promotableCopies, providerBodyWasRead, providerDocument, readExpiredAttachmentHref, readyProjectSettings, reconcilerReadsEnabled, registerAttachmentParser, registerModelContextWindows, renderInlineLinkHtml, repairUrlEntities, repairUrlWhitespace, requestIdTimeMs, resetFileIndexOnServer, resolveAnswerMode, resolveImagePreviewUrl, resolveSkipDuplicateFiles, resolveWebAccess, retrievalNoteFromText, retrievalNoteOfAnswer, runIndexUniqueId, runRecordDurationMs, runSettleSideEffect, safeDecodeURIComponent, sanitizeAttachmentLinksForHistory, setProjectContextWindow, setProjectSettings, sha1Hex, shareIdenticalFilesFrom, shouldRescueInFlightMessage, sideEffectDone, skapiSupportsStreaming, skipDuplicateFilesEnabled, skipDuplicateFilesFrom, splitLabelForFit, statusPushEnabled, statusPushLive, streamRecoveryEnabled, streamRecoveryLabels, streamRecoveryPhase, stripFileBlocksFromHistory, transformContentWithImages, transformContentWithOpenAIImages, truncateLabelForDisplay, typewriterResumeIndex, uploadAccessGroupFrom, upsertIndexRunRecordSafe, wallClockNow, webAccessEnabled, webAccessFrom };
+export { ANSWER_MODES, ANSWER_MODE_HINTS, ANSWER_MODE_LABELS, ANSWER_MODE_OPTIONS, ANSWER_MODE_SETTING_LABEL, type AiAgentPlatform, type AnchorBoxEl, type AnchorRowEl, type AnswerMode, type AttachmentFailureGroup, type AttachmentParser, type AttachmentSaveInfo, BG_INDEXING_QUEUE_SUFFIX, BOM, BOM_EXTS, type BgTaskEntry, type BoundedChatOptions, type BuildDisplayListOptions, type BuildIndexingUserMessageOptions, CHAT_ACTIVITY_ROTATE_MS, CHAT_GREETING_MAX_LENGTH, CLAUDE_INPUT_CAP_RATIO, CLAUDE_PER_REQUEST_INPUT_CAP, CONTENT_CLAIM_PREFIX, CONTEXT_WINDOW_BY_MODEL, CONTEXT_WINDOW_DEFAULT, type CallClaudeWithMcpParams, type ChatActivity, type ChatActivityStep, type ChatEngineConfig, type ChatGreetingParams, type ChatGreetingParts, type ChatHost, type ChatIdentity, type ChatMessage, ChatSession, type ChatState, type ChatStreamWiring, type ChatSystemPromptParams, type ChatTurnContext, type Citation, type CitationLinkPart, type ClaudeMcpServerRequest, type ClaudeMcpToolConfig, type ClaudeMessage, type ClaudeRole, type ComposedUserMessage, type CopyStatus, type CopyStatusKind, DATA_TOOL_NAMES, DEFAULT_ANSWER_MODE, DEFAULT_CLAUDE_MODEL, DEFAULT_CONTEXT_WINDOW, DEFAULT_OPENAI_MODEL, DEFAULT_SHARE_IDENTICAL_FILES, DEFAULT_SKIP_DUPLICATE_FILES, DEFAULT_UPLOAD_ACCESS_GROUP, DEFAULT_WEB_ACCESS, DUPLICATE_LOOKUP_LIMIT, DUPLICATE_LOOKUP_MAX_CANDIDATES, DUPLICATE_LOOKUP_TIMEOUT_MS, type DisplayEntry, type DuplicateUploadFile, type DuplicateUploadMatch, EMPTY_INDEXING_REPLY, EXPIRED_ATTACHMENT_URL_HOST, EXPIRED_ATTACHMENT_URL_ORIGIN, EXPIRED_LINK_REFRESH_EXPIRES_SECONDS, EXT_CONTENT_TYPES, type EncodingClass, type ExtractDirective, FILE_GROUP_HEADER, FOLDER_ACCESS_GROUPS_KEY, type FillHistoryViewportOptions, HISTORY_BUDGET_RATIO, HISTORY_FILL_SLACK_PX, HISTORY_TOKEN_BUDGET, HTML_EXTS, HTML_HEAD_WINDOW, IMAGE_PREVIEWS_PER_MESSAGE, INDEXING_COMPLETE_MARKER, INDEXING_MAX_OUTPUT_TOKENS, INLINE_LINK_GLYPH, INLINE_LINK_UNAVAILABLE_GLYPH, INLINE_LINK_UNAVAILABLE_SUFFIX, INPUT_CAP_RATIO, type IdenticalFileEntry, type IdenticalGroup, type IdenticalScan, type ImagePreviewContext, type IndexQueueIdentity, type IndexQueueSnapshot, type IndexQueueWatchHandle, type IndexQueueWatchOptions, type IndexResetResult, type IndexRunPatch, type IndexRunStatus, type IndexingAttachmentInfo, type IndexingFileRef, type IndexingGroup, type IndexingGroupStatus, type IndexingRequestRef, type IndexingSystemPromptParams, type InlineLinkContext, type InlineLinkMarkupOptions, type InlineLinkPart, LINKED_COPY_TAG, LINK_LABEL_MAX_DISPLAY_CHARS, LINK_REFRESH_WINDOW_MS, LOOK_DEADLINE_MS, LOOK_FAST_MS, LOOK_SLOW_MS, LOOK_STALE_MS, type LinkedMarker, type LiveStreamUpdate, type LookOutcome, type LookRequest, LookScheduler, type LookTrigger, MAX_CONCURRENT_BG_POLLS, MAX_HISTORY_FILL_PAGES, MAX_HISTORY_MESSAGES, MAX_OUTPUT_BY_MODEL, MAX_OUTPUT_TOKENS, MAX_PARSED_CONTENT_CHARS, MAX_UPLOAD_ACCESS_LEVEL, MCP_NAME, MINT_CACHE_GENERATION, MIN_INPUT_TOKEN_BUDGET, MIN_PER_REQUEST_INPUT_CAP, MIN_UPLOAD_ACCESS_LEVEL, type MapHistoryOptions, NOT_SENT_TEXT, NO_DATA_TOOL_MARK, type NamedUploadAccessGroup, OUTPUT_TOKEN_RESERVE, type OpenAIMessage, type OpenItem, type OpenItemInit, type OriginalState, PAGE_TEXT_TABLE, POLL_INTERVAL, PRESIGN_SAFETY_MARGIN_MS, PREVIEWABLE_IMAGE_CONTENT_TYPES, PREVIEW_BROWSER_CACHE_SECONDS, PREVIEW_LAYOUT_BOX_SELECTOR, PREVIEW_URL_EXPIRES_SECONDS, PROJECT_SETTINGS_ACCESS_GROUP, PROJECT_SETTINGS_TABLE, PROJECT_SETTINGS_UNIQUE_ID, type ParsedAiAgent, type PinnedDispatchContext, type PreviewImageEl, type ProjectAccessSetting, type ProjectSettingsData, type ProjectSettingsReader, type PromotionActor, RENDER_FROM_TOKEN, REQUEST_GONE_TEXT, REQUEST_UNREACHABLE_TEXT, RETRIEVAL_NOTES_MAX, RETRIEVAL_NOTES_TOKEN_BUDGET, RETRIEVAL_NOTE_MAX_CHARS, RETRIEVAL_NOTE_MAX_ITEMS, RETRIEVAL_NOTE_PREFIX, RTF_EXTS, RUN_RECORD_WORKING_STALE_MS, type RenderableInlineLink, type RescueDecisionContext, type RetrievalHit, type RetrievalNote, type RowAnchor, type RunStubInfo, SHARE_IDENTICAL_FILES_KEY, STREAM_POLL_INTERVAL, type ScrollAnchor, type ScrollAnchorOptions, type SseChunk, type SseParser, type SseProvider, type SseSnapshot, type SseToolCall, type StoredCopyIndexing, type StreamDispatchContext, TOOL_AND_RESPONSE_BUFFER, type TerminalContext, UPLOAD_ACCESS_GROUPS, UPLOAD_ACCESS_HINTS, UPLOAD_ACCESS_LABELS, UPLOAD_ACCESS_OPTIONS, UPLOAD_CANCELLED_MESSAGE, type UploadAccessGroup, type VisionProfile, XML_EXTS, __resetSplitHistoryState, accessSettingForPathFrom, accessSettingFrom, adoptLiveTextIntoRunningRow, adoptLocalAnswerIntoPage, answerModeFrom, answerUsedNoDataTool, applyEncodingDeclaration, applyRetrievalNotes, asksUploadAccessForPathFrom, asksUploadAccessFrom, bgIndexingQueueName, buildAiAgentValue, buildBoundedChatMessages, buildChatDisplayList, buildChatGreeting, buildChatSystemPrompt, buildDisplayExpiredAttachmentHref, buildHistoryItemFullId, buildIndexingContinueMessage, buildIndexingMediaContinueTemplate, buildIndexingMediaMessage, buildIndexingRenderContinueTemplate, buildIndexingRenderMessage, buildIndexingSystemPrompt, buildIndexingUserMessage, buildIndexingWindowMessage, cachedProjectSettings, callClaudeWithMcp, callClaudeWithPublicMcp, callOpenAIWithPublicMcp, canUploadAtAccessGroup, canonicalizePathForm, chatActivityLine, chatActivityOf, chatCacheKey, chatEffortFields, chatEngineConfig, chatGreetingFrom, chatStreamWiring, citationFileName, citationLinkPart, citationsFor, classifyInlineLink, clearAttachmentParsers, clearImagePreviewCache, clearProjectSettings, composeUserMessage, configureChatEngine, configureProjectSettings, contentTypeForExt, copiesByOriginal, copiesToPromote, copyCountLabel, copyCountTitle, copyStatusOf, createHistoryFiller, createInlineLinkRegex, createScrollAnchor, createSseParser, crefSupported, csrEnvelopeError, encodePathSegments, encodingClassForExt, ensureHtmlCharset, ensureXmlEncoding, escapeInlineHtml, escapeRtfNonAscii, estimateMessageTokens, estimateTextTokens, extOf, extractClaudeText, extractLastUserTextFromRequest, extractOpenAIText, extractRemotePathFromAttachmentHref, extractRetrievalNote, fetchLiveIndexingKeys, fileGroupHeader, fileNameOf, fillHistoryViewport, filterListByClearHorizon, findAttachmentParser, findDuplicateUpload, findIdenticalFiles, folderAccessGroupForPathFrom, folderAccessGroupsFrom, formatChatTimestamp, formatDuration, formatIndexDuration, formatLinkDuration, formatRetrievalNote, getAttachmentParsers, getChatHistory, getContextWindow, getErrorMessage, getExpiredAttachmentVisiblePath, getInputTokenBudget, getMaxOutputTokens, getModelContextWindow, getProjectContextWindow, getSplitChatHistory, getVisionProfile, groupAttachmentFailures, hasBom, hydrateImagePreviews, identicalLinkReasonText, indexDoneUniqueId, indexGroupDurationLabel, indexGroupLinkedLabel, indexScopeKey, indexingAccessGroup, indexingAccessGroupLiteral, isAuthExpiredError, isBgIndexingQueue, isCsrStatusEnvelope, isDataToolName, isDuplicateCandidateId, isErrorResponseBody, isHttpUrlLike, isImageVisionFile, isIndexingRequestText, isLinkUnavailable, isMediaFile, isNonRetryableRequestError, isNotExistsError, isOfficeFile, isPagedReadFile, isPreviewableImagePath, isProviderApiKeyError, isRetriedFailure, isRetrievalNote, isReturnTrigger, isServerExtractable, isServiceDbAttachmentHref, isTransportFailure, isUploadAccessLevel, isUploadCancelledError, isWindowedReadFile, linkIdenticalFile, linkUnavailableKeyForHref, linkUnavailableKeyForPath, linkUnavailableKeysForPath, linkedMarkerOf, linkedRowLabel, listClaudeModels, listContentClaims, listLinkedCopies, listOpenAIModels, listedRequestText, liveSafePrefix, loadProjectSettings, looksLikeRtf, makeExtractPlaceholder, mapHistoryListToMessages, markImagePreviewStale, mayKeepStreamedAnswer, mediaFileKind, mediaTimeFragment, messageTimeMs, mintCacheBustStamp, needsBomForExt, newClientRef, normalizeAnswerMode, normalizeAttachmentPathCandidate, normalizeChatGreeting, normalizeExt, normalizeFolderPath, normalizeProjectAccessSetting, normalizeShareIdenticalFiles, normalizeSkipDuplicateFiles, normalizeStoredPathTarget, normalizeTextContent, normalizeTrailingInlineToken, normalizeUploadAccessGroup, normalizeWebAccess, noteChatActivity, notifyAgentSaveAttachment, parseAiAgentValue, parseAttachmentContent, parseIndexingLabel, parseIndexingRequestText, parseLinkedReply, patchProjectSettings, peekImagePreviewUrl, prepareDownloadText, presignExpiryEpochMs, previewImageContentType, previewLayoutBox, previewMintCacheToken, previewableExtOf, primeProjectSettings, projectAccessSetting, projectAccessSettingForPath, projectAnswerMode, projectAsksUploadAccess, projectAsksUploadAccessForPath, projectChatGreeting, projectFolderAccessGroups, projectSettingsSettled, projectShareIdenticalFiles, projectSkipDuplicateFiles, projectUploadAccessGroup, projectUploadAccessGroupForPath, projectWebAccess, promotableCopies, providerBodyWasRead, providerDocument, readExpiredAttachmentHref, readyProjectSettings, reconcilerReadsEnabled, recordAccessGroupOf, registerAttachmentParser, registerModelContextWindows, renderInlineLinkHtml, repairUrlEntities, repairUrlWhitespace, requestIdTimeMs, resetFileIndexOnServer, resolveAnswerMode, resolveImagePreviewUrl, resolveSkipDuplicateFiles, resolveWebAccess, retrievalNoteFromText, retrievalNoteOfAnswer, runIndexUniqueId, runRecordDurationMs, runSettleSideEffect, safeDecodeURIComponent, sanitizeAttachmentLinksForHistory, setProjectContextWindow, setProjectSettings, sha1Hex, shareIdenticalFilesFrom, shouldRescueInFlightMessage, sideEffectDone, skapiSupportsStreaming, skipDuplicateFilesEnabled, skipDuplicateFilesFrom, splitLabelForFit, statusPushEnabled, statusPushLive, streamRecoveryEnabled, streamRecoveryLabels, streamRecoveryPhase, stripFileBlocksFromHistory, transformContentWithImages, transformContentWithOpenAIImages, truncateLabelForDisplay, typewriterResumeIndex, uploadAccessGroupForPathFrom, uploadAccessGroupFrom, uploadAccessGroupOfRecord, uploadAccessHint, uploadAccessLabel, uploadAccessLevelOf, upsertIndexRunRecordSafe, wallClockNow, webAccessEnabled, webAccessFrom };
