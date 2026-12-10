@@ -156,8 +156,18 @@
     font-size: inherit;
     letter-spacing: 0.2em;
 }
+/* The dots grow "." -> ".." -> "..." in a box that is always as wide as "...", so
+   nothing around them moves: a dialog sized to its content changed width every
+   0.4 s, and a centred label slid sideways. "..." is three dots plus the span's
+   letter-spacing after each (3ch + 3 x 0.2em in the mono face; any narrower dot
+   just leaves a little slack). The dots grow from the box's left edge, so they
+   still sit right after the text they trail. */
 .bq-loader::after {
     content: '.';
+    display: inline-block;
+    min-width: calc(3ch + 0.6em);
+    text-align: left;
+    white-space: nowrap;
     animation: bq-dots 1.2s steps(1) infinite;
 }
 @keyframes bq-dots {
