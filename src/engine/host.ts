@@ -8,6 +8,7 @@
  */
 
 import type { RetrievalNote } from './retrieval_memory';
+import type { UploadAccessGroup } from './project_settings';
 
 export interface ChatIdentity {
 	projectId: string;
@@ -433,7 +434,7 @@ export interface ChatHost {
 	 * reference target that exists. Optional: a host without it keeps the old behaviour, where
 	 * whichever pass got there first created the record and the others hoped it had.
 	 */
-	ensureFileIndexRecord?(storagePath: string, meta?: { name?: string; mime?: string; size?: number }, accessGroup?: 'public' | 'authorized' | 'private'): Promise<any>;
+	ensureFileIndexRecord?(storagePath: string, meta?: { name?: string; mime?: string; size?: number }, accessGroup?: UploadAccessGroup): Promise<any>;
 	/**
 	 * The access group a file's EXISTING "src::" record is at, or null when it has
 	 * none (never indexed). Read by the engine BEFORE it deletes that record for a
@@ -445,7 +446,7 @@ export interface ChatHost {
 	 * without it re-decides the group as before. Should reject (not answer null)
 	 * when the record could not be read, so a read failure never re-classifies.
 	 */
-	readFileAccessGroup?(storagePath: string): Promise<'public' | 'authorized' | 'private' | null>;
+	readFileAccessGroup?(storagePath: string): Promise<UploadAccessGroup | null>;
 	/**
 	 * The access group this file's records must be written at: the uploader's
 	 * choice, which is the project default or a per-upload answer.
@@ -461,7 +462,7 @@ export interface ChatHost {
 	 * nothing) gets "authorized", which is what every record used before the
 	 * setting existed.
 	 */
-	uploadAccessGroup?(storagePath: string): 'public' | 'authorized' | 'private' | undefined | Promise<'public' | 'authorized' | 'private' | undefined>;
+	uploadAccessGroup?(storagePath: string): UploadAccessGroup | undefined | Promise<UploadAccessGroup | undefined>;
 	/**
 	 * "Has the signed-in user already uploaded this file to this project?" Asked
 	 * BEFORE a member's bytes go up, only while the skip-duplicates switch resolves

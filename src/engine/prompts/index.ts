@@ -10,6 +10,7 @@ export { buildIndexingSystemPrompt, type IndexingSystemPromptParams } from './in
 export {
 	buildIndexingUserMessage,
 	indexingAccessGroup,
+	indexingAccessGroupLiteral,
 	buildIndexingContinueMessage,
 	buildIndexingRenderMessage,
 	buildIndexingRenderContinueTemplate,

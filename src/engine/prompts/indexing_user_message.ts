@@ -1,3 +1,4 @@
+import { isUploadAccessLevel, type UploadAccessGroup } from '../project_settings';
 /**
  * BASE PROMPT - Background file-indexing agent (user message)
  * ============================================================================
@@ -31,7 +32,7 @@ export type IndexingAttachmentInfo = {
 	 * of and none of the contents of. Omitted means "authorized", which is what
 	 * every record written before this setting existed used.
 	 */
-	accessGroup?: 'public' | 'authorized' | 'private';
+	accessGroup?: UploadAccessGroup;
 };
 
 export type BuildIndexingUserMessageOptions = {
@@ -69,9 +70,18 @@ export type BuildIndexingUserMessageOptions = {
  * The access group to write this file's records at. One place, so the user
  * message, the continue message and the system prompt cannot disagree.
  */
-export function indexingAccessGroup(attachment: { accessGroup?: string }): 'public' | 'authorized' | 'private' {
+export function indexingAccessGroup(attachment: { accessGroup?: UploadAccessGroup | string }): UploadAccessGroup {
 	const g = attachment && attachment.accessGroup;
-	return g === 'public' || g === 'private' ? g : 'authorized';
+	if (g === 'public' || g === 'private') return g;
+	// An access LEVEL (2-99, owner 2026-12-09) is kept as its number. Anything else is
+	// 'authorized', as before.
+	return isUploadAccessLevel(g) ? g : 'authorized';
+}
+
+/** The same group as the model must write it in a tool call: a name in quotes, a level bare. */
+export function indexingAccessGroupLiteral(attachment: { accessGroup?: UploadAccessGroup | string }): string {
+	const g = indexingAccessGroup(attachment);
+	return typeof g === 'number' ? String(g) : `"${g}"`;
 }
 
 /**
@@ -413,7 +423,7 @@ export function buildIndexingWindowMessage(
 		`and link every row/section record to it by reference.\n\n` +
 		`If this window has PHOTOS attached as images, LOOK at each one and datafy what it actually shows. ` +
 		`A «PHOTO ...» marker in the grid text ties a picture to its row and comes in two forms. ` +
-		`«PHOTO A88 -> __MEDIA__/...» means the picture at cell A88 is saved as a permanent file at exactly that storage path, and its record in table "__MEDIA__" has unique_id "src::" + that path: UPDATE that record with updateRecords, adding what the picture SHOWS and TAGS for every identifier visible in it (part numbers, tag ids, item names, serial numbers). Do NOT create a duplicate and do NOT add a second photo record in another table: one file, one record. If that update reports the record does not exist, create it ONCE with that same unique_id, reference "src::" + the storage path above, table "__MEDIA__", access group "${indexingAccessGroup(attachment)}", and data carrying the path - the path must never be lost. ` +
+		`«PHOTO A88 -> __MEDIA__/...» means the picture at cell A88 is saved as a permanent file at exactly that storage path, and its record in table "__MEDIA__" has unique_id "src::" + that path: UPDATE that record with updateRecords, adding what the picture SHOWS and TAGS for every identifier visible in it (part numbers, tag ids, item names, serial numbers). Do NOT create a duplicate and do NOT add a second photo record in another table: one file, one record. If that update reports the record does not exist, create it ONCE with that same unique_id, reference "src::" + the storage path above, table "__MEDIA__", access group ${indexingAccessGroupLiteral(attachment)}, and data carrying the path - the path must never be lost. ` +
 		`A bare «PHOTO A88» marker with no arrow is a picture with no stored path of its own in this window: usually a repeat stored under an earlier anchor, or one too small to keep. NEVER construct a storage path or unique_id for it: find its record, if any, with getRecords reference "src::" + the storage path above, matching the cell against data.anchor or tags, and enrich what you find. The row record stays about its row's cells. Never report that photo contents could not be extracted when images are attached here.\n\n` +
 		`Save records for THIS window only, then stop and report what you saved. Do NOT try to read the rest ` +
 		`of the file, and do NOT call readFileContent - if more remains, the next window is read and sent to ` +

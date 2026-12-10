@@ -43,18 +43,30 @@
  * instance; the consumer injects a reader. See configureProjectSettings.
  */
 
-/** The access groups a BunnyQuery upload may be recorded at. */
-export type UploadAccessGroup = 'public' | 'authorized' | 'private';
-
-export const UPLOAD_ACCESS_GROUPS: UploadAccessGroup[] = ['public', 'authorized', 'private'];
+/** The three NAMED access groups a BunnyQuery upload may be recorded at. */
+export type NamedUploadAccessGroup = 'public' | 'authorized' | 'private';
 
 /**
- * What the project's upload-access setting may be: one of the three groups the
- * dashboard offers, or 'ask' to be prompted per upload.
+ * The access groups a BunnyQuery upload may be recorded at: the three named
+ * groups, or an ACCESS LEVEL from 2 to 99 (owner, 2026-12-09).
  *
- * `'admin'` (99) is deliberately not offered: a file only a master can read is
- * indistinguishable from one that failed to upload, and no dashboard control
- * would produce it.
+ * An access level is skapi's own numbered group: a record at level N is read by
+ * users whose account access group is N or higher (the project owner and admins
+ * read every level). 0 and 1 are not levels here, they are 'public' and
+ * 'authorized' under their names, so one group is never spelled two ways. 99 is
+ * "admins only".
+ */
+export type UploadAccessGroup = NamedUploadAccessGroup | number;
+
+export const UPLOAD_ACCESS_GROUPS: NamedUploadAccessGroup[] = ['public', 'authorized', 'private'];
+
+/** The lowest and highest access LEVEL a file can be given (0 and 1 have names). */
+export const MIN_UPLOAD_ACCESS_LEVEL = 2;
+export const MAX_UPLOAD_ACCESS_LEVEL = 99;
+
+/**
+ * What the project's upload-access setting may be: one of the groups above, or
+ * 'ask' to be prompted per upload.
  */
 export type ProjectAccessSetting = UploadAccessGroup | 'ask';
 
@@ -72,24 +84,105 @@ export const PROJECT_SETTINGS_TABLE = '__SETTINGS__';
 export const PROJECT_SETTINGS_UNIQUE_ID = 'bq::settings';
 export const PROJECT_SETTINGS_ACCESS_GROUP = 'public';
 
-export const UPLOAD_ACCESS_LABELS: Record<UploadAccessGroup, string> = {
+export const UPLOAD_ACCESS_LABELS: Record<NamedUploadAccessGroup, string> = {
 	public: 'Public',
 	authorized: 'Signed in users',
 	private: 'Only me',
 };
 
-export const UPLOAD_ACCESS_HINTS: Record<UploadAccessGroup, string> = {
+export const UPLOAD_ACCESS_HINTS: Record<NamedUploadAccessGroup, string> = {
 	public: 'Anyone can ask about this file, including visitors who are not logged in.',
 	authorized: 'Only users signed in to this project can ask about this file.',
 	private: 'Only you can ask about this file.',
 };
 
-/** Menu/modal option list, in the order they should be shown. */
+/** Menu/modal option list of the NAMED groups, in the order they should be shown. */
 export const UPLOAD_ACCESS_OPTIONS = UPLOAD_ACCESS_GROUPS.map((value) => ({
 	value,
 	label: UPLOAD_ACCESS_LABELS[value],
 	hint: UPLOAD_ACCESS_HINTS[value],
 }));
+
+/** True for an access LEVEL (an integer 2 to 99), the numbered groups. */
+export function isUploadAccessLevel(value: any): value is number {
+	return typeof value === 'number' && Number.isInteger(value)
+		&& value >= MIN_UPLOAD_ACCESS_LEVEL && value <= MAX_UPLOAD_ACCESS_LEVEL;
+}
+
+/** A group's label for any group, numbered ones included ("Access level 5 and above"). */
+export function uploadAccessLabel(group: UploadAccessGroup | null | undefined): string {
+	if (typeof group === 'number') {
+		return group >= MAX_UPLOAD_ACCESS_LEVEL ? 'Admins only (level 99)' : `Access level ${group} and above`;
+	}
+	return UPLOAD_ACCESS_LABELS[(group || DEFAULT_UPLOAD_ACCESS_GROUP) as NamedUploadAccessGroup] || UPLOAD_ACCESS_LABELS.authorized;
+}
+
+/** A group's one-line explanation, numbered ones included. */
+export function uploadAccessHint(group: UploadAccessGroup | null | undefined): string {
+	if (typeof group === 'number') {
+		return group >= MAX_UPLOAD_ACCESS_LEVEL
+			? 'Only the project owner and admins (access level 99) can ask about this file.'
+			: `Only users with access level ${group} or higher can ask about this file.`;
+	}
+	return UPLOAD_ACCESS_HINTS[(group || DEFAULT_UPLOAD_ACCESS_GROUP) as NamedUploadAccessGroup] || UPLOAD_ACCESS_HINTS.authorized;
+}
+
+/**
+ * The skapi access level a group needs to be read: 0 for public, 1 for
+ * authorized, N for a level, and null for private (only its own user reads it).
+ */
+export function uploadAccessLevelOf(group: UploadAccessGroup | null | undefined): number | null {
+	if (group === 'private') return null;
+	if (group === 'public') return 0;
+	if (typeof group === 'number') return group;
+	return 1;
+}
+
+/**
+ * A group as a skapi record's `table.access_group` (skapi-js maps the names to 0
+ * and 1 itself; a level is sent as its number).
+ */
+export function recordAccessGroupOf(group: UploadAccessGroup | null | undefined): 'public' | 'authorized' | 'private' | number {
+	return group === null || group === undefined ? DEFAULT_UPLOAD_ACCESS_GROUP as 'authorized' : group;
+}
+
+/**
+ * The group a STORED record carries, as an upload group, or null when it is not
+ * one (absent, or a value no BunnyQuery client writes). Records come back with
+ * `table.access_group` as a number (0, 1, N) or 'private'; older clients wrote
+ * the names. A re-index, an overwrite and an access change read the file's group
+ * through this, so a file at level 5 keeps level 5 instead of falling back to the
+ * project default.
+ */
+export function uploadAccessGroupOfRecord(value: any): UploadAccessGroup | null {
+	if (value === 'private') return 'private';
+	if (value === 0 || value === '0' || value === 'public') return 'public';
+	if (value === 1 || value === '1' || value === 'authorized') return 'authorized';
+	if (value === 'admin') return MAX_UPLOAD_ACCESS_LEVEL;
+	const n = typeof value === 'string' && /^\d+$/.test(value) ? Number(value) : value;
+	return isUploadAccessLevel(n) ? n : null;
+}
+
+/**
+ * Whether a user may upload (or change data) where files are recorded at `group`
+ * (owner, 2026-12-09): a user whose access level is BELOW a numbered group cannot
+ * upload or alter anything there, and the chat hides its attachment button. The
+ * named groups keep their old rule (any signed-in user), and 'ask' lets the user
+ * choose a group they can write. The project owner and admins write anywhere.
+ *
+ * `userLevel` is the signed-in user's account access group (skapi profile
+ * `access_group`); null or undefined means signed out, who never uploads.
+ */
+export function canUploadAtAccessGroup(
+	setting: ProjectAccessSetting | null | undefined,
+	userLevel: number | null | undefined,
+	isOwner?: boolean,
+): boolean {
+	if (isOwner) return true;
+	if (typeof userLevel !== 'number' || !Number.isFinite(userLevel)) return false;
+	if (typeof setting === 'number') return userLevel >= setting;
+	return true;
+}
 
 /** The settings record's `data`. Open-ended: future settings are new keys. */
 export type ProjectSettingsData = {
@@ -99,6 +192,7 @@ export type ProjectSettingsData = {
 	skip_duplicate_files?: unknown;
 	share_identical_files?: unknown;
 	answer_mode?: unknown;
+	folder_access_groups?: unknown;
 	[key: string]: unknown;
 };
 
@@ -281,11 +375,13 @@ export function chatGreetingFrom(data: ProjectSettingsData | null | undefined): 
 	return normalizeChatGreeting(data?.chat_greeting);
 }
 
-/** Narrow an unknown stored value to a usable group, falling back to the default. */
+/**
+ * Narrow an unknown stored value to a usable group, falling back to the default.
+ * Accepts a level as a number or as a digit string (a hand-edited record), and
+ * the numbers 0 and 1 as the names they are.
+ */
 export function normalizeUploadAccessGroup(value: any): UploadAccessGroup {
-	return UPLOAD_ACCESS_GROUPS.indexOf(value) === -1
-		? DEFAULT_UPLOAD_ACCESS_GROUP
-		: (value as UploadAccessGroup);
+	return uploadAccessGroupOfRecord(value) ?? DEFAULT_UPLOAD_ACCESS_GROUP;
 }
 
 /**
@@ -297,7 +393,7 @@ export function normalizeUploadAccessGroup(value: any): UploadAccessGroup {
  */
 export function normalizeProjectAccessSetting(value: any): ProjectAccessSetting | null {
 	if (value === 'ask') return 'ask';
-	return UPLOAD_ACCESS_GROUPS.indexOf(value) === -1 ? null : (value as ProjectAccessSetting);
+	return uploadAccessGroupOfRecord(value);
 }
 
 /** The setting held in a settings-record `data`, or null when unset. */
@@ -312,12 +408,92 @@ export function uploadAccessGroupFrom(
 	data: ProjectSettingsData | null | undefined,
 ): UploadAccessGroup {
 	const v = accessSettingFrom(data);
-	return v && v !== 'ask' ? v : DEFAULT_UPLOAD_ACCESS_GROUP;
+	return v !== null && v !== 'ask' ? v : DEFAULT_UPLOAD_ACCESS_GROUP;
 }
 
 /** True when the project wants to be asked per upload rather than told once. */
 export function asksUploadAccessFrom(data: ProjectSettingsData | null | undefined): boolean {
 	return accessSettingFrom(data) === 'ask';
+}
+
+/**
+ * PER-FOLDER DEFAULT ACCESS (owner, 2026-12-09). Same record, its own
+ * `folder_access_groups` key: a map from a folder's storage path (no leading or
+ * trailing slash, "reports/2026") to the group new uploads INTO that folder, and
+ * into its subfolders, are recorded at. The deepest folder with an entry wins; a
+ * file in no such folder uses the project's setting. A folder entry is always a
+ * group, never 'ask': picking a folder default IS the answer.
+ */
+export const FOLDER_ACCESS_GROUPS_KEY = 'folder_access_groups';
+
+/** Clean a folder path the way the map keys it: no leading/trailing slashes. */
+export function normalizeFolderPath(path: any): string {
+	return typeof path === 'string' ? path.replace(/^\/+|\/+$/g, '') : '';
+}
+
+/** The folder map held in a settings-record `data`, with every value narrowed. */
+export function folderAccessGroupsFrom(
+	data: ProjectSettingsData | null | undefined,
+): Record<string, UploadAccessGroup> {
+	const raw = data && data.folder_access_groups;
+	const out: Record<string, UploadAccessGroup> = {};
+	if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
+	for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+		const folder = normalizeFolderPath(k);
+		const g = uploadAccessGroupOfRecord(v);
+		if (folder && g !== null) out[folder] = g;
+	}
+	return out;
+}
+
+/**
+ * The folder default that covers a storage path (the deepest folder entry the
+ * path is inside), with the folder it came from, or null when none does.
+ */
+export function folderAccessGroupForPathFrom(
+	data: ProjectSettingsData | null | undefined,
+	storagePath: string,
+): { folder: string; group: UploadAccessGroup } | null {
+	const path = normalizeFolderPath(storagePath);
+	if (!path) return null;
+	let best: { folder: string; group: UploadAccessGroup } | null = null;
+	const map = folderAccessGroupsFrom(data);
+	for (const folder of Object.keys(map)) {
+		if (path.startsWith(folder + '/') && (!best || folder.length > best.folder.length)) {
+			best = { folder, group: map[folder] };
+		}
+	}
+	return best;
+}
+
+/**
+ * The access SETTING that applies to an upload at `storagePath`: its folder's
+ * default when one covers it, else the project's setting (which may be 'ask').
+ * Unset is null, as for accessSettingFrom.
+ */
+export function accessSettingForPathFrom(
+	data: ProjectSettingsData | null | undefined,
+	storagePath: string,
+): ProjectAccessSetting | null {
+	const folder = folderAccessGroupForPathFrom(data, storagePath);
+	return folder ? folder.group : accessSettingFrom(data);
+}
+
+/** The group an upload at `storagePath` lands in when it is not asked about. */
+export function uploadAccessGroupForPathFrom(
+	data: ProjectSettingsData | null | undefined,
+	storagePath: string,
+): UploadAccessGroup {
+	const v = accessSettingForPathFrom(data, storagePath);
+	return v !== null && v !== 'ask' ? v : DEFAULT_UPLOAD_ACCESS_GROUP;
+}
+
+/** True when an upload at `storagePath` is asked about (its folder has no default and the project asks). */
+export function asksUploadAccessForPathFrom(
+	data: ProjectSettingsData | null | undefined,
+	storagePath: string,
+): boolean {
+	return accessSettingForPathFrom(data, storagePath) === 'ask';
 }
 
 /**
@@ -452,6 +628,26 @@ export function projectUploadAccessGroup(service: string): UploadAccessGroup {
 /** Sync convenience: does this project want a per-upload prompt? */
 export function projectAsksUploadAccess(service: string): boolean {
 	return asksUploadAccessFrom(cachedProjectSettings(service));
+}
+
+/** Sync convenience: the setting that applies at a storage path (folder default, else project). */
+export function projectAccessSettingForPath(service: string, storagePath: string): ProjectAccessSetting | null {
+	return accessSettingForPathFrom(cachedProjectSettings(service), storagePath);
+}
+
+/** Sync convenience: the upload group at a storage path, falling back to the default. */
+export function projectUploadAccessGroupForPath(service: string, storagePath: string): UploadAccessGroup {
+	return uploadAccessGroupForPathFrom(cachedProjectSettings(service), storagePath);
+}
+
+/** Sync convenience: is an upload at this storage path asked about? */
+export function projectAsksUploadAccessForPath(service: string, storagePath: string): boolean {
+	return asksUploadAccessForPathFrom(cachedProjectSettings(service), storagePath);
+}
+
+/** Sync convenience: the per-folder defaults, {} until the fetch settles. */
+export function projectFolderAccessGroups(service: string): Record<string, UploadAccessGroup> {
+	return folderAccessGroupsFrom(cachedProjectSettings(service));
 }
 
 /**

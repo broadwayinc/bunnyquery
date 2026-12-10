@@ -63,6 +63,12 @@ import {
     normalizeUploadAccessGroup,
     projectAsksUploadAccess,
     projectUploadAccessGroup,
+    // Access levels and per-folder defaults (owner, 2026-12-09).
+    projectAccessSettingForPath,
+    projectAsksUploadAccessForPath,
+    projectUploadAccessGroupForPath,
+    uploadAccessGroupOfRecord,
+    canUploadAtAccessGroup,
     // The project's own opening line, from the same bq::settings record.
     projectChatGreeting,
     UPLOAD_ACCESS_GROUPS,
@@ -2094,7 +2100,21 @@ import {
         },
         getClearedAt: function () { return getClearedAt(); },
         // attachment upload I/O (bunnyquery: get-signed-url + db CDN)
-        uploadFile: function (a) { return uploadFileToDb(a.file, a.storagePath, a.onProgress, a.setAbort, a.checkExistence); },
+        uploadFile: function (a) {
+            // Below the upload level (owner, 2026-12-09): checked BEFORE any byte is sent,
+            // on the settled setting. The clip is hidden as soon as the setting is known; a
+            // file attached before that fails here with a plain reason (its chip turns red)
+            // instead of uploading a file whose records the backend would refuse.
+            return readyProjectSettings(S.projectId).then(function () {
+                if (uploadsBelowLevelForUser()) {
+                    applyUploadLevelGate();
+                    var err = new Error("Your access level is below the level this project records files at, so you cannot upload files here.");
+                    err.code = "BELOW_UPLOAD_LEVEL";
+                    throw err;
+                }
+                return uploadFileToDb(a.file, a.storagePath, a.onProgress, a.setAbort, a.checkExistence);
+            });
+        },
         getTemporaryUrl: function (path) { return getTemporaryUrlDb(path, ATTACHMENT_URL_EXPIRES_SECONDS); },
         deleteExistingFileRecord: function (path) { return deleteFileIndexRecordDb(path); },
         ensureFileIndexRecord: function (path, meta, keepGroup) {
@@ -3081,11 +3101,9 @@ import {
         return Promise.resolve(S.skapi.getRecords({ service: S.projectId, unique_id: "src::" + storagePath }))
             .then(function (found) {
                 var rec = found && found.list && found.list[0];
-                var group = rec && rec.table ? rec.table.access_group : undefined;
-                if (group === "private") return "private";
-                if (group === 0 || group === "public") return "public";
-                if (group === 1 || group === "authorized") return "authorized";
-                return null;
+                // Numbered levels (2-99) are kept too, so a reindex or overwrite of a
+                // level-5 file stays at level 5.
+                return uploadAccessGroupOfRecord(rec && rec.table ? rec.table.access_group : undefined);
             }, function (err) {
                 var code = err && (err.code || (err.error && err.error.code));
                 var message = String((err && err.message) || "");
@@ -3813,10 +3831,38 @@ import {
         // MCP rejects the writes server-side too; hiding the affordance here means the
         // user never hits that wall.
         if (!S.user) return true;
+        var ag = (S.user && typeof S.user.access_group === "number") ? S.user.access_group : 0;
+        // BELOW THE UPLOAD LEVEL (owner, 2026-12-09): when the project (or the folder this
+        // user's uploads go to) records files at an access LEVEL above this user's own, the
+        // user cannot upload or change data at all, and the attach affordances are hidden.
+        // Answered from the settings cache: unsettled reads as allowed, and renderChat's
+        // settle callback takes the clip away if the real setting says otherwise.
+        if (uploadsBelowLevelForUser()) return true;
         var conf = (S.service && S.service.conf) || {};
         if (!conf.freeze_database) return false;
-        var ag = (S.user && typeof S.user.access_group === "number") ? S.user.access_group : 0;
         return ag < 99;
+    }
+    function uploadsBelowLevelForUser() {
+        if (!S.user || !S.projectId) return false;
+        var ag = typeof S.user.access_group === "number" ? S.user.access_group : 0;
+        var setting = projectAccessSettingForPath(S.projectId, attachmentStoragePath("file"));
+        return !canUploadAtAccessGroup(setting, ag, false);
+    }
+    // The settings record settled after the composer was built, and this user is below the
+    // level now in force: take the clip button and its file input away, exactly as a
+    // composer built with the setting already known would have omitted them. Drag and drop
+    // asks uploadsFrozenForUser on every event, so it needs nothing here.
+    function applyUploadLevelGate() {
+        if (!uploadsFrozenForUser() || !CS.attachBtnEl) return;
+        var btn = CS.attachBtnEl;
+        var wrap = btn.parentNode;
+        if (wrap) {
+            var fileInput = wrap.querySelector(".bq-attach-input");
+            if (fileInput) wrap.removeChild(fileInput);
+            wrap.removeChild(btn);
+            if (CS.inputEl) CS.inputEl.classList.add("bq-input--noattach");
+        }
+        CS.attachBtnEl = null;
     }
     function updateComposerControls() {
         // Nothing here is gated on CS.uploadingAttachments any more: a send whose
@@ -3861,11 +3907,11 @@ import {
             return true;
         }
         chatEl.addEventListener("dragenter", function (e) {
-            if (!hasFiles(e) || S.aiPlatform === "none" || CS.chatSettingsOpen) return;
+            if (!hasFiles(e) || S.aiPlatform === "none" || CS.chatSettingsOpen || uploadsFrozenForUser()) return;
             e.preventDefault(); depth++; showOverlay();
         });
         chatEl.addEventListener("dragover", function (e) {
-            if (!hasFiles(e) || S.aiPlatform === "none" || CS.chatSettingsOpen) return;
+            if (!hasFiles(e) || S.aiPlatform === "none" || CS.chatSettingsOpen || uploadsFrozenForUser()) return;
             e.preventDefault(); if (e.dataTransfer) e.dataTransfer.dropEffect = "copy";
         });
         chatEl.addEventListener("dragleave", function (e) {
@@ -3873,7 +3919,7 @@ import {
             depth--; if (depth <= 0) { depth = 0; hideOverlay(); }
         });
         chatEl.addEventListener("drop", function (e) {
-            if (!hasFiles(e) || S.aiPlatform === "none" || CS.chatSettingsOpen) return;
+            if (!hasFiles(e) || S.aiPlatform === "none" || CS.chatSettingsOpen || uploadsFrozenForUser()) return;
             e.preventDefault(); depth = 0; hideOverlay();
             // A second drop while the first is still being read would queue another
             // directory walk behind the one already making the page feel slow.
@@ -5724,7 +5770,7 @@ import {
         // can leave and open another project while it is in flight.
         (function (openedFor) {
             readyProjectSettings(openedFor).then(function () {
-                if (S.projectId === openedFor) refreshGreetingEl();
+                if (S.projectId === openedFor) { refreshGreetingEl(); applyUploadLevelGate(); }
             });
         })(S.projectId);
         // reset transient chat state on (re)entry
@@ -6036,7 +6082,8 @@ import {
     }
     function decideUploadAccessGroup(storagePath) {
         var svc = S.projectId;
-        if (!projectAsksUploadAccess(svc)) return Promise.resolve(projectUploadAccessGroup(svc));
+        // The folder's own default wins over the project's setting (and over "ask").
+        if (!projectAsksUploadAccessForPath(svc, storagePath)) return Promise.resolve(projectUploadAccessGroupForPath(svc, storagePath));
         // Under "ask" the project names no group, so the modal opens on the same
         // value an unset project would have used.
         var fallback = projectUploadAccessGroup(svc);

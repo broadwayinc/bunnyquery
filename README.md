@@ -42,6 +42,13 @@ release-by-release changelog is [HISTORY.md](HISTORY.md).
   email verification, account recovery, and "Sign in with Google".
 - **Conversation history**: paginated, with "Fetching history…" indicators on
   first load and on scroll-up.
+- **Access levels**: the project's **Default access** (bunnyquery.com Settings) can be
+  Public, Signed in users, Only me, Ask every time, or an **access level** from 2 to 99:
+  files are then recorded at that level and only users whose own access level is that
+  number or higher can ask about them. A folder can have its own default (the
+  `folder_access_groups` key of `bq::settings`). A signed-in user whose access level is
+  **below** the level in force for their uploads sees no attach button and cannot drop
+  files; the MCP also refuses their chat's record writes.
 - **Attachments**: drag-and-drop files and folders, per-file upload status
   (uploading / failed / indexed), overflow collapsing for large batches, and a
   prompt when an upload hits a file that already exists (skip / reindex only /

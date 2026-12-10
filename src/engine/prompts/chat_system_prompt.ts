@@ -162,11 +162,12 @@ WRONG ANSWER: when the user says an answer is wrong (or sends "This answer seems
 	// other groups; reference alone spans every table and group. "An index or tag needs
 	// table_name" is getRecords' own text (table_name, index, tags). A raw number renders
 	// unquoted, so 1 is "authorized" and 0 is "public".
-	const groupIsPublic = indexGroupLiteral === '"public"' || indexGroupLiteral === '0';
+	// 2026-12-09 (access levels): the empty-result retry used to name groups 0, 1 and "private",
+	// which never reaches a file at level 2-99. A BunnyQuery chat read that names a table and
+	// leaves access_group out is now answered by the MCP from every group of that table the
+	// caller may read (tools-call.js fanOutGroups), so the retry is "ask again without it".
 	const accessGroupRule =
-`THIS PROJECT INDEXES AT access_group ${indexGroupLiteral}: pass access_group ${indexGroupLiteral} EXPLICITLY on EVERY query that names a table_name, whether it filters by index, by tag or by nothing, and never rely on a default: a group left off is NOT "all groups", and any user but the project's owner is then answered from access_group 0 (public) alone${groupIsPublic
-			? ''
-			: `, so a table indexed at ${indexGroupLiteral} would look empty with its records sitting right there`}. Files uploaded before the project's setting changed may sit at another group, so when a table query comes back empty, retry it in the other groups among 0, 1 and "private" before concluding there is nothing. Reference is the exception: reference ALONE spans EVERY table and EVERY access group, so getRecords with reference "src::<the file's storage path>" is the one call that returns a whole file's records wherever the indexer put them; adding table_name narrows it to that table, and access_group WITHOUT table_name fails.`;
+`THIS PROJECT INDEXES AT access_group ${indexGroupLiteral}: pass access_group ${indexGroupLiteral} EXPLICITLY on EVERY query that names a table_name, whether it filters by index, by tag or by nothing: that one group answers fastest. Files can sit at other groups (uploaded before the setting changed, a folder with its own group, a file whose group was changed, or a numbered access level), so when a table query comes back empty, ask it again WITHOUT access_group before concluding there is nothing: the server then reads every access group of that table that this user may read. Reference is the exception: reference ALONE spans EVERY table and EVERY access group, so getRecords with reference "src::<the file's storage path>" is the one call that returns a whole file's records wherever the indexer put them; adding table_name narrows it to that table, and access_group WITHOUT table_name fails.`;
 
 	// Trimmed 2026-11-22 (efficiency item 7), each rule removed here is stated in a
 	// chat-profile tool description the model reads on every step:

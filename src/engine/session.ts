@@ -65,6 +65,7 @@ import { parseAttachmentContent } from './attachment_parsers';
 import { copiesToPromote } from './identical';
 import type { ChatHost, ChatState, ChatMessage, ChatIdentity, PinnedDispatchContext, IndexQueueSnapshot } from './host';
 import type { IndexingGroup } from './indexing_groups';
+import type { UploadAccessGroup } from './project_settings';
 
 function sleep(ms: number): Promise<void> {
 	return new Promise(function (r) { setTimeout(r, ms); });
@@ -1177,7 +1178,7 @@ export class ChatSession {
 			chain = chain.then(function () {
 				var claimed = false;
 				var url = '';
-				var group: 'public' | 'authorized' | 'private' | undefined;
+				var group: UploadAccessGroup | undefined;
 				return self.claimIndexRun(storagePath).then(function (ok) {
 					claimed = ok;
 					if (!ok) return; // already being indexed
@@ -9858,7 +9859,7 @@ export class ChatSession {
 					// The group the file's EXISTING src:: record is at, read BEFORE the
 					// delete below destroys it: a re-index or an overwrite keeps the file's
 					// visibility instead of re-deciding it (host.readFileAccessGroup).
-					var existingGroup: 'public' | 'authorized' | 'private' | null = null;
+					var existingGroup: UploadAccessGroup | null = null;
 					// True once the old index of a file that was already here has been
 					// cleared. A cancel that lands BEFORE that leaves the old index as it
 					// is (a file the user chose to keep and Reindex must not end up with
@@ -9906,7 +9907,7 @@ export class ChatSession {
 					// The access group the host actually recorded this file at. Read
 					// AFTER ensureFileIndexRecord so the value here is the one the
 					// "src::" record really carries, never a second guess at it.
-					var accessGroup: 'public' | 'authorized' | 'private' | undefined;
+					var accessGroup: UploadAccessGroup | undefined;
 					preIndex = preIndex.then(function () {
 						if (alreadyIndexing) return;
 						if (existingGroup) { accessGroup = existingGroup; return; }
