@@ -194,8 +194,79 @@ export function presignExpiryEpochMs(url: string): number | null {
 // regex is scanned over the whole reply by the typewriter (session.ts) and by
 // every message render (parseMsgParts), that is a permanently frozen tab the
 // moment such a message arrives. Same matches either way, linear time.
+//
+// LINK_LABEL: a file name may hold square brackets ("[양식]계약서.docx"), so a label is
+// first read as text with BALANCED brackets in it (two levels deep). The old spelling,
+// everything up to the first "]", ended the label inside the name, and the whole
+// "[[양식]계약서.docx](path)" was printed raw. That spelling stays as the second choice,
+// so a label with an unmatched "[" matches exactly as it always did. Same one way per
+// character rule as above.
+const LINK_LABEL = '(?:(?:[^\\[\\]\\n]|\\[(?:[^\\[\\]\\n]|\\[[^\\[\\]\\n]*\\])*\\])+|[^\\]\\n]+)';
+const LINK_PATH = '(?:[^()\\n]|\\([^()\\n]*\\))+';
+
 export function createInlineLinkRegex(): RegExp {
-	return /src::(\S+)|\[([^\]\n]+)\]\((https?:\/\/(?:[^\s()]|\([^\s()]*\))+)\)|\[([^\]\n]+)\]\(((?:[^()\n]|\([^()\n]*\))+)\)|(https?:\/\/[^\s<>"']+)/g;
+	return new RegExp(
+		'src::(\\S+)'
+		+ '|\\[(' + LINK_LABEL + ')\\]\\((https?:\\/\\/(?:[^\\s()]|\\([^\\s()]*\\))+)\\)'
+		+ '|\\[(' + LINK_LABEL + ')\\]\\((' + LINK_PATH + ')\\)'
+		+ '|(https?:\\/\\/[^\\s<>"\']+)',
+		'g',
+	);
+}
+
+/**
+ * Where a link that is still being written starts in the last line of a streaming
+ * answer, or -1: `[label](target` with no closing ")", or `[label` with no closing "]".
+ * Read with the same grammar as the finished link, so brackets inside a file name or a
+ * path ("[[양식]a.docx](db:b/[양식]a") do not end it early.
+ */
+export function pendingLinkStart(line: string): number {
+	var linkRe = createInlineLinkRegex(), from = 0, m: RegExpExecArray | null;
+	// only past the last finished link: that one is settled (src:: and bare urls have
+	// their own rule and may still be growing)
+	while ((m = linkRe.exec(line)) !== null) if (m[0].charAt(0) === '[') from = m.index + m[0].length;
+	var rest = line.slice(from);
+	var target = new RegExp('\\[' + LINK_LABEL + '\\]\\((?:[^()\\n]|\\([^()\\n]*\\))*(?:\\([^()\\n]*)?$').exec(rest);
+	if (target) return from + target.index;
+	// The last "[" with no "]" after it, moved out to the brackets around it.
+	var level = 0, found = -1;
+	for (var i = rest.length - 1; i >= 0; i--) {
+		var c = rest.charAt(i);
+		if (c === ']') level++;
+		else if (c === '[') { if (level > 0) level--; else found = i; }
+	}
+	return found === -1 ? -1 : from + found;
+}
+
+/** One `[label](path)` at the start of a string, read with the same grammar. */
+export function leadingFileLink(text: string): { label: string; path: string } | null {
+	var m = new RegExp('^\\[(' + LINK_LABEL + ')\\]\\((' + LINK_PATH + ')\\)').exec(text || '');
+	return m ? { label: m[1], path: m[2] } : null;
+}
+
+/** True when every `open` in `value` has its `close`, in order, at most `depth` deep. */
+function balanced(value: string, open: string, close: string, depth: number): boolean {
+	var level = 0;
+	for (var i = 0; i < value.length; i++) {
+		var c = value.charAt(i);
+		if (c === open) { if (++level > depth) return false; }
+		else if (c === close) { if (--level < 0) return false; }
+	}
+	return level === 0;
+}
+
+/**
+ * The `[name](path)` link the clients write for a stored file (the indexing rows and
+ * bubbles), in a form createInlineLinkRegex always reads back, whatever the file is
+ * called. A name with unmatched brackets shows its "]" as the full-width one; a path
+ * with unmatched parentheses is url-encoded, which the bare-path branch decodes.
+ */
+export function storedFileLink(name: string, path: string): string {
+	var label = balanced(name, '[', ']', 2) ? name : name.replace(/\]/g, '\uFF3D');
+	var target = balanced(path, '(', ')', 1)
+		? path
+		: encodePathSegments(path).replace(/\(/g, '%28').replace(/\)/g, '%29');
+	return '[' + label + '](' + target + ')';
 }
 
 export function safeDecodeURIComponent(v: string): string {
@@ -301,7 +372,7 @@ export function readExpiredAttachmentHref(href: string): string | null {
 export function sanitizeAttachmentLinksForHistory(content: string, projectId: string, forAssistant?: boolean): string {
 	if (!content) return content;
 	if (!forAssistant && content.indexOf('Attached files:') === -1) return content;
-	return content.replace(/\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/g, function (_m: string, label: string, href: string) {
+	return content.replace(new RegExp('\\[(' + LINK_LABEL + ')\\]\\((https?:\\/\\/[^\\s)]+)\\)', 'g'), function (_m: string, label: string, href: string) {
 		if (!isServiceDbAttachmentHref(href, projectId)) return _m;
 		var remotePath = extractRemotePathFromAttachmentHref(href, projectId);
 		var fullPath = remotePath || normalizeAttachmentPathCandidate(label);

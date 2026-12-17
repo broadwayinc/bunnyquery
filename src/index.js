@@ -85,6 +85,7 @@ import {
     // two drifted apart before.
     getInputTokenBudget,
     createInlineLinkRegex,
+    storedFileLink,
     extractRemotePathFromAttachmentHref,
     normalizeAttachmentPathCandidate,
     buildDisplayExpiredAttachmentHref,
@@ -2740,7 +2741,7 @@ import {
     // https://_expired_.url/… href must NOT be used here (it would render as a
     // plain external link that never refreshes). reindex=true shows "Reindexing:".
     function buildIndexingLabel(name, mime, size, storagePath, reindex, continued) {
-        var nameLabel = storagePath ? "[" + name + "](" + storagePath + ")" : name;
+        var nameLabel = storagePath ? storedFileLink(name, storagePath) : name;
         // A CONTINUE pass of a big file gets a compact, visibly different label so a
         // long multi-window run reads as progress, not the same task repeating.
         if (continued) return "Indexing (continuing) " + nameLabel;
@@ -4685,7 +4686,7 @@ import {
     }
 
     function indexGroupLabel(group) {
-        var nameLabel = group.path ? "[" + group.name + "](" + group.path + ")" : group.name;
+        var nameLabel = group.path ? storedFileLink(group.name, group.path) : group.name;
         return indexGroupVerb(group) + " " + nameLabel;
     }
 
@@ -5267,7 +5268,13 @@ import {
         },
             h("span", { class: "bq-index-icon", html: indexGroupIcon(group) }),
             label,
-            indexGroupCount(group) ? h("span", { class: "bq-index-count", text: indexGroupCount(group) }) : null,
+            // A linked copy's line is a sentence: it gives way to the file name
+            // (.is-linked, chat.css) and its title holds the whole of it.
+            indexGroupCount(group)
+                ? h("span", indexGroupLinkedLabel(group)
+                    ? { class: "bq-index-count is-linked", text: indexGroupCount(group), title: indexGroupCount(group) }
+                    : { class: "bq-index-count", text: indexGroupCount(group) })
+                : null,
             // Spinning arrows while this row's history is being paged in —
             // separate from the status icon, so a green (done) row spins too.
             indexGroupFetching[group.key]

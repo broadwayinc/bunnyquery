@@ -1702,8 +1702,51 @@ function presignExpiryEpochMs(url) {
   }
   return null;
 }
+var LINK_LABEL = "(?:(?:[^\\[\\]\\n]|\\[(?:[^\\[\\]\\n]|\\[[^\\[\\]\\n]*\\])*\\])+|[^\\]\\n]+)";
+var LINK_PATH = "(?:[^()\\n]|\\([^()\\n]*\\))+";
 function createInlineLinkRegex() {
-  return /src::(\S+)|\[([^\]\n]+)\]\((https?:\/\/(?:[^\s()]|\([^\s()]*\))+)\)|\[([^\]\n]+)\]\(((?:[^()\n]|\([^()\n]*\))+)\)|(https?:\/\/[^\s<>"']+)/g;
+  return new RegExp(
+    "src::(\\S+)|\\[(" + LINK_LABEL + ")\\]\\((https?:\\/\\/(?:[^\\s()]|\\([^\\s()]*\\))+)\\)|\\[(" + LINK_LABEL + ")\\]\\((" + LINK_PATH + `)\\)|(https?:\\/\\/[^\\s<>"']+)`,
+    "g"
+  );
+}
+function pendingLinkStart(line) {
+  var linkRe = createInlineLinkRegex(), from = 0, m;
+  while ((m = linkRe.exec(line)) !== null) if (m[0].charAt(0) === "[") from = m.index + m[0].length;
+  var rest = line.slice(from);
+  var target = new RegExp("\\[" + LINK_LABEL + "\\]\\((?:[^()\\n]|\\([^()\\n]*\\))*(?:\\([^()\\n]*)?$").exec(rest);
+  if (target) return from + target.index;
+  var level = 0, found = -1;
+  for (var i = rest.length - 1; i >= 0; i--) {
+    var c = rest.charAt(i);
+    if (c === "]") level++;
+    else if (c === "[") {
+      if (level > 0) level--;
+      else found = i;
+    }
+  }
+  return found === -1 ? -1 : from + found;
+}
+function leadingFileLink(text) {
+  var m = new RegExp("^\\[(" + LINK_LABEL + ")\\]\\((" + LINK_PATH + ")\\)").exec(text || "");
+  return m ? { label: m[1], path: m[2] } : null;
+}
+function balanced(value, open, close, depth) {
+  var level = 0;
+  for (var i = 0; i < value.length; i++) {
+    var c = value.charAt(i);
+    if (c === open) {
+      if (++level > depth) return false;
+    } else if (c === close) {
+      if (--level < 0) return false;
+    }
+  }
+  return level === 0;
+}
+function storedFileLink(name, path) {
+  var label = balanced(name, "[", "]", 2) ? name : name.replace(/\]/g, "\uFF3D");
+  var target = balanced(path, "(", ")", 1) ? path : encodePathSegments(path).replace(/\(/g, "%28").replace(/\)/g, "%29");
+  return "[" + label + "](" + target + ")";
 }
 function safeDecodeURIComponent(v) {
   try {
@@ -1781,7 +1824,7 @@ function readExpiredAttachmentHref(href) {
 function sanitizeAttachmentLinksForHistory(content, projectId, forAssistant) {
   if (!content) return content;
   if (!forAssistant && content.indexOf("Attached files:") === -1) return content;
-  return content.replace(/\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/g, function(_m, label, href) {
+  return content.replace(new RegExp("\\[(" + LINK_LABEL + ")\\]\\((https?:\\/\\/[^\\s)]+)\\)", "g"), function(_m, label, href) {
     if (!isServiceDbAttachmentHref(href, projectId)) return _m;
     var remotePath = extractRemotePathFromAttachmentHref(href, projectId);
     var fullPath = remotePath || normalizeAttachmentPathCandidate(label);
@@ -3852,19 +3895,18 @@ function canonIndexKey(s) {
 }
 var RUN_RECORD_WORKING_STALE_MS = 6 * 60 * 60 * 1e3;
 var INDEXING_LABEL_RE = /^(Re)?[Ii]ndexing(\s*\(continuing\))?\s*:?\s+(.+)$/;
-var LEADING_MD_LINK_RE = /^\[([^\]]+)\]\(([^)]+)\)/;
 function parseIndexingLabel(content) {
   if (typeof content !== "string" || !content) return null;
   var firstLine = content.split("\n")[0].trim();
   var m = firstLine.match(INDEXING_LABEL_RE);
   if (!m) return null;
   var head = m[3].split(" \xB7 ")[0].trim();
-  var link = head.match(LEADING_MD_LINK_RE);
-  var name = link ? link[1].trim() : head;
+  var link = leadingFileLink(head);
+  var name = link ? link.label.trim() : head;
   if (!name) return null;
   return {
     name,
-    path: link ? link[2].trim() : void 0,
+    path: link ? link.path.trim() : void 0,
     continued: !!m[2],
     isReindex: !!m[1]
   };
@@ -6733,7 +6775,6 @@ function pollErrorBody(err) {
 }
 var NO_TEXT_RESPONSE = "No text response received from AI provider.";
 var EMPTY_PROVIDER_BODY = { content: [], output: [] };
-var LIVE_PENDING_LINK_WINDOW = 512;
 var STREAM_RECOVERY_PER_LOAD = 2;
 function liveSafePrefix(text) {
   if (!text) return "";
@@ -6750,16 +6791,9 @@ function liveSafePrefix(text) {
   var head = text.slice(0, cut);
   var lineStart = head.lastIndexOf("\n") + 1;
   var line = head.slice(lineStart);
-  var open = line.lastIndexOf("[");
-  if (open !== -1 && line.length - open <= LIVE_PENDING_LINK_WINDOW) {
-    var rest = line.slice(open);
-    var close = rest.indexOf("]");
-    if (close === -1) {
-      cut = lineStart + open;
-    } else if (rest.charAt(close + 1) === "(" && rest.indexOf(")", close + 1) === -1) {
-      cut = lineStart + open;
-    }
-  }
+  var tail = line.slice(-512);
+  var pendingAt = pendingLinkStart(tail);
+  if (pendingAt !== -1) cut = lineStart + (line.length - tail.length) + pendingAt;
   var tokStart = line.length;
   while (tokStart > 0 && !/\s/.test(line.charAt(tokStart - 1))) tokStart--;
   var tok = line.slice(tokStart);
@@ -15032,6 +15066,7 @@ exports.isTransportFailure = isTransportFailure;
 exports.isUploadAccessLevel = isUploadAccessLevel;
 exports.isUploadCancelledError = isUploadCancelledError;
 exports.isWindowedReadFile = isWindowedReadFile;
+exports.leadingFileLink = leadingFileLink;
 exports.linkIdenticalFile = linkIdenticalFile;
 exports.linkUnavailableKeyForHref = linkUnavailableKeyForHref;
 exports.linkUnavailableKeyForPath = linkUnavailableKeyForPath;
@@ -15078,6 +15113,7 @@ exports.parseIndexingRequestText = parseIndexingRequestText;
 exports.parseLinkedReply = parseLinkedReply;
 exports.patchProjectSettings = patchProjectSettings;
 exports.peekImagePreviewUrl = peekImagePreviewUrl;
+exports.pendingLinkStart = pendingLinkStart;
 exports.prepareDownloadText = prepareDownloadText;
 exports.presignExpiryEpochMs = presignExpiryEpochMs;
 exports.previewImageContentType = previewImageContentType;
@@ -15135,6 +15171,7 @@ exports.skipDuplicateFilesFrom = skipDuplicateFilesFrom;
 exports.splitLabelForFit = splitLabelForFit;
 exports.statusPushEnabled = statusPushEnabled;
 exports.statusPushLive = statusPushLive;
+exports.storedFileLink = storedFileLink;
 exports.streamRecoveryEnabled = streamRecoveryEnabled;
 exports.streamRecoveryLabels = streamRecoveryLabels;
 exports.streamRecoveryPhase = streamRecoveryPhase;

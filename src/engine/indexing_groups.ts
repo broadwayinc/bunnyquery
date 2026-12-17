@@ -69,6 +69,7 @@ import { windowedIndexingEnabled } from './config';
 import { MAX_INDEXING_RESUME_PASSES } from './requests';
 import { messageTimeMs, formatIndexDuration } from './time';
 import { parseLinkedReply, linkedRowLabel } from './identical';
+import { leadingFileLink } from './links';
 
 export type IndexingGroupStatus = 'active' | 'done' | 'error' | 'cancelled';
 
@@ -372,7 +373,6 @@ export const RUN_RECORD_WORKING_STALE_MS = 6 * 60 * 60 * 1000;
 //   "Reindexing: name · mime"
 //   "Indexing (continuing) [name](path)"
 const INDEXING_LABEL_RE = /^(Re)?[Ii]ndexing(\s*\(continuing\))?\s*:?\s+(.+)$/;
-const LEADING_MD_LINK_RE = /^\[([^\]]+)\]\(([^)]+)\)/;
 
 export function parseIndexingLabel(
 	content: string,
@@ -383,12 +383,12 @@ export function parseIndexingLabel(
 	if (!m) return null;
 	// Only the first " · " segment is the file; the rest is mime/size trivia.
 	var head = m[3].split(' · ')[0].trim();
-	var link = head.match(LEADING_MD_LINK_RE);
-	var name = link ? link[1].trim() : head;
+	var link = leadingFileLink(head);
+	var name = link ? link.label.trim() : head;
 	if (!name) return null;
 	return {
 		name: name,
-		path: link ? link[2].trim() : undefined,
+		path: link ? link.path.trim() : undefined,
 		continued: !!m[2],
 		isReindex: !!m[1],
 	};

@@ -1674,6 +1674,18 @@
 /* Passes LOADED, never a server-side total: history pages newest-first, so any
    total derived from what is on screen is a lower bound. */
 .bq-index-count { flex: 0 0 auto; opacity: 0.75; font-size: 0.72rem; }
+/* A linked copy's line ("Same content as A.docx: linked in 0.7 s, no AI used") holds
+   a file name of any length. At a fixed width it squeezed the row's own file name
+   into a thin column, so this one gives way first (the huge shrink factor: the name
+   loses not even a fraction of a pixel, which would already cut "a.pdf" to "a.p..."): cut to the row with an ellipsis,
+   never below a fifth of it. The whole sentence is in its title. */
+.bq-index-count.is-linked {
+    flex: 0 1000000 auto;
+    min-width: min(20%, 12rem);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
 /* Stop indexing. Only ever rendered while a file has a queued/running pass, so
    it never competes with the row's normal (collapsed, finished) look. Sized off
    the row's own font so it stays a thin strip, not a chat action button. */

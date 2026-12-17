@@ -57,7 +57,7 @@ import { isErrorResponseBody, isAuthExpiredError, isNonRetryableRequestError, ge
 import { buildBoundedChatMessages } from './budget';
 import { extractRetrievalNote, type RetrievalNote } from './retrieval_memory';
 import { retrievalNoteOfAnswer, answerUsedNoDataTool } from './citations';
-import { createInlineLinkRegex, sanitizeAttachmentLinksForHistory } from './links';
+import { createInlineLinkRegex, pendingLinkStart, sanitizeAttachmentLinksForHistory } from './links';
 import { markImagePreviewStale } from './image_preview';
 import { chatCacheKey, indexScopeKey, mapHistoryListToMessages, extractLastUserTextFromRequest, listedRequestText, isIndexingRequestText, parseIndexingRequestText, probeBgQueue, BG_PROBE_TTL_MS, fetchLiveIndexingKeys, getSplitChatHistory, shouldRescueInFlightMessage, adoptLocalAnswerIntoPage, adoptLiveTextIntoRunningRow } from './history';
 import { wallClockNow, requestIdTimeMs, messageTimeMs } from './time';
@@ -555,16 +555,9 @@ export function liveSafePrefix(text: string): string {
 
 	// 2. An inline link whose url has not arrived. Windowed (see the constant): a
 	//    bracket far behind the write head belongs to prose, not to a pending link.
-	var open = line.lastIndexOf('[');
-	if (open !== -1 && (line.length - open) <= LIVE_PENDING_LINK_WINDOW) {
-		var rest = line.slice(open);
-		var close = rest.indexOf(']');
-		if (close === -1) {
-			cut = lineStart + open;
-		} else if (rest.charAt(close + 1) === '(' && rest.indexOf(')', close + 1) === -1) {
-			cut = lineStart + open;
-		}
-	}
+	var tail = line.slice(-LIVE_PENDING_LINK_WINDOW);
+	var pendingAt = pendingLinkStart(tail);
+	if (pendingAt !== -1) cut = lineStart + (line.length - tail.length) + pendingAt;
 
 	// 3. A trailing bare url / src:: token. Only once it is RECOGNISABLE as one: the
 	//    few characters of a half-written scheme ("https:/") render as plain text and

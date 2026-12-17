@@ -5,8 +5,8 @@ Changes to the widget (`bunnyquery.js` / `bunnyquery.css`) and the chat engine
 
 A few notes on how to read this:
 
-- **Published vs built.** The source tree is at **1.23.1**. The latest version on npm
-  when this was written is 1.23.0. Versions that never reached npm on their own: 1.6.1, 1.6.3 and 1.6.4 (their changes shipped inside 1.6.2
+- **Published vs built.** The source tree is at **1.23.2**. The latest version on npm
+  when this was written is 1.23.1. Versions that never reached npm on their own: 1.6.1, 1.6.3 and 1.6.4 (their changes shipped inside 1.6.2
   and 1.7.0) and the source bumps 1.8.7, 1.9.2, 1.9.12, 1.12.0, 1.14.0-beta.0 and
   1.15.0-beta.0. Two numbers were skipped outright and exist nowhere: 1.10.9 and 1.15.3.
 - **Gap between 1.8.0 and 1.10.0.** Versions 1.8.1 to 1.9.12 shipped without
@@ -25,7 +25,12 @@ A few notes on how to read this:
 
 ---
 
-## 1.23.1 (2026-12-10, not yet published)
+## 1.23.2 (2026-12-17)
+
+- **File names with square brackets are links again.** A file called `[양식]계약서.docx` printed its raw `[[양식]계약서.docx](path)` in the indexing rows, the indexing bubbles and answers that linked it, because a link's label ended at the first `]`. `createInlineLinkRegex` now reads a label with balanced brackets (two levels deep) and falls back to the old reading, so other text parses as before. `storedFileLink(name, path)` writes the clients' own file links so that they always read back, unmatched brackets and parentheses included. The same grammar is used for history (`sanitizeAttachmentLinksForHistory`), for cached indexing labels, and for holding back a half-written link while an answer streams (`pendingLinkStart`).
+- **A linked copy's line no longer squeezes the file name.** "Same content as ...: linked in 0.7 s, no AI used" kept its full width and pushed the row's file name into a column a few characters wide. It now gives way first, cut with an ellipsis on one line (`.bq-index-count.is-linked`); the whole sentence is in its title.
+
+## 1.23.1 (2026-12-10)
 
 - **An indexing row's "Load more" stays in place while it loads.** It used to vanish for the whole read and give way to the "Loading this file's indexing steps" line, so the control the user had just clicked disappeared. Now that line is shown only while the FIRST page of a row's steps is read (nothing to offer yet); every later page keeps "Load more" where it is as a busy button (`.bq-busy`: same size, running dots, disabled). The engine counts the pages read per file (`passPaging[path].pagesRead`, new, also on `runPassPaging()`), which is what tells the first page from the rest: whether steps happen to be on screen does not (a row opened with live steps already in it, or a later page with none visible). Same on bunnyquery.com.
 - **The dot trail no longer changes width.** The widget's `.bq-loader` dots ("Fetching history...", "Loading indexing history...", the waiting bubbles) grew "." -> ".." -> "..." in a box sized to them, so anything sized to its content (a dialog, a centred line) moved every 0.4 s. The dots now grow inside a box as wide as "..." (`min-width: calc(3ch + 0.6em)`, the dots plus the span's letter-spacing), from its left edge, so they still sit right after their text. Same change on bunnyquery.com.
