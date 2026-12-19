@@ -39,6 +39,7 @@ import {
 	upsertIndexRunRecordSafe,
 	rememberMcpListTools,
 	forgetMcpListToolsOnFailure,
+	noteClaudeWebSearchRefusal,
 	type ChatTurnContext,
 	type IndexRunStatus,
 	type IndexRunPatch,
@@ -3744,7 +3745,7 @@ export class ChatSession {
 	private _settleChatTurnTools(turn: ChatTurnContext | undefined, response: any, failed?: boolean): void {
 		if (!turn || turn.settled) return;
 		turn.settled = true;
-		if (failed || isErrorResponseBody(response)) { forgetMcpListToolsOnFailure(turn, response); return; }
+		if (failed || isErrorResponseBody(response)) { forgetMcpListToolsOnFailure(turn, response); noteClaudeWebSearchRefusal(turn, response); return; }
 		if (isPollStopped(response) || this._isCancelledPollResult(response)) return;
 		rememberMcpListTools(turn, response);
 	}

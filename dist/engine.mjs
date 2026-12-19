@@ -1217,7 +1217,7 @@ WHEN THE DATA DOES NOT HAVE IT, SAY SO. Once you have searched the way these rul
 A CODE, NUMBER OR EXACT QUOTE THAT searchText DID NOT FIND (an identifier or a quote, not a topic or how-to question, which follows FILES IN ANOTHER LANGUAGE first): when it answers search_complete with no hit, and what its message says was NOT searched has been checked as it says (the skipped_without_page_text files; the records ONLY when the value could be a spreadsheet cell or a row, and then with ONE filtered getRecords on that value, never by paging through a whole table), keep the answer short. The text read from photos, scans and other images IS in the page text searchText covered, so a code, serial or phrase asked about a photo needs no records read: say plainly that it was not found, name what was searched (the file, and its pages when you searched only some of them, or files_searched files and total_pages_searched pages), and when a recently uploaded file or a photo should hold it, suggest ${reindexHint}, since small or handwritten characters can be misread at indexing. Never present a different file as the match, and never guess the value.
 KEEP WHAT THE DATA SAYS APART FROM WHAT YOU WORKED OUT. A total you computed, a comparison, a trend, an interpretation or a recommendation is yours, not the data's: label it as such ("calculated from...", "this suggests...") and name the rows or files it was made from. Never present an estimate, an assumption or an inference as something the data states.
 These rules govern every claim about the project's data. They do not limit the About BunnyQuery section (answer product questions from it), a greeting, or text the user explicitly asks you to write.`;
-  const webRule = webAccess ? `WEB ACCESS IS ON for this project: when the user asks for something that is not in the project's data, you may search the web for it, but every such fact must be marked as coming from the web (name the site), kept apart from what the project's data says, and never used to fill in or complete a document's content or a record. This is the one exception to the four sources named above.` : `This chat has no web tool: the web is never a source here.`;
+  const webRule = webAccess ? `WEB ACCESS IS ON for this project: when the user asks for something that is not in the project's data, you may search the web for it, but every such fact must be marked as coming from the web (name the site, as a link to the page it came from), kept apart from what the project's data says, and never used to fill in or complete a document's content or a record. This is the one exception to the four sources named above.` : `This chat has no web tool: the web is never a source here.`;
   const documentRules = `DOCUMENTS (a contract, a report, a manual, a letter, any uploaded file the user asks about the content of): when the user NAMED a file (its file name; a document title, a quote or a code they mention is NOT a file name: searchText finds those inside the files), first find its storage path by its "src::" record (see WHERE INDEXED CONTENT LIVES) using the name the user used, then find the page with searchText and that path. A spreadsheet's sheets are page text too: a hit names its sheet and rows, and the row itself is a record (its unique_id is the hit's row_id_prefix plus the row number); a spreadsheet indexed before 2026-11-25 has no page text, so read its rows instead (readFileContent, or its records). When they did not name a file, your FIRST call is searchText without a path: no table list, no file lookup before it. Never list or look up files (getUniqueId on "src::") to find out whether a document, quote or title exists before searching: searchText's hits name the file, and a search that finds nothing says what it could not cover. Either way follow searchText's description to the end, including asking the user once, after quick results, before it searches all files. QUOTE THE EXACT TEXT it returned and CITE THE FILE AND THE PAGE ("report.pdf, page 7"), or for a hit with "sheet" THE FILE AND THE SHEET ("quote.xlsx, sheet \uCD1D\uAD04"), never a sheet page's number; never present a paraphrase as a quote. A file with no page text is read with readFileContent instead and cited by its file name. In a long file (a manual, a book), when a search of the whole file gives too many hits or none that fit, call getFileOutline and search the chapter that fits with searchText page_from and page_to. When the user asks about the content of the documents, pass searchText "question": that question in the user's own words, without names or personal details that are not about the documents. Leave "question" out for anything else.
 WRONG ANSWER: when the user says an answer is wrong (or sends "This answer seems wrong. Please check it again against the documents."), re-read the pages you cited (for a sheet hit, the rows: by its row_id_prefix, never readFileContent on a sheet page) and search again, passing searchText "question" = the user's ORIGINAL question that the disputed answer answered, never the complaint message itself. Then do exactly one of: correct the answer only; correct the answer and call correctSearchLink (when it is among your tools); or keep the answer and quote the text that supports it. Call correctSearchLink only with the page and an exact quote that prove it, and never change data on the user's word alone.`;
   const accessGroupRule = `THIS PROJECT INDEXES AT access_group ${indexGroupLiteral}: pass access_group ${indexGroupLiteral} EXPLICITLY on EVERY query that names a table_name, whether it filters by index, by tag or by nothing: that one group answers fastest. Files can sit at other groups (uploaded before the setting changed, a folder with its own group, a file whose group was changed, or a numbered access level), so when a table query comes back empty, ask it again WITHOUT access_group before concluding there is nothing: the server then reads every access group of that table that this user may read. Reference is the exception: reference ALONE spans EVERY table and EVERY access group, so getRecords with reference "src::<the file's storage path>" is the one call that returns a whole file's records wherever the indexer put them; adding table_name narrows it to that table, and access_group WITHOUT table_name fails.`;
@@ -1658,6 +1658,633 @@ function isTransportFailure(err) {
   if (status === 429 || status >= 500) return true;
   var msg = typeof err.message === "string" ? err.message.toLowerCase() : "";
   return msg.indexOf("network error") !== -1 || msg.indexOf("failed to fetch") !== -1 || msg.indexOf("no response for") !== -1 || msg.indexOf("timed out") !== -1 || msg === "aborted";
+}
+
+// src/engine/sse.ts
+function joinClaudeText(parts) {
+  var out = "";
+  for (var i = 0; i < parts.length; i++) {
+    if (i > 0 && parts[i].at !== parts[i - 1].at + 1) out += "\n";
+    out += parts[i].text;
+  }
+  return out;
+}
+var CLAUDE_EVENTS = {
+  message_start: true,
+  message_delta: true,
+  message_stop: true,
+  content_block_start: true,
+  content_block_delta: true,
+  content_block_stop: true,
+  ping: true
+};
+var CLAUDE_TOOL_BLOCKS = {
+  tool_use: true,
+  server_tool_use: true,
+  mcp_tool_use: true,
+  web_search_tool_use: true
+};
+var OPENAI_TOOL_ITEMS = {
+  function_call: true,
+  mcp_call: true,
+  web_search_call: true,
+  file_search_call: true,
+  code_interpreter_call: true,
+  computer_call: true,
+  image_generation_call: true
+};
+function detectProvider(type) {
+  if (!type) return null;
+  if (type.indexOf("response.") === 0) return "openai";
+  if (CLAUDE_EVENTS[type]) return "claude";
+  return null;
+}
+function lineEnd(s, from) {
+  for (var i = from; i < s.length; i++) {
+    var c = s.charCodeAt(i);
+    if (c === 10) return { at: i, len: 1 };
+    if (c === 13) {
+      if (i + 1 >= s.length) return null;
+      return { at: i, len: s.charCodeAt(i + 1) === 10 ? 2 : 1 };
+    }
+  }
+  return null;
+}
+function readFrame(lines) {
+  var event = "";
+  var data = [];
+  var framed = false;
+  for (var i = 0; i < lines.length; i++) {
+    var line = lines[i];
+    if (!line.length) continue;
+    if (line.charCodeAt(0) === 58) {
+      framed = true;
+      continue;
+    }
+    var colon = line.indexOf(":");
+    var field = colon === -1 ? line : line.slice(0, colon);
+    var value = colon === -1 ? "" : line.slice(colon + 1);
+    if (value.charCodeAt(0) === 32) value = value.slice(1);
+    if (field === "data") {
+      framed = true;
+      data.push(value);
+    } else if (field === "event") {
+      framed = true;
+      event = value;
+    } else if (field === "id" || field === "retry") {
+      framed = true;
+    }
+  }
+  return { event, data: data.join("\n"), framed };
+}
+function createSseParser() {
+  var buf = "";
+  var lines = [];
+  var lastSeq = 0;
+  var sawFraming = false;
+  var raw = "";
+  var rawHasContent = false;
+  var ended = false;
+  var rawParsed = false;
+  var rawBody = null;
+  var provider = null;
+  var terminalEvent = null;
+  var errored = false;
+  var error = null;
+  var stopReason = null;
+  var toolCalls = [];
+  var argBuf = {};
+  var malformedFrames = 0;
+  var malformedToolJson = 0;
+  var message = null;
+  var blocks = /* @__PURE__ */ new Map();
+  var parts = /* @__PURE__ */ new Map();
+  var reasoning = /* @__PURE__ */ new Map();
+  var response = null;
+  var textCache = null;
+  var thinkingCache = null;
+  function feed(text) {
+    if (typeof text !== "string" || !text.length) return;
+    if (!sawFraming) {
+      raw += text;
+      if (!rawHasContent) rawHasContent = /\S/.test(text);
+      rawParsed = false;
+      rawBody = null;
+    }
+    buf += text;
+    var i = 0;
+    for (; ; ) {
+      var end2 = lineEnd(buf, i);
+      if (!end2) break;
+      var line = buf.slice(i, end2.at);
+      i = end2.at + end2.len;
+      if (line.length === 0) dispatch();
+      else lines.push(line);
+    }
+    if (i > 0) buf = buf.slice(i);
+  }
+  function feedChunks(chunks) {
+    if (!chunks || !chunks.length) return;
+    for (var i = 0; i < chunks.length; i++) {
+      var c = chunks[i];
+      if (!c || typeof c !== "object") continue;
+      var seq = typeof c.seq === "number" ? c.seq : 0;
+      if (seq && seq <= lastSeq) continue;
+      if (seq > lastSeq) lastSeq = seq;
+      feed(typeof c.txt === "string" ? c.txt : "");
+    }
+  }
+  function end() {
+    if (buf.length) {
+      var tail = buf.charCodeAt(buf.length - 1) === 13 ? buf.slice(0, -1) : buf;
+      if (tail.length) lines.push(tail);
+      buf = "";
+    }
+    if (lines.length) dispatch();
+    ended = true;
+  }
+  function isUnframed() {
+    return ended && !sawFraming && rawHasContent;
+  }
+  function dispatch() {
+    var pending = lines;
+    lines = [];
+    if (!pending.length) return;
+    try {
+      var frame = readFrame(pending);
+      if (frame.framed && !sawFraming) {
+        sawFraming = true;
+        raw = "";
+        rawHasContent = false;
+      }
+      if (!frame.data.length) return;
+      if (frame.data === "[DONE]") return;
+      var ev = JSON.parse(frame.data);
+      if (!ev || typeof ev !== "object") {
+        malformedFrames++;
+        return;
+      }
+      var type = typeof ev.type === "string" && ev.type ? ev.type : frame.event;
+      if (!type) {
+        malformedFrames++;
+        return;
+      }
+      if (!provider) provider = detectProvider(type);
+      if (provider === "openai") handleOpenAI(type, ev);
+      else if (provider === "claude") handleClaude(type, ev);
+      else handleUnattributed(type, ev);
+    } catch (e) {
+      malformedFrames++;
+    }
+  }
+  function handleUnattributed(type, ev) {
+    if (type === "error") {
+      takeError(ev && ev.error ? ev : { type: "error", error: ev });
+      return;
+    }
+    malformedFrames++;
+  }
+  function takeError(payload) {
+    errored = true;
+    terminalEvent = "error";
+    error = payload;
+  }
+  function handleClaude(type, ev) {
+    if (type === "ping") return;
+    if (type === "error") {
+      takeError({ type: "error", error: ev && ev.error ? ev.error : ev });
+      return;
+    }
+    if (type === "message_start") {
+      message = ev && ev.message ? shallowClone(ev.message) : { type: "message", role: "assistant" };
+      if (typeof message.stop_reason === "string") stopReason = message.stop_reason;
+      return;
+    }
+    if (type === "content_block_start") {
+      var idx = numberOr(ev.index, -1);
+      if (idx < 0) {
+        malformedFrames++;
+        return;
+      }
+      var block = ev.content_block ? shallowClone(ev.content_block) : {};
+      blocks.set(idx, { block, json: "", sawJson: false });
+      invalidate();
+      if (block && typeof block.type === "string" && CLAUDE_TOOL_BLOCKS[block.type]) {
+        var call = {
+          index: idx,
+          name: typeof block.name === "string" && block.name ? block.name : block.type,
+          type: block.type
+        };
+        if (typeof block.server_name === "string") call.serverName = block.server_name;
+        if (typeof block.id === "string" && block.id) call.id = block.id;
+        toolCalls.push(call);
+      } else if (block && typeof block.type === "string") {
+        markClaudeCallsDone(block);
+      }
+      return;
+    }
+    if (type === "content_block_delta") {
+      var i = numberOr(ev.index, -1);
+      var d = ev.delta;
+      if (i < 0 || !d || typeof d !== "object") {
+        malformedFrames++;
+        return;
+      }
+      var st = blocks.get(i);
+      if (!st) {
+        st = { block: { type: deltaBlockType(d.type) }, json: "", sawJson: false };
+        blocks.set(i, st);
+      }
+      applyClaudeDelta(st, d);
+      invalidate();
+      return;
+    }
+    if (type === "content_block_stop") {
+      var j = numberOr(ev.index, -1);
+      var s = j >= 0 ? blocks.get(j) : void 0;
+      if (s && s.sawJson) finishToolJson(s);
+      if (s && s.block && s.block.input && typeof s.block.input === "object") {
+        var sc = callAt(j);
+        if (sc) sc.input = s.block.input;
+      }
+      return;
+    }
+    if (type === "message_delta") {
+      if (!message) message = { type: "message", role: "assistant" };
+      var delta = ev.delta;
+      if (delta && typeof delta === "object") {
+        for (var k in delta) {
+          if (Object.prototype.hasOwnProperty.call(delta, k)) message[k] = delta[k];
+        }
+        if (typeof delta.stop_reason === "string") stopReason = delta.stop_reason;
+      }
+      if (ev.usage && typeof ev.usage === "object") {
+        message.usage = mergeInto(shallowClone(message.usage) || {}, ev.usage);
+      }
+      return;
+    }
+    if (type === "message_stop") {
+      terminalEvent = "message_stop";
+      return;
+    }
+    malformedFrames++;
+  }
+  function applyClaudeDelta(st, d) {
+    var t = d.type;
+    if (t === "text_delta") {
+      st.block.text = (st.block.text || "") + str(d.text);
+      return;
+    }
+    if (t === "thinking_delta") {
+      st.block.thinking = (st.block.thinking || "") + str(d.thinking);
+      return;
+    }
+    if (t === "signature_delta") {
+      st.block.signature = (st.block.signature || "") + str(d.signature);
+      return;
+    }
+    if (t === "input_json_delta") {
+      st.json += str(d.partial_json);
+      st.sawJson = true;
+      return;
+    }
+    if (t === "citations_delta") {
+      if (d.citation) {
+        if (!Array.isArray(st.block.citations)) st.block.citations = [];
+        st.block.citations.push(d.citation);
+      }
+      return;
+    }
+    malformedFrames++;
+  }
+  function finishToolJson(st) {
+    if (!st.json.length) {
+      return;
+    }
+    try {
+      st.block.input = JSON.parse(st.json);
+    } catch (e) {
+      malformedToolJson++;
+    }
+  }
+  function callAt(index) {
+    for (var k = toolCalls.length - 1; k >= 0; k--) {
+      if (toolCalls[k].index === index) return toolCalls[k];
+    }
+    return null;
+  }
+  function markClaudeCallsDone(block) {
+    var t = block.type;
+    if (/tool_result$/.test(t)) {
+      var ref = typeof block.tool_use_id === "string" ? block.tool_use_id : "";
+      for (var k = 0; k < toolCalls.length; k++) {
+        if (ref && toolCalls[k].id === ref) toolCalls[k].done = true;
+      }
+      return;
+    }
+    if (t === "text" || t === "thinking" || t === "redacted_thinking") {
+      for (var m = 0; m < toolCalls.length; m++) toolCalls[m].done = true;
+    }
+  }
+  function parseArgs(args) {
+    if (args && typeof args === "object") return args;
+    if (typeof args !== "string" || !args) return void 0;
+    try {
+      return JSON.parse(args);
+    } catch (e) {
+      return void 0;
+    }
+  }
+  function deltaBlockType(deltaType) {
+    if (deltaType === "thinking_delta" || deltaType === "signature_delta") return "thinking";
+    if (deltaType === "input_json_delta") return "tool_use";
+    return "text";
+  }
+  function handleOpenAI(type, ev) {
+    if (type === "response.output_text.delta") {
+      putPart(ev, str(ev.delta), false);
+      invalidate();
+      return;
+    }
+    if (type === "response.output_text.done") {
+      if (typeof ev.text === "string") {
+        putPart(ev, ev.text, true);
+        invalidate();
+      }
+      return;
+    }
+    if (type === "response.reasoning_summary_text.delta" || type === "response.reasoning_text.delta") {
+      putReasoning(type, ev, str(ev.delta), false);
+      invalidate();
+      return;
+    }
+    if (type === "response.reasoning_summary_text.done" || type === "response.reasoning_text.done") {
+      if (typeof ev.text === "string") {
+        putReasoning(type, ev, ev.text, true);
+        invalidate();
+      }
+      return;
+    }
+    if (type === "response.output_item.added") {
+      var item = ev.item;
+      if (item && typeof item.type === "string" && OPENAI_TOOL_ITEMS[item.type]) {
+        var oc = {
+          index: numberOr(ev.output_index, toolCalls.length),
+          // A built-in tool (web_search_call) has no name of its own, so the item
+          // type is the only label there is and a row can still be drawn.
+          name: typeof item.name === "string" && item.name ? item.name : item.type,
+          type: item.type
+        };
+        if (typeof item.id === "string" && item.id) oc.id = item.id;
+        var oa = parseArgs(item.arguments);
+        if (oa !== void 0) oc.input = oa;
+        toolCalls.push(oc);
+      }
+      return;
+    }
+    if (type === "response.mcp_call_arguments.delta" || type === "response.function_call_arguments.delta") {
+      var gi = numberOr(ev.output_index, -1);
+      var gc = callAt(gi);
+      if (gc && gc.input === void 0 && typeof ev.delta === "string") {
+        argBuf[gi] = (argBuf[gi] || "") + ev.delta;
+        var gt = argBuf[gi].trim();
+        if (gt.charAt(gt.length - 1) === "}") {
+          var ga = parseArgs(gt);
+          if (ga !== void 0) gc.input = ga;
+        }
+      }
+      return;
+    }
+    if (type === "response.mcp_call_arguments.done" || type === "response.function_call_arguments.done") {
+      var ac = callAt(numberOr(ev.output_index, -1));
+      var aa = parseArgs(ev.arguments);
+      if (ac && aa !== void 0) ac.input = aa;
+      return;
+    }
+    if (type === "response.mcp_call.completed" || type === "response.mcp_call.failed") {
+      var cc = callAt(numberOr(ev.output_index, -1));
+      if (cc) cc.done = true;
+      return;
+    }
+    if (type === "response.output_item.done") {
+      var di = ev.item;
+      if (di && typeof di.type === "string" && OPENAI_TOOL_ITEMS[di.type]) {
+        var dc = callAt(numberOr(ev.output_index, -1));
+        if (dc) {
+          var da = parseArgs(di.arguments);
+          if (da !== void 0) dc.input = da;
+          else if (di.action && typeof di.action === "object" && dc.input === void 0) dc.input = di.action;
+          dc.done = true;
+        }
+      }
+      return;
+    }
+    if (type === "response.completed" || type === "response.incomplete" || type === "response.failed") {
+      terminalEvent = type;
+      if (ev.response && typeof ev.response === "object") {
+        response = ev.response;
+        var st = response.status;
+        if (st === "incomplete") {
+          var reason = response.incomplete_details && response.incomplete_details.reason;
+          stopReason = typeof reason === "string" && reason ? reason : "incomplete";
+        } else if (typeof st === "string" && st) {
+          stopReason = st;
+        }
+        if (response.error && (response.error.message || response.error.code)) {
+          errored = true;
+          error = response;
+        }
+      }
+      if (type === "response.failed") errored = true;
+      return;
+    }
+    if (type === "response.error" || type === "error") {
+      takeError(ev && ev.error ? ev : { type: "error", error: ev });
+      return;
+    }
+  }
+  function putReasoning(type, ev, text, replace) {
+    var summary = type.indexOf("response.reasoning_summary_text.") === 0;
+    var oi = numberOr(ev.output_index, 0);
+    var idx = numberOr(summary ? ev.summary_index : ev.content_index, 0);
+    var key = oi + ":" + (summary ? "s" : "r") + ":" + idx;
+    var r = reasoning.get(key);
+    if (!r) {
+      r = { oi, idx, kind: summary ? 0 : 1, text: "" };
+      reasoning.set(key, r);
+    }
+    r.text = replace ? text : r.text + text;
+  }
+  function putPart(ev, text, replace) {
+    var oi = numberOr(ev.output_index, 0);
+    var ci = numberOr(ev.content_index, 0);
+    var key = oi + ":" + ci;
+    var p = parts.get(key);
+    if (!p) {
+      p = { oi, ci, text: "" };
+      parts.set(key, p);
+    }
+    p.text = replace ? text : p.text + text;
+  }
+  function invalidate() {
+    textCache = null;
+    thinkingCache = null;
+  }
+  function claudeTextBlocks() {
+    var out = [];
+    blocks.forEach(function(v, k) {
+      if (v.block && v.block.type === "text") out.push({ at: k, text: v.block.text || "" });
+    });
+    return out.sort(function(a, b) {
+      return a.at - b.at;
+    });
+  }
+  function orderedBlocks() {
+    var idx = [];
+    blocks.forEach(function(_v, k) {
+      idx.push(k);
+    });
+    idx.sort(function(a, b) {
+      return a - b;
+    });
+    var out = [];
+    for (var i = 0; i < idx.length; i++) out.push(blocks.get(idx[i]).block);
+    return out;
+  }
+  function orderedParts() {
+    var out = [];
+    parts.forEach(function(p) {
+      out.push(p);
+    });
+    out.sort(function(a, b) {
+      return a.oi !== b.oi ? a.oi - b.oi : a.ci - b.ci;
+    });
+    return out;
+  }
+  function currentText() {
+    if (textCache !== null) return textCache;
+    var out;
+    if (provider === "openai") {
+      out = orderedParts().map(function(p) {
+        return p.text;
+      }).join("\n");
+    } else {
+      out = joinClaudeText(claudeTextBlocks());
+    }
+    textCache = out;
+    return out;
+  }
+  function currentThinking() {
+    if (thinkingCache !== null) return thinkingCache;
+    var out;
+    if (provider === "openai") {
+      var rs = [];
+      reasoning.forEach(function(r) {
+        rs.push(r);
+      });
+      rs.sort(function(a, b) {
+        if (a.oi !== b.oi) return a.oi - b.oi;
+        if (a.idx !== b.idx) return a.idx - b.idx;
+        return a.kind - b.kind;
+      });
+      out = rs.map(function(r) {
+        return r.text;
+      }).join("\n");
+    } else {
+      out = orderedBlocks().filter(function(b) {
+        return b && b.type === "thinking";
+      }).map(function(b) {
+        return b.thinking || "";
+      }).join("\n");
+    }
+    thinkingCache = out;
+    return out;
+  }
+  function buildBody() {
+    if (provider === "openai") {
+      if (response) return response;
+    } else if (blocks.size || message) {
+      var base = message ? shallowClone(message) : { type: "message", role: "assistant" };
+      base.content = orderedBlocks();
+      return base;
+    }
+    if (errored && error) return error;
+    return unframedBody();
+  }
+  function unframedBody() {
+    if (!isUnframed()) return null;
+    if (rawParsed) return rawBody;
+    rawParsed = true;
+    try {
+      var v = JSON.parse(raw);
+      rawBody = v && typeof v === "object" ? v : null;
+    } catch (e) {
+      rawBody = null;
+    }
+    return rawBody;
+  }
+  function snapshot() {
+    return {
+      provider,
+      text: currentText(),
+      thinkingText: currentThinking(),
+      // Copied per call, not just per array: a call's input/done fill in after it
+      // is first seen, and a snapshot already handed out must not change under
+      // its reader.
+      toolCalls: toolCalls.map(function(t) {
+        return Object.assign({}, t);
+      }),
+      toolNames: toolCalls.map(function(t) {
+        return t.name;
+      }),
+      stopReason,
+      complete: terminalEvent !== null,
+      // A terminal event that ENDED the answer rather than KILLED it. The
+      // `errored` term covers all three ways a stream dies with a terminal event
+      // on it: an Anthropic or OpenAI `error` frame (takeError sets both), a
+      // response.failed, and a response.completed/incomplete whose Response
+      // object carries an error payload. See the field's own doc for the loss
+      // this separation prevents.
+      answerComplete: terminalEvent !== null && terminalEvent !== "error" && !errored,
+      terminalEvent,
+      errored,
+      error,
+      malformedFrames,
+      malformedToolJson,
+      unframed: isUnframed(),
+      unframedText: isUnframed() ? raw : null,
+      lastSeq
+    };
+  }
+  return {
+    feed,
+    feedChunks,
+    end,
+    snapshot,
+    finalBody: buildBody
+  };
+}
+function str(v) {
+  return typeof v === "string" ? v : "";
+}
+function numberOr(v, fallback) {
+  return typeof v === "number" && isFinite(v) ? v : fallback;
+}
+function shallowClone(o) {
+  if (!o || typeof o !== "object") return o;
+  var out = Array.isArray(o) ? o.slice() : {};
+  if (!Array.isArray(o)) {
+    for (var k in o) {
+      if (Object.prototype.hasOwnProperty.call(o, k)) out[k] = o[k];
+    }
+  }
+  return out;
+}
+function mergeInto(target, src) {
+  for (var k in src) {
+    if (Object.prototype.hasOwnProperty.call(src, k)) target[k] = src[k];
+  }
+  return target;
 }
 
 // src/engine/links.ts
@@ -2528,6 +3155,11 @@ var claudeWebFetchTool = () => ({
   citations: { enabled: true },
   max_content_tokens: WEB_FETCH_MAX_CONTENT_TOKENS
 });
+var claudeWebSearchTool = () => ({
+  type: "web_search_20250305",
+  name: "web_search"
+});
+var claudeWebSearchOff = /* @__PURE__ */ new Set();
 var OPENAI_RESPONSES_API_URL = "https://api.openai.com/v1/responses";
 var OPENAI_MODELS_API_URL = "https://api.openai.com/v1/models";
 var DEFAULT_OPENAI_IMAGE_DETAIL = "auto";
@@ -2536,9 +3168,9 @@ var openaiWebSearchTool = () => ({
   type: "web_search",
   external_web_access: OPENAI_WEB_SEARCH_EXTERNAL_WEB_ACCESS
 });
-var webToolsForChat = (platform, webAccess) => {
+var webToolsForChat = (platform, webAccess, service) => {
   if (webAccess !== true) return [];
-  if (platform === "claude") return [claudeWebFetchTool()];
+  if (platform === "claude") return claudeWebSearchOff.has(service) ? [claudeWebFetchTool()] : [claudeWebSearchTool(), claudeWebFetchTool()];
   return [openaiWebSearchTool()] ;
 };
 var MCP_NAME = "BunnyQuery";
@@ -2884,6 +3516,10 @@ function forgetMcpListToolsOnFailure(turn, failure) {
   }
   if (status === 400 || status === 422 || text.indexOf("invalid_request_error") !== -1) mcpListToolsReuseOff = true;
 }
+function noteClaudeWebSearchRefusal(turn, failure) {
+  if (!turn || !turn.claudeService) return;
+  if (/web[ _]search[^.]*(not (been )?enabled|disabled)/.test(failureText(failure))) claudeWebSearchOff.add(turn.claudeService);
+}
 async function callClaudeWithMcp({
   prompt,
   messages,
@@ -2962,16 +3598,18 @@ async function callClaudeWithMcp({
           ...mcpServer.defaultConfig ? { default_config: mcpServer.defaultConfig } : {},
           ...mcpServer.configs ? { configs: mcpServer.configs } : {}
         },
-        // `web_fetch` rides here only when the project's web switch is on. The
-        // beta header above is left as it is: it only makes the tool TYPE
-        // available, and a request that does not list the tool cannot use it.
-        ...webToolsForChat("claude", web)
+        // `web_search` and `web_fetch` ride here only when the project's web
+        // switch is on. The beta header above is left as it is: it only makes
+        // the web_fetch TYPE available, and a request that does not list the
+        // tool cannot use it.
+        ...webToolsForChat("claude", web, service)
       ]
     }
   });
 }
 async function callClaudeWithPublicMcp(prompt, service, owner, messages, system, model, userId, extractContent, fileUrls, onResponse, onError, mcpScope, turn) {
   const endpoint = mcpEndpointFor(mcpScope?.anonymous, mcpScope?.publicProjectId, service);
+  if (turn) turn.claudeService = service;
   return callClaudeWithMcp({
     cref: turn?.cref,
     prompt,
@@ -3075,7 +3713,7 @@ async function callOpenAIWithPublicMcp(prompt, service, owner, messages, system,
           ...endpoint.token ? { headers: { Authorization: "Bearer " + endpoint.token } } : {}
         },
         // `web_search` rides here only when the project's web switch is on.
-        ...webToolsForChat("openai", web)
+        ...webToolsForChat("openai", web, service)
       ]
     }
   });
@@ -3326,7 +3964,11 @@ function extractClaudeText(response) {
   if (!Array.isArray(response?.content)) {
     return "";
   }
-  return response.content.filter((block) => block?.type === "text").map((block) => block.text).join("\n");
+  const parts = [];
+  response.content.forEach((block, at) => {
+    if (block?.type === "text") parts.push({ at, text: block.text || "" });
+  });
+  return joinClaudeText(parts);
 }
 function extractOpenAIText(response) {
   response = providerDocument(response);
@@ -5054,623 +5696,6 @@ function buildAiAgentValue(platform, model, contextWindow) {
   var n = Number(contextWindow);
   if (!Number.isFinite(n) || n <= 0) return p + "#" + m;
   return p + "#" + m + "#" + Math.floor(n);
-}
-
-// src/engine/sse.ts
-var CLAUDE_EVENTS = {
-  message_start: true,
-  message_delta: true,
-  message_stop: true,
-  content_block_start: true,
-  content_block_delta: true,
-  content_block_stop: true,
-  ping: true
-};
-var CLAUDE_TOOL_BLOCKS = {
-  tool_use: true,
-  server_tool_use: true,
-  mcp_tool_use: true,
-  web_search_tool_use: true
-};
-var OPENAI_TOOL_ITEMS = {
-  function_call: true,
-  mcp_call: true,
-  web_search_call: true,
-  file_search_call: true,
-  code_interpreter_call: true,
-  computer_call: true,
-  image_generation_call: true
-};
-function detectProvider(type) {
-  if (!type) return null;
-  if (type.indexOf("response.") === 0) return "openai";
-  if (CLAUDE_EVENTS[type]) return "claude";
-  return null;
-}
-function lineEnd(s, from) {
-  for (var i = from; i < s.length; i++) {
-    var c = s.charCodeAt(i);
-    if (c === 10) return { at: i, len: 1 };
-    if (c === 13) {
-      if (i + 1 >= s.length) return null;
-      return { at: i, len: s.charCodeAt(i + 1) === 10 ? 2 : 1 };
-    }
-  }
-  return null;
-}
-function readFrame(lines) {
-  var event = "";
-  var data = [];
-  var framed = false;
-  for (var i = 0; i < lines.length; i++) {
-    var line = lines[i];
-    if (!line.length) continue;
-    if (line.charCodeAt(0) === 58) {
-      framed = true;
-      continue;
-    }
-    var colon = line.indexOf(":");
-    var field = colon === -1 ? line : line.slice(0, colon);
-    var value = colon === -1 ? "" : line.slice(colon + 1);
-    if (value.charCodeAt(0) === 32) value = value.slice(1);
-    if (field === "data") {
-      framed = true;
-      data.push(value);
-    } else if (field === "event") {
-      framed = true;
-      event = value;
-    } else if (field === "id" || field === "retry") {
-      framed = true;
-    }
-  }
-  return { event, data: data.join("\n"), framed };
-}
-function createSseParser() {
-  var buf = "";
-  var lines = [];
-  var lastSeq = 0;
-  var sawFraming = false;
-  var raw = "";
-  var rawHasContent = false;
-  var ended = false;
-  var rawParsed = false;
-  var rawBody = null;
-  var provider = null;
-  var terminalEvent = null;
-  var errored = false;
-  var error = null;
-  var stopReason = null;
-  var toolCalls = [];
-  var argBuf = {};
-  var malformedFrames = 0;
-  var malformedToolJson = 0;
-  var message = null;
-  var blocks = /* @__PURE__ */ new Map();
-  var parts = /* @__PURE__ */ new Map();
-  var reasoning = /* @__PURE__ */ new Map();
-  var response = null;
-  var textCache = null;
-  var thinkingCache = null;
-  function feed(text) {
-    if (typeof text !== "string" || !text.length) return;
-    if (!sawFraming) {
-      raw += text;
-      if (!rawHasContent) rawHasContent = /\S/.test(text);
-      rawParsed = false;
-      rawBody = null;
-    }
-    buf += text;
-    var i = 0;
-    for (; ; ) {
-      var end2 = lineEnd(buf, i);
-      if (!end2) break;
-      var line = buf.slice(i, end2.at);
-      i = end2.at + end2.len;
-      if (line.length === 0) dispatch();
-      else lines.push(line);
-    }
-    if (i > 0) buf = buf.slice(i);
-  }
-  function feedChunks(chunks) {
-    if (!chunks || !chunks.length) return;
-    for (var i = 0; i < chunks.length; i++) {
-      var c = chunks[i];
-      if (!c || typeof c !== "object") continue;
-      var seq = typeof c.seq === "number" ? c.seq : 0;
-      if (seq && seq <= lastSeq) continue;
-      if (seq > lastSeq) lastSeq = seq;
-      feed(typeof c.txt === "string" ? c.txt : "");
-    }
-  }
-  function end() {
-    if (buf.length) {
-      var tail = buf.charCodeAt(buf.length - 1) === 13 ? buf.slice(0, -1) : buf;
-      if (tail.length) lines.push(tail);
-      buf = "";
-    }
-    if (lines.length) dispatch();
-    ended = true;
-  }
-  function isUnframed() {
-    return ended && !sawFraming && rawHasContent;
-  }
-  function dispatch() {
-    var pending = lines;
-    lines = [];
-    if (!pending.length) return;
-    try {
-      var frame = readFrame(pending);
-      if (frame.framed && !sawFraming) {
-        sawFraming = true;
-        raw = "";
-        rawHasContent = false;
-      }
-      if (!frame.data.length) return;
-      if (frame.data === "[DONE]") return;
-      var ev = JSON.parse(frame.data);
-      if (!ev || typeof ev !== "object") {
-        malformedFrames++;
-        return;
-      }
-      var type = typeof ev.type === "string" && ev.type ? ev.type : frame.event;
-      if (!type) {
-        malformedFrames++;
-        return;
-      }
-      if (!provider) provider = detectProvider(type);
-      if (provider === "openai") handleOpenAI(type, ev);
-      else if (provider === "claude") handleClaude(type, ev);
-      else handleUnattributed(type, ev);
-    } catch (e) {
-      malformedFrames++;
-    }
-  }
-  function handleUnattributed(type, ev) {
-    if (type === "error") {
-      takeError(ev && ev.error ? ev : { type: "error", error: ev });
-      return;
-    }
-    malformedFrames++;
-  }
-  function takeError(payload) {
-    errored = true;
-    terminalEvent = "error";
-    error = payload;
-  }
-  function handleClaude(type, ev) {
-    if (type === "ping") return;
-    if (type === "error") {
-      takeError({ type: "error", error: ev && ev.error ? ev.error : ev });
-      return;
-    }
-    if (type === "message_start") {
-      message = ev && ev.message ? shallowClone(ev.message) : { type: "message", role: "assistant" };
-      if (typeof message.stop_reason === "string") stopReason = message.stop_reason;
-      return;
-    }
-    if (type === "content_block_start") {
-      var idx = numberOr(ev.index, -1);
-      if (idx < 0) {
-        malformedFrames++;
-        return;
-      }
-      var block = ev.content_block ? shallowClone(ev.content_block) : {};
-      blocks.set(idx, { block, json: "", sawJson: false });
-      invalidate();
-      if (block && typeof block.type === "string" && CLAUDE_TOOL_BLOCKS[block.type]) {
-        var call = {
-          index: idx,
-          name: typeof block.name === "string" && block.name ? block.name : block.type,
-          type: block.type
-        };
-        if (typeof block.server_name === "string") call.serverName = block.server_name;
-        if (typeof block.id === "string" && block.id) call.id = block.id;
-        toolCalls.push(call);
-      } else if (block && typeof block.type === "string") {
-        markClaudeCallsDone(block);
-      }
-      return;
-    }
-    if (type === "content_block_delta") {
-      var i = numberOr(ev.index, -1);
-      var d = ev.delta;
-      if (i < 0 || !d || typeof d !== "object") {
-        malformedFrames++;
-        return;
-      }
-      var st = blocks.get(i);
-      if (!st) {
-        st = { block: { type: deltaBlockType(d.type) }, json: "", sawJson: false };
-        blocks.set(i, st);
-      }
-      applyClaudeDelta(st, d);
-      invalidate();
-      return;
-    }
-    if (type === "content_block_stop") {
-      var j = numberOr(ev.index, -1);
-      var s = j >= 0 ? blocks.get(j) : void 0;
-      if (s && s.sawJson) finishToolJson(s);
-      if (s && s.block && s.block.input && typeof s.block.input === "object") {
-        var sc = callAt(j);
-        if (sc) sc.input = s.block.input;
-      }
-      return;
-    }
-    if (type === "message_delta") {
-      if (!message) message = { type: "message", role: "assistant" };
-      var delta = ev.delta;
-      if (delta && typeof delta === "object") {
-        for (var k in delta) {
-          if (Object.prototype.hasOwnProperty.call(delta, k)) message[k] = delta[k];
-        }
-        if (typeof delta.stop_reason === "string") stopReason = delta.stop_reason;
-      }
-      if (ev.usage && typeof ev.usage === "object") {
-        message.usage = mergeInto(shallowClone(message.usage) || {}, ev.usage);
-      }
-      return;
-    }
-    if (type === "message_stop") {
-      terminalEvent = "message_stop";
-      return;
-    }
-    malformedFrames++;
-  }
-  function applyClaudeDelta(st, d) {
-    var t = d.type;
-    if (t === "text_delta") {
-      st.block.text = (st.block.text || "") + str(d.text);
-      return;
-    }
-    if (t === "thinking_delta") {
-      st.block.thinking = (st.block.thinking || "") + str(d.thinking);
-      return;
-    }
-    if (t === "signature_delta") {
-      st.block.signature = (st.block.signature || "") + str(d.signature);
-      return;
-    }
-    if (t === "input_json_delta") {
-      st.json += str(d.partial_json);
-      st.sawJson = true;
-      return;
-    }
-    if (t === "citations_delta") {
-      if (d.citation) {
-        if (!Array.isArray(st.block.citations)) st.block.citations = [];
-        st.block.citations.push(d.citation);
-      }
-      return;
-    }
-    malformedFrames++;
-  }
-  function finishToolJson(st) {
-    if (!st.json.length) {
-      return;
-    }
-    try {
-      st.block.input = JSON.parse(st.json);
-    } catch (e) {
-      malformedToolJson++;
-    }
-  }
-  function callAt(index) {
-    for (var k = toolCalls.length - 1; k >= 0; k--) {
-      if (toolCalls[k].index === index) return toolCalls[k];
-    }
-    return null;
-  }
-  function markClaudeCallsDone(block) {
-    var t = block.type;
-    if (/tool_result$/.test(t)) {
-      var ref = typeof block.tool_use_id === "string" ? block.tool_use_id : "";
-      for (var k = 0; k < toolCalls.length; k++) {
-        if (ref && toolCalls[k].id === ref) toolCalls[k].done = true;
-      }
-      return;
-    }
-    if (t === "text" || t === "thinking" || t === "redacted_thinking") {
-      for (var m = 0; m < toolCalls.length; m++) toolCalls[m].done = true;
-    }
-  }
-  function parseArgs(args) {
-    if (args && typeof args === "object") return args;
-    if (typeof args !== "string" || !args) return void 0;
-    try {
-      return JSON.parse(args);
-    } catch (e) {
-      return void 0;
-    }
-  }
-  function deltaBlockType(deltaType) {
-    if (deltaType === "thinking_delta" || deltaType === "signature_delta") return "thinking";
-    if (deltaType === "input_json_delta") return "tool_use";
-    return "text";
-  }
-  function handleOpenAI(type, ev) {
-    if (type === "response.output_text.delta") {
-      putPart(ev, str(ev.delta), false);
-      invalidate();
-      return;
-    }
-    if (type === "response.output_text.done") {
-      if (typeof ev.text === "string") {
-        putPart(ev, ev.text, true);
-        invalidate();
-      }
-      return;
-    }
-    if (type === "response.reasoning_summary_text.delta" || type === "response.reasoning_text.delta") {
-      putReasoning(type, ev, str(ev.delta), false);
-      invalidate();
-      return;
-    }
-    if (type === "response.reasoning_summary_text.done" || type === "response.reasoning_text.done") {
-      if (typeof ev.text === "string") {
-        putReasoning(type, ev, ev.text, true);
-        invalidate();
-      }
-      return;
-    }
-    if (type === "response.output_item.added") {
-      var item = ev.item;
-      if (item && typeof item.type === "string" && OPENAI_TOOL_ITEMS[item.type]) {
-        var oc = {
-          index: numberOr(ev.output_index, toolCalls.length),
-          // A built-in tool (web_search_call) has no name of its own, so the item
-          // type is the only label there is and a row can still be drawn.
-          name: typeof item.name === "string" && item.name ? item.name : item.type,
-          type: item.type
-        };
-        if (typeof item.id === "string" && item.id) oc.id = item.id;
-        var oa = parseArgs(item.arguments);
-        if (oa !== void 0) oc.input = oa;
-        toolCalls.push(oc);
-      }
-      return;
-    }
-    if (type === "response.mcp_call_arguments.delta" || type === "response.function_call_arguments.delta") {
-      var gi = numberOr(ev.output_index, -1);
-      var gc = callAt(gi);
-      if (gc && gc.input === void 0 && typeof ev.delta === "string") {
-        argBuf[gi] = (argBuf[gi] || "") + ev.delta;
-        var gt = argBuf[gi].trim();
-        if (gt.charAt(gt.length - 1) === "}") {
-          var ga = parseArgs(gt);
-          if (ga !== void 0) gc.input = ga;
-        }
-      }
-      return;
-    }
-    if (type === "response.mcp_call_arguments.done" || type === "response.function_call_arguments.done") {
-      var ac = callAt(numberOr(ev.output_index, -1));
-      var aa = parseArgs(ev.arguments);
-      if (ac && aa !== void 0) ac.input = aa;
-      return;
-    }
-    if (type === "response.mcp_call.completed" || type === "response.mcp_call.failed") {
-      var cc = callAt(numberOr(ev.output_index, -1));
-      if (cc) cc.done = true;
-      return;
-    }
-    if (type === "response.output_item.done") {
-      var di = ev.item;
-      if (di && typeof di.type === "string" && OPENAI_TOOL_ITEMS[di.type]) {
-        var dc = callAt(numberOr(ev.output_index, -1));
-        if (dc) {
-          var da = parseArgs(di.arguments);
-          if (da !== void 0) dc.input = da;
-          else if (di.action && typeof di.action === "object" && dc.input === void 0) dc.input = di.action;
-          dc.done = true;
-        }
-      }
-      return;
-    }
-    if (type === "response.completed" || type === "response.incomplete" || type === "response.failed") {
-      terminalEvent = type;
-      if (ev.response && typeof ev.response === "object") {
-        response = ev.response;
-        var st = response.status;
-        if (st === "incomplete") {
-          var reason = response.incomplete_details && response.incomplete_details.reason;
-          stopReason = typeof reason === "string" && reason ? reason : "incomplete";
-        } else if (typeof st === "string" && st) {
-          stopReason = st;
-        }
-        if (response.error && (response.error.message || response.error.code)) {
-          errored = true;
-          error = response;
-        }
-      }
-      if (type === "response.failed") errored = true;
-      return;
-    }
-    if (type === "response.error" || type === "error") {
-      takeError(ev && ev.error ? ev : { type: "error", error: ev });
-      return;
-    }
-  }
-  function putReasoning(type, ev, text, replace) {
-    var summary = type.indexOf("response.reasoning_summary_text.") === 0;
-    var oi = numberOr(ev.output_index, 0);
-    var idx = numberOr(summary ? ev.summary_index : ev.content_index, 0);
-    var key = oi + ":" + (summary ? "s" : "r") + ":" + idx;
-    var r = reasoning.get(key);
-    if (!r) {
-      r = { oi, idx, kind: summary ? 0 : 1, text: "" };
-      reasoning.set(key, r);
-    }
-    r.text = replace ? text : r.text + text;
-  }
-  function putPart(ev, text, replace) {
-    var oi = numberOr(ev.output_index, 0);
-    var ci = numberOr(ev.content_index, 0);
-    var key = oi + ":" + ci;
-    var p = parts.get(key);
-    if (!p) {
-      p = { oi, ci, text: "" };
-      parts.set(key, p);
-    }
-    p.text = replace ? text : p.text + text;
-  }
-  function invalidate() {
-    textCache = null;
-    thinkingCache = null;
-  }
-  function claudeTextBlocks() {
-    return orderedBlocks().filter(function(b) {
-      return b && b.type === "text";
-    });
-  }
-  function orderedBlocks() {
-    var idx = [];
-    blocks.forEach(function(_v, k) {
-      idx.push(k);
-    });
-    idx.sort(function(a, b) {
-      return a - b;
-    });
-    var out = [];
-    for (var i = 0; i < idx.length; i++) out.push(blocks.get(idx[i]).block);
-    return out;
-  }
-  function orderedParts() {
-    var out = [];
-    parts.forEach(function(p) {
-      out.push(p);
-    });
-    out.sort(function(a, b) {
-      return a.oi !== b.oi ? a.oi - b.oi : a.ci - b.ci;
-    });
-    return out;
-  }
-  function currentText() {
-    if (textCache !== null) return textCache;
-    var out;
-    if (provider === "openai") {
-      out = orderedParts().map(function(p) {
-        return p.text;
-      }).join("\n");
-    } else {
-      out = claudeTextBlocks().map(function(b) {
-        return b.text || "";
-      }).join("\n");
-    }
-    textCache = out;
-    return out;
-  }
-  function currentThinking() {
-    if (thinkingCache !== null) return thinkingCache;
-    var out;
-    if (provider === "openai") {
-      var rs = [];
-      reasoning.forEach(function(r) {
-        rs.push(r);
-      });
-      rs.sort(function(a, b) {
-        if (a.oi !== b.oi) return a.oi - b.oi;
-        if (a.idx !== b.idx) return a.idx - b.idx;
-        return a.kind - b.kind;
-      });
-      out = rs.map(function(r) {
-        return r.text;
-      }).join("\n");
-    } else {
-      out = orderedBlocks().filter(function(b) {
-        return b && b.type === "thinking";
-      }).map(function(b) {
-        return b.thinking || "";
-      }).join("\n");
-    }
-    thinkingCache = out;
-    return out;
-  }
-  function buildBody() {
-    if (provider === "openai") {
-      if (response) return response;
-    } else if (blocks.size || message) {
-      var base = message ? shallowClone(message) : { type: "message", role: "assistant" };
-      base.content = orderedBlocks();
-      return base;
-    }
-    if (errored && error) return error;
-    return unframedBody();
-  }
-  function unframedBody() {
-    if (!isUnframed()) return null;
-    if (rawParsed) return rawBody;
-    rawParsed = true;
-    try {
-      var v = JSON.parse(raw);
-      rawBody = v && typeof v === "object" ? v : null;
-    } catch (e) {
-      rawBody = null;
-    }
-    return rawBody;
-  }
-  function snapshot() {
-    return {
-      provider,
-      text: currentText(),
-      thinkingText: currentThinking(),
-      // Copied per call, not just per array: a call's input/done fill in after it
-      // is first seen, and a snapshot already handed out must not change under
-      // its reader.
-      toolCalls: toolCalls.map(function(t) {
-        return Object.assign({}, t);
-      }),
-      toolNames: toolCalls.map(function(t) {
-        return t.name;
-      }),
-      stopReason,
-      complete: terminalEvent !== null,
-      // A terminal event that ENDED the answer rather than KILLED it. The
-      // `errored` term covers all three ways a stream dies with a terminal event
-      // on it: an Anthropic or OpenAI `error` frame (takeError sets both), a
-      // response.failed, and a response.completed/incomplete whose Response
-      // object carries an error payload. See the field's own doc for the loss
-      // this separation prevents.
-      answerComplete: terminalEvent !== null && terminalEvent !== "error" && !errored,
-      terminalEvent,
-      errored,
-      error,
-      malformedFrames,
-      malformedToolJson,
-      unframed: isUnframed(),
-      unframedText: isUnframed() ? raw : null,
-      lastSeq
-    };
-  }
-  return {
-    feed,
-    feedChunks,
-    end,
-    snapshot,
-    finalBody: buildBody
-  };
-}
-function str(v) {
-  return typeof v === "string" ? v : "";
-}
-function numberOr(v, fallback) {
-  return typeof v === "number" && isFinite(v) ? v : fallback;
-}
-function shallowClone(o) {
-  if (!o || typeof o !== "object") return o;
-  var out = Array.isArray(o) ? o.slice() : {};
-  if (!Array.isArray(o)) {
-    for (var k in o) {
-      if (Object.prototype.hasOwnProperty.call(o, k)) out[k] = o[k];
-    }
-  }
-  return out;
-}
-function mergeInto(target, src) {
-  for (var k in src) {
-    if (Object.prototype.hasOwnProperty.call(src, k)) target[k] = src[k];
-  }
-  return target;
 }
 
 // src/engine/activity.ts
@@ -9269,6 +9294,7 @@ var _ChatSession = class _ChatSession {
     turn.settled = true;
     if (failed || isErrorResponseBody(response)) {
       forgetMcpListToolsOnFailure(turn, response);
+      noteClaudeWebSearchRefusal(turn, response);
       return;
     }
     if (isPollStopped(response) || this._isCancelledPollResult(response)) return;
@@ -14827,6 +14853,6 @@ var _ChatSession = class _ChatSession {
 _ChatSession.RUN_PASS_PAGE = 10;
 var ChatSession = _ChatSession;
 
-export { ANSWER_MODES, ANSWER_MODE_HINTS, ANSWER_MODE_LABELS, ANSWER_MODE_OPTIONS, ANSWER_MODE_SETTING_LABEL, BG_INDEXING_QUEUE_SUFFIX, BOM, BOM_EXTS, CHAT_ACTIVITY_ROTATE_MS, CHAT_GREETING_MAX_LENGTH, CLAUDE_INPUT_CAP_RATIO, CLAUDE_PER_REQUEST_INPUT_CAP, CONTENT_CLAIM_PREFIX, CONTEXT_WINDOW_BY_MODEL, CONTEXT_WINDOW_DEFAULT, ChatSession, DATA_TOOL_NAMES, DEFAULT_ANSWER_MODE, DEFAULT_CLAUDE_MODEL, DEFAULT_CONTEXT_WINDOW, DEFAULT_OPENAI_MODEL, DEFAULT_SHARE_IDENTICAL_FILES, DEFAULT_SKIP_DUPLICATE_FILES, DEFAULT_UPLOAD_ACCESS_GROUP, DEFAULT_WEB_ACCESS, DUPLICATE_LOOKUP_LIMIT, DUPLICATE_LOOKUP_MAX_CANDIDATES, DUPLICATE_LOOKUP_TIMEOUT_MS, EMPTY_INDEXING_REPLY, EXPIRED_ATTACHMENT_URL_HOST, EXPIRED_ATTACHMENT_URL_ORIGIN, EXPIRED_LINK_REFRESH_EXPIRES_SECONDS, EXT_CONTENT_TYPES, FILE_GROUP_HEADER, FOLDER_ACCESS_GROUPS_KEY, HISTORY_BUDGET_RATIO, HISTORY_FILL_SLACK_PX, HISTORY_TOKEN_BUDGET, HTML_EXTS, HTML_HEAD_WINDOW, IMAGE_PREVIEWS_PER_MESSAGE, INDEXING_COMPLETE_MARKER, INDEXING_MAX_OUTPUT_TOKENS, INLINE_LINK_GLYPH, INLINE_LINK_UNAVAILABLE_GLYPH, INLINE_LINK_UNAVAILABLE_SUFFIX, INPUT_CAP_RATIO, LINKED_COPY_TAG, LINK_LABEL_MAX_DISPLAY_CHARS, LINK_REFRESH_WINDOW_MS, LOOK_DEADLINE_MS, LOOK_FAST_MS, LOOK_SLOW_MS, LOOK_STALE_MS, LookScheduler, MAX_CONCURRENT_BG_POLLS, MAX_HISTORY_FILL_PAGES, MAX_HISTORY_MESSAGES, MAX_OUTPUT_BY_MODEL, MAX_OUTPUT_TOKENS, MAX_PARSED_CONTENT_CHARS, MAX_UPLOAD_ACCESS_LEVEL, MCP_NAME, MINT_CACHE_GENERATION, MIN_INPUT_TOKEN_BUDGET, MIN_PER_REQUEST_INPUT_CAP, MIN_UPLOAD_ACCESS_LEVEL, NOT_SENT_TEXT, NO_DATA_TOOL_MARK, OUTPUT_TOKEN_RESERVE, PAGE_TEXT_TABLE, POLL_INTERVAL, PRESIGN_SAFETY_MARGIN_MS, PREVIEWABLE_IMAGE_CONTENT_TYPES, PREVIEW_BROWSER_CACHE_SECONDS, PREVIEW_LAYOUT_BOX_SELECTOR, PREVIEW_URL_EXPIRES_SECONDS, PROJECT_SETTINGS_ACCESS_GROUP, PROJECT_SETTINGS_TABLE, PROJECT_SETTINGS_UNIQUE_ID, RENDER_FROM_TOKEN, REQUEST_GONE_TEXT, REQUEST_UNREACHABLE_TEXT, RETRIEVAL_NOTES_MAX, RETRIEVAL_NOTES_TOKEN_BUDGET, RETRIEVAL_NOTE_MAX_CHARS, RETRIEVAL_NOTE_MAX_ITEMS, RETRIEVAL_NOTE_PREFIX, RTF_EXTS, RUN_RECORD_WORKING_STALE_MS, SHARE_IDENTICAL_FILES_KEY, STREAM_POLL_INTERVAL, TOOL_AND_RESPONSE_BUFFER, UPLOAD_ACCESS_GROUPS, UPLOAD_ACCESS_HINTS, UPLOAD_ACCESS_LABELS, UPLOAD_ACCESS_OPTIONS, UPLOAD_CANCELLED_MESSAGE, XML_EXTS, __resetSplitHistoryState, accessSettingForPathFrom, accessSettingFrom, adoptLiveTextIntoRunningRow, adoptLocalAnswerIntoPage, answerModeFrom, answerUsedNoDataTool, applyEncodingDeclaration, applyRetrievalNotes, asksUploadAccessForPathFrom, asksUploadAccessFrom, bgIndexingQueueName, buildAiAgentValue, buildBoundedChatMessages, buildChatDisplayList, buildChatGreeting, buildChatSystemPrompt, buildDisplayExpiredAttachmentHref, buildHistoryItemFullId, buildIndexingContinueMessage, buildIndexingMediaContinueTemplate, buildIndexingMediaMessage, buildIndexingRenderContinueTemplate, buildIndexingRenderMessage, buildIndexingSystemPrompt, buildIndexingUserMessage, buildIndexingWindowMessage, cachedProjectSettings, callClaudeWithMcp, callClaudeWithPublicMcp, callOpenAIWithPublicMcp, canUploadAtAccessGroup, canonicalizePathForm, chatActivityLine, chatActivityOf, chatCacheKey, chatEffortFields, chatEngineConfig, chatGreetingFrom, chatStreamWiring, citationFileName, citationLinkPart, citationsFor, classifyInlineLink, clearAttachmentParsers, clearImagePreviewCache, clearProjectSettings, composeUserMessage, configureChatEngine, configureProjectSettings, contentTypeForExt, copiesByOriginal, copiesToPromote, copyCountLabel, copyCountTitle, copyStatusOf, createHistoryFiller, createInlineLinkRegex, createScrollAnchor, createSseParser, crefSupported, csrEnvelopeError, encodePathSegments, encodingClassForExt, ensureHtmlCharset, ensureXmlEncoding, escapeInlineHtml, escapeRtfNonAscii, estimateMessageTokens, estimateTextTokens, extOf, extractClaudeText, extractLastUserTextFromRequest, extractOpenAIText, extractRemotePathFromAttachmentHref, extractRetrievalNote, fetchLiveIndexingKeys, fileGroupHeader, fileNameOf, fillHistoryViewport, filterListByClearHorizon, findAttachmentParser, findDuplicateUpload, findIdenticalFiles, folderAccessGroupForPathFrom, folderAccessGroupsFrom, formatChatTimestamp, formatDuration, formatIndexDuration, formatLinkDuration, formatRetrievalNote, getAttachmentParsers, getChatHistory, getContextWindow, getErrorMessage, getExpiredAttachmentVisiblePath, getInputTokenBudget, getMaxOutputTokens, getModelContextWindow, getProjectContextWindow, getSplitChatHistory, getVisionProfile, groupAttachmentFailures, hasBom, hydrateImagePreviews, identicalLinkReasonText, indexDoneUniqueId, indexGroupDurationLabel, indexGroupLinkedLabel, indexScopeKey, indexingAccessGroup, indexingAccessGroupLiteral, isAuthExpiredError, isBgIndexingQueue, isCsrStatusEnvelope, isDataToolName, isDuplicateCandidateId, isErrorResponseBody, isHttpUrlLike, isImageVisionFile, isIndexingRequestText, isLinkUnavailable, isMediaFile, isNonRetryableRequestError, isNotExistsError, isOfficeFile, isPagedReadFile, isPreviewableImagePath, isProviderApiKeyError, isRetriedFailure, isRetrievalNote, isReturnTrigger, isServerExtractable, isServiceDbAttachmentHref, isTransportFailure, isUploadAccessLevel, isUploadCancelledError, isWindowedReadFile, leadingFileLink, linkIdenticalFile, linkUnavailableKeyForHref, linkUnavailableKeyForPath, linkUnavailableKeysForPath, linkedMarkerOf, linkedRowLabel, listClaudeModels, listContentClaims, listLinkedCopies, listOpenAIModels, listedRequestText, liveSafePrefix, loadProjectSettings, looksLikeRtf, makeExtractPlaceholder, mapHistoryListToMessages, markImagePreviewStale, mayKeepStreamedAnswer, mediaFileKind, mediaTimeFragment, messageTimeMs, mintCacheBustStamp, needsBomForExt, newClientRef, normalizeAnswerMode, normalizeAttachmentPathCandidate, normalizeChatGreeting, normalizeExt, normalizeFolderPath, normalizeProjectAccessSetting, normalizeShareIdenticalFiles, normalizeSkipDuplicateFiles, normalizeStoredPathTarget, normalizeTextContent, normalizeTrailingInlineToken, normalizeUploadAccessGroup, normalizeWebAccess, noteChatActivity, notifyAgentSaveAttachment, parseAiAgentValue, parseAttachmentContent, parseIndexingLabel, parseIndexingRequestText, parseLinkedReply, patchProjectSettings, peekImagePreviewUrl, pendingLinkStart, prepareDownloadText, presignExpiryEpochMs, previewImageContentType, previewLayoutBox, previewMintCacheToken, previewableExtOf, primeProjectSettings, projectAccessSetting, projectAccessSettingForPath, projectAnswerMode, projectAsksUploadAccess, projectAsksUploadAccessForPath, projectChatGreeting, projectFolderAccessGroups, projectSettingsSettled, projectShareIdenticalFiles, projectSkipDuplicateFiles, projectUploadAccessGroup, projectUploadAccessGroupForPath, projectWebAccess, promotableCopies, providerBodyWasRead, providerDocument, readExpiredAttachmentHref, readyProjectSettings, reconcilerReadsEnabled, recordAccessGroupOf, registerAttachmentParser, registerModelContextWindows, renderInlineLinkHtml, repairUrlEntities, repairUrlWhitespace, requestIdTimeMs, resetFileIndexOnServer, resolveAnswerMode, resolveImagePreviewUrl, resolveSkipDuplicateFiles, resolveWebAccess, retrievalNoteFromText, retrievalNoteOfAnswer, runIndexUniqueId, runRecordDurationMs, runSettleSideEffect, safeDecodeURIComponent, sanitizeAttachmentLinksForHistory, setProjectContextWindow, setProjectSettings, sha1Hex, shareIdenticalFilesFrom, shouldRescueInFlightMessage, sideEffectDone, skapiSupportsStreaming, skipDuplicateFilesEnabled, skipDuplicateFilesFrom, splitLabelForFit, statusPushEnabled, statusPushLive, storedFileLink, streamRecoveryEnabled, streamRecoveryLabels, streamRecoveryPhase, stripFileBlocksFromHistory, transformContentWithImages, transformContentWithOpenAIImages, truncateLabelForDisplay, typewriterResumeIndex, uploadAccessGroupForPathFrom, uploadAccessGroupFrom, uploadAccessGroupOfRecord, uploadAccessHint, uploadAccessLabel, uploadAccessLevelOf, upsertIndexRunRecordSafe, wallClockNow, webAccessEnabled, webAccessFrom };
+export { ANSWER_MODES, ANSWER_MODE_HINTS, ANSWER_MODE_LABELS, ANSWER_MODE_OPTIONS, ANSWER_MODE_SETTING_LABEL, BG_INDEXING_QUEUE_SUFFIX, BOM, BOM_EXTS, CHAT_ACTIVITY_ROTATE_MS, CHAT_GREETING_MAX_LENGTH, CLAUDE_INPUT_CAP_RATIO, CLAUDE_PER_REQUEST_INPUT_CAP, CONTENT_CLAIM_PREFIX, CONTEXT_WINDOW_BY_MODEL, CONTEXT_WINDOW_DEFAULT, ChatSession, DATA_TOOL_NAMES, DEFAULT_ANSWER_MODE, DEFAULT_CLAUDE_MODEL, DEFAULT_CONTEXT_WINDOW, DEFAULT_OPENAI_MODEL, DEFAULT_SHARE_IDENTICAL_FILES, DEFAULT_SKIP_DUPLICATE_FILES, DEFAULT_UPLOAD_ACCESS_GROUP, DEFAULT_WEB_ACCESS, DUPLICATE_LOOKUP_LIMIT, DUPLICATE_LOOKUP_MAX_CANDIDATES, DUPLICATE_LOOKUP_TIMEOUT_MS, EMPTY_INDEXING_REPLY, EXPIRED_ATTACHMENT_URL_HOST, EXPIRED_ATTACHMENT_URL_ORIGIN, EXPIRED_LINK_REFRESH_EXPIRES_SECONDS, EXT_CONTENT_TYPES, FILE_GROUP_HEADER, FOLDER_ACCESS_GROUPS_KEY, HISTORY_BUDGET_RATIO, HISTORY_FILL_SLACK_PX, HISTORY_TOKEN_BUDGET, HTML_EXTS, HTML_HEAD_WINDOW, IMAGE_PREVIEWS_PER_MESSAGE, INDEXING_COMPLETE_MARKER, INDEXING_MAX_OUTPUT_TOKENS, INLINE_LINK_GLYPH, INLINE_LINK_UNAVAILABLE_GLYPH, INLINE_LINK_UNAVAILABLE_SUFFIX, INPUT_CAP_RATIO, LINKED_COPY_TAG, LINK_LABEL_MAX_DISPLAY_CHARS, LINK_REFRESH_WINDOW_MS, LOOK_DEADLINE_MS, LOOK_FAST_MS, LOOK_SLOW_MS, LOOK_STALE_MS, LookScheduler, MAX_CONCURRENT_BG_POLLS, MAX_HISTORY_FILL_PAGES, MAX_HISTORY_MESSAGES, MAX_OUTPUT_BY_MODEL, MAX_OUTPUT_TOKENS, MAX_PARSED_CONTENT_CHARS, MAX_UPLOAD_ACCESS_LEVEL, MCP_NAME, MINT_CACHE_GENERATION, MIN_INPUT_TOKEN_BUDGET, MIN_PER_REQUEST_INPUT_CAP, MIN_UPLOAD_ACCESS_LEVEL, NOT_SENT_TEXT, NO_DATA_TOOL_MARK, OUTPUT_TOKEN_RESERVE, PAGE_TEXT_TABLE, POLL_INTERVAL, PRESIGN_SAFETY_MARGIN_MS, PREVIEWABLE_IMAGE_CONTENT_TYPES, PREVIEW_BROWSER_CACHE_SECONDS, PREVIEW_LAYOUT_BOX_SELECTOR, PREVIEW_URL_EXPIRES_SECONDS, PROJECT_SETTINGS_ACCESS_GROUP, PROJECT_SETTINGS_TABLE, PROJECT_SETTINGS_UNIQUE_ID, RENDER_FROM_TOKEN, REQUEST_GONE_TEXT, REQUEST_UNREACHABLE_TEXT, RETRIEVAL_NOTES_MAX, RETRIEVAL_NOTES_TOKEN_BUDGET, RETRIEVAL_NOTE_MAX_CHARS, RETRIEVAL_NOTE_MAX_ITEMS, RETRIEVAL_NOTE_PREFIX, RTF_EXTS, RUN_RECORD_WORKING_STALE_MS, SHARE_IDENTICAL_FILES_KEY, STREAM_POLL_INTERVAL, TOOL_AND_RESPONSE_BUFFER, UPLOAD_ACCESS_GROUPS, UPLOAD_ACCESS_HINTS, UPLOAD_ACCESS_LABELS, UPLOAD_ACCESS_OPTIONS, UPLOAD_CANCELLED_MESSAGE, XML_EXTS, __resetSplitHistoryState, accessSettingForPathFrom, accessSettingFrom, adoptLiveTextIntoRunningRow, adoptLocalAnswerIntoPage, answerModeFrom, answerUsedNoDataTool, applyEncodingDeclaration, applyRetrievalNotes, asksUploadAccessForPathFrom, asksUploadAccessFrom, bgIndexingQueueName, buildAiAgentValue, buildBoundedChatMessages, buildChatDisplayList, buildChatGreeting, buildChatSystemPrompt, buildDisplayExpiredAttachmentHref, buildHistoryItemFullId, buildIndexingContinueMessage, buildIndexingMediaContinueTemplate, buildIndexingMediaMessage, buildIndexingRenderContinueTemplate, buildIndexingRenderMessage, buildIndexingSystemPrompt, buildIndexingUserMessage, buildIndexingWindowMessage, cachedProjectSettings, callClaudeWithMcp, callClaudeWithPublicMcp, callOpenAIWithPublicMcp, canUploadAtAccessGroup, canonicalizePathForm, chatActivityLine, chatActivityOf, chatCacheKey, chatEffortFields, chatEngineConfig, chatGreetingFrom, chatStreamWiring, citationFileName, citationLinkPart, citationsFor, classifyInlineLink, clearAttachmentParsers, clearImagePreviewCache, clearProjectSettings, composeUserMessage, configureChatEngine, configureProjectSettings, contentTypeForExt, copiesByOriginal, copiesToPromote, copyCountLabel, copyCountTitle, copyStatusOf, createHistoryFiller, createInlineLinkRegex, createScrollAnchor, createSseParser, crefSupported, csrEnvelopeError, encodePathSegments, encodingClassForExt, ensureHtmlCharset, ensureXmlEncoding, escapeInlineHtml, escapeRtfNonAscii, estimateMessageTokens, estimateTextTokens, extOf, extractClaudeText, extractLastUserTextFromRequest, extractOpenAIText, extractRemotePathFromAttachmentHref, extractRetrievalNote, fetchLiveIndexingKeys, fileGroupHeader, fileNameOf, fillHistoryViewport, filterListByClearHorizon, findAttachmentParser, findDuplicateUpload, findIdenticalFiles, folderAccessGroupForPathFrom, folderAccessGroupsFrom, formatChatTimestamp, formatDuration, formatIndexDuration, formatLinkDuration, formatRetrievalNote, getAttachmentParsers, getChatHistory, getContextWindow, getErrorMessage, getExpiredAttachmentVisiblePath, getInputTokenBudget, getMaxOutputTokens, getModelContextWindow, getProjectContextWindow, getSplitChatHistory, getVisionProfile, groupAttachmentFailures, hasBom, hydrateImagePreviews, identicalLinkReasonText, indexDoneUniqueId, indexGroupDurationLabel, indexGroupLinkedLabel, indexScopeKey, indexingAccessGroup, indexingAccessGroupLiteral, isAuthExpiredError, isBgIndexingQueue, isCsrStatusEnvelope, isDataToolName, isDuplicateCandidateId, isErrorResponseBody, isHttpUrlLike, isImageVisionFile, isIndexingRequestText, isLinkUnavailable, isMediaFile, isNonRetryableRequestError, isNotExistsError, isOfficeFile, isPagedReadFile, isPreviewableImagePath, isProviderApiKeyError, isRetriedFailure, isRetrievalNote, isReturnTrigger, isServerExtractable, isServiceDbAttachmentHref, isTransportFailure, isUploadAccessLevel, isUploadCancelledError, isWindowedReadFile, joinClaudeText, leadingFileLink, linkIdenticalFile, linkUnavailableKeyForHref, linkUnavailableKeyForPath, linkUnavailableKeysForPath, linkedMarkerOf, linkedRowLabel, listClaudeModels, listContentClaims, listLinkedCopies, listOpenAIModels, listedRequestText, liveSafePrefix, loadProjectSettings, looksLikeRtf, makeExtractPlaceholder, mapHistoryListToMessages, markImagePreviewStale, mayKeepStreamedAnswer, mediaFileKind, mediaTimeFragment, messageTimeMs, mintCacheBustStamp, needsBomForExt, newClientRef, normalizeAnswerMode, normalizeAttachmentPathCandidate, normalizeChatGreeting, normalizeExt, normalizeFolderPath, normalizeProjectAccessSetting, normalizeShareIdenticalFiles, normalizeSkipDuplicateFiles, normalizeStoredPathTarget, normalizeTextContent, normalizeTrailingInlineToken, normalizeUploadAccessGroup, normalizeWebAccess, noteChatActivity, notifyAgentSaveAttachment, parseAiAgentValue, parseAttachmentContent, parseIndexingLabel, parseIndexingRequestText, parseLinkedReply, patchProjectSettings, peekImagePreviewUrl, pendingLinkStart, prepareDownloadText, presignExpiryEpochMs, previewImageContentType, previewLayoutBox, previewMintCacheToken, previewableExtOf, primeProjectSettings, projectAccessSetting, projectAccessSettingForPath, projectAnswerMode, projectAsksUploadAccess, projectAsksUploadAccessForPath, projectChatGreeting, projectFolderAccessGroups, projectSettingsSettled, projectShareIdenticalFiles, projectSkipDuplicateFiles, projectUploadAccessGroup, projectUploadAccessGroupForPath, projectWebAccess, promotableCopies, providerBodyWasRead, providerDocument, readExpiredAttachmentHref, readyProjectSettings, reconcilerReadsEnabled, recordAccessGroupOf, registerAttachmentParser, registerModelContextWindows, renderInlineLinkHtml, repairUrlEntities, repairUrlWhitespace, requestIdTimeMs, resetFileIndexOnServer, resolveAnswerMode, resolveImagePreviewUrl, resolveSkipDuplicateFiles, resolveWebAccess, retrievalNoteFromText, retrievalNoteOfAnswer, runIndexUniqueId, runRecordDurationMs, runSettleSideEffect, safeDecodeURIComponent, sanitizeAttachmentLinksForHistory, setProjectContextWindow, setProjectSettings, sha1Hex, shareIdenticalFilesFrom, shouldRescueInFlightMessage, sideEffectDone, skapiSupportsStreaming, skipDuplicateFilesEnabled, skipDuplicateFilesFrom, splitLabelForFit, statusPushEnabled, statusPushLive, storedFileLink, streamRecoveryEnabled, streamRecoveryLabels, streamRecoveryPhase, stripFileBlocksFromHistory, transformContentWithImages, transformContentWithOpenAIImages, truncateLabelForDisplay, typewriterResumeIndex, uploadAccessGroupForPathFrom, uploadAccessGroupFrom, uploadAccessGroupOfRecord, uploadAccessHint, uploadAccessLabel, uploadAccessLevelOf, upsertIndexRunRecordSafe, wallClockNow, webAccessEnabled, webAccessFrom };
 //# sourceMappingURL=engine.mjs.map
 //# sourceMappingURL=engine.mjs.map

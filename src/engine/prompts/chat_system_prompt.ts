@@ -62,7 +62,7 @@ export type ChatSystemPromptParams = {
 	indexAccessGroup?: string;
 	/**
 	 * Whether THIS chat may reach the open web. The engine attaches Claude's
-	 * web_fetch and OpenAI's web_search to a chat request only when the project's
+	 * web_search and web_fetch and OpenAI's web_search to a chat request only when the project's
 	 * web switch is on (the host's `webAccess` option, else the project's
 	 * `web_access` setting, else off: config.ts webAccessEnabled), and the prompt
 	 * follows the tool list, so the model is never told to fetch with a tool it
@@ -124,7 +124,7 @@ These rules govern every claim about the project's data. They do not limit the A
 	// tail of the DOCUMENTS rule, which also restated "never from general knowledge"
 	// a third time; the grounding rules already say it once.)
 	const webRule = webAccess
-		? `WEB ACCESS IS ON for this project: when the user asks for something that is not in the project's data, you may search the web for it, but every such fact must be marked as coming from the web (name the site), kept apart from what the project's data says, and never used to fill in or complete a document's content or a record. This is the one exception to the four sources named above.`
+		? `WEB ACCESS IS ON for this project: when the user asks for something that is not in the project's data, you may search the web for it, but every such fact must be marked as coming from the web (name the site, as a link to the page it came from), kept apart from what the project's data says, and never used to fill in or complete a document's content or a record. This is the one exception to the four sources named above.`
 		: `This chat has no web tool: the web is never a source here.`;
 
 	// ---- Documents -------------------------------------------------------

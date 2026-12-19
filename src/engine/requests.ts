@@ -17,6 +17,7 @@ import { isServerExtractable, isPagedReadFile, isImageVisionFile, mediaFileKind,
 import { chatEngineConfig, resolveForwardRequest, resolveForwardRequestHistory, pollOpt, windowedIndexingEnabled, liveStreamingEnabled, liveStreamingSocketEnabled, resolveWebAccess, resolveAnswerMode, statusPushEnabled } from './config';
 import { type AnswerMode, type UploadAccessGroup, projectShareIdenticalFiles } from './project_settings';
 import { csrEnvelopeError } from './errors';
+import { joinClaudeText, type ClaudeTextPart } from './sse';
 import type { ChatIdentity } from './host';
 // Output sizing lives in budget.ts so the request cap and the reserve the input
 // budget subtracts cannot drift; getMaxOutputTokens also clamps per model.
@@ -31,7 +32,7 @@ const ANTHROPIC_PROMPT_CACHING_BETA = 'prompt-caching-2024-07-31';
 const ANTHROPIC_BETA_HEADER = `${ANTHROPIC_MCP_BETA},${ANTHROPIC_WEB_FETCH_BETA},${ANTHROPIC_PROMPT_CACHING_BETA}`;
 const WEB_FETCH_MAX_USES = 40;
 const WEB_FETCH_MAX_CONTENT_TOKENS = 200000;
-// The two web tools, built in one place so a chat turn and an indexing pass
+// The web tools a chat turn and an indexing pass share, built in one place so the two
 // cannot drift in how they spell them. A CHAT turn carries them only when the
 // project's web switch is on (see webToolsForChat); an INDEXING pass keeps them
 // unconditionally, as it always has.
@@ -43,6 +44,21 @@ const claudeWebFetchTool = () => ({
 	max_content_tokens: WEB_FETCH_MAX_CONTENT_TOKENS,
 });
 
+// Chat turns only, beside web_fetch: web_fetch opens an address that is already in the
+// conversation, web_search finds one. The basic version, which every Claude model takes;
+// the later ones run the search inside code execution, which Haiku 4.5 does not take.
+// Generally available, so it needs no beta header. Each search is billed to the key's account.
+const claudeWebSearchTool = () => ({
+	type: 'web_search_20250305',
+	name: 'web_search',
+});
+/**
+ * Projects whose Claude account refuses web_search: an administrator can switch it off in
+ * the Claude Console, and Claude then refuses the WHOLE request (HTTP 400), not the search.
+ * Memory only: a reload tries again, so switching it back on there needs nothing here.
+ */
+const claudeWebSearchOff = new Set<string>();
+
 export const OPENAI_RESPONSES_API_URL = 'https://api.openai.com/v1/responses';
 const OPENAI_MODELS_API_URL = 'https://api.openai.com/v1/models';
 const DEFAULT_OPENAI_IMAGE_DETAIL = 'auto';
@@ -53,7 +69,7 @@ const openaiWebSearchTool = () => ({
 	external_web_access: OPENAI_WEB_SEARCH_EXTERNAL_WEB_ACCESS,
 });
 /**
- * The web tool list of a CHAT turn: the provider's tool when the switch is on,
+ * The web tool list of a CHAT turn: the provider's tools when the switch is on,
  * nothing when it is off. Off is the default (project_settings.ts
  * DEFAULT_WEB_ACCESS): the answer then comes from the project's files and
  * database alone, which is what the grounding rules promise. The switch is
@@ -61,9 +77,9 @@ const openaiWebSearchTool = () => ({
  * is the ceiling, a host option may only restrict) so this stays a pure
  * function of it.
  */
-const webToolsForChat = (platform: 'claude' | 'openai', webAccess: boolean | undefined): any[] => {
+const webToolsForChat = (platform: 'claude' | 'openai', webAccess: boolean | undefined, service: string): any[] => {
 	if (webAccess !== true) return [];
-	if (platform === 'claude') return [claudeWebFetchTool()];
+	if (platform === 'claude') return claudeWebSearchOff.has(service) ? [claudeWebFetchTool()] : [claudeWebSearchTool(), claudeWebFetchTool()];
 	return OPENAI_WEB_SEARCH_ENABLED ? [openaiWebSearchTool()] : [];
 };
 export const MCP_NAME = 'BunnyQuery';
@@ -764,7 +780,7 @@ export type CallClaudeWithMcpParams = {
 	onResponse?: (res: any) => void;
 	onError?: (err: any) => void;
 	/**
-	 * Attach Claude's `web_fetch` to this turn. A per-call host value under the
+	 * Attach Claude's `web_search` and `web_fetch` to this turn. A per-call host value under the
 	 * same ceiling rule as the config option: the project's `web_access` setting
 	 * is the most a turn can have, and `false` here (or in the config) takes it
 	 * off. Omitted follows the config option and the project. See config.ts
@@ -837,6 +853,8 @@ export type ChatTurnContext = {
 	mcpToolsService?: string;
 	/** Written by the builder: the id of the listing that rode in this turn's input. */
 	mcpToolsItemId?: string;
+	/** Written by the builder: the project of a Claude turn (see noteClaudeWebSearchRefusal). */
+	claudeService?: string;
 	/** Set by ChatSession once the turn's outcome was applied, so a later handler cannot apply it twice. */
 	settled?: boolean;
 	/** The client reference of this send (reconciler plan, section 3 item 9): sent as
@@ -968,6 +986,17 @@ export function forgetMcpListToolsOnFailure(turn: ChatTurnContext | undefined, f
 	if (status === 400 || status === 422 || text.indexOf('invalid_request_error') !== -1) mcpListToolsReuseOff = true;
 }
 
+/**
+ * A Claude chat turn failed. When Claude says web search is not enabled for the account
+ * (see claudeWebSearchOff), the project's next turns on this page go without it; web_fetch
+ * stays. The failed turn itself is not sent again: its error shows like any other, and it
+ * says what to switch on.
+ */
+export function noteClaudeWebSearchRefusal(turn: ChatTurnContext | undefined, failure?: any): void {
+	if (!turn || !turn.claudeService) return;
+	if (/web[ _]search[^.]*(not (been )?enabled|disabled)/.test(failureText(failure))) claudeWebSearchOff.add(turn.claudeService);
+}
+
 export async function callClaudeWithMcp({
 	prompt,
 	messages,
@@ -1071,10 +1100,11 @@ export async function callClaudeWithMcp({
 						: {}),
 					...(mcpServer.configs ? { configs: mcpServer.configs } : {}),
 				},
-				// `web_fetch` rides here only when the project's web switch is on. The
-				// beta header above is left as it is: it only makes the tool TYPE
-				// available, and a request that does not list the tool cannot use it.
-				...webToolsForChat('claude', web),
+				// `web_search` and `web_fetch` ride here only when the project's web
+				// switch is on. The beta header above is left as it is: it only makes
+				// the web_fetch TYPE available, and a request that does not list the
+				// tool cannot use it.
+				...webToolsForChat('claude', web, service),
 			],
 		},
 	});
@@ -1096,6 +1126,7 @@ export async function callClaudeWithPublicMcp(
 	turn?: ChatTurnContext,
 ) {
 	const endpoint = mcpEndpointFor(mcpScope?.anonymous, mcpScope?.publicProjectId, service);
+	if (turn) turn.claudeService = service;
 	return callClaudeWithMcp({
 		cref: turn?.cref,
 		prompt,
@@ -1240,7 +1271,7 @@ export async function callOpenAIWithPublicMcp(
 						: {}),
 				},
 				// `web_search` rides here only when the project's web switch is on.
-				...webToolsForChat('openai', web),
+				...webToolsForChat('openai', web, service),
 			],
 		},
 	});
@@ -1710,10 +1741,11 @@ export function extractClaudeText(response: any) {
 		return '';
 	}
 
-	return response.content
-		.filter((block: any) => block?.type === 'text')
-		.map((block: any) => block.text)
-		.join('\n');
+	const parts: ClaudeTextPart[] = [];
+	response.content.forEach((block: any, at: number) => {
+		if (block?.type === 'text') parts.push({ at, text: block.text || '' });
+	});
+	return joinClaudeText(parts);
 }
 
 export function extractOpenAIText(response: any) {

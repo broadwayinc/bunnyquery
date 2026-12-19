@@ -5,7 +5,7 @@ Changes to the widget (`bunnyquery.js` / `bunnyquery.css`) and the chat engine
 
 A few notes on how to read this:
 
-- **Published vs built.** The source tree is at **1.23.2**. The latest version on npm
+- **Published vs built.** The source tree is at **1.24.0**. The latest version on npm
   when this was written is 1.23.1. Versions that never reached npm on their own: 1.6.1, 1.6.3 and 1.6.4 (their changes shipped inside 1.6.2
   and 1.7.0) and the source bumps 1.8.7, 1.9.2, 1.9.12, 1.12.0, 1.14.0-beta.0 and
   1.15.0-beta.0. Two numbers were skipped outright and exist nowhere: 1.10.9 and 1.15.3.
@@ -24,6 +24,12 @@ A few notes on how to read this:
   and the dashboard's `bunnyquery` dependency is bumped.
 
 ---
+
+## 1.24.0 (2026-12-19)
+
+- **Claude can search the web when the project's "Web access for answers" switch is on.** A Claude chat turn now carries `web_search` beside `web_fetch`; before, it could only open an address that was already in the chat, while OpenAI could search. The switch, its default (off) and the `webAccess` option are unchanged, and so is indexing. Anthropic bills each search to the project's own key. When an administrator has switched web search off in the Claude Console, Claude refuses the whole request: that turn shows the error, and the next ones on the page go without `web_search` (`noteClaudeWebSearchRefusal`).
+- **A cited Claude answer reads as one text.** Claude splits an answer that cites the web into several text blocks, in the middle of sentences, and they were joined with line breaks. Text blocks that follow each other directly are now joined as they are; passages with a tool call between them keep the line break. One function (`joinClaudeText`) does it for the live answer and the stored one.
+- **Web facts link their page.** The chat prompt asks for the site's name as a link to the page the fact came from.
 
 ## 1.23.2 (2026-12-17)
 

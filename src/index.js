@@ -6479,8 +6479,8 @@ import {
             // null → follow the project's own "Allow anonymous users" setting
             // (getConnectionInfo().conf.require_login); true/false pins it.
             allowAnonymous: null,
-            // Whether the chat's answers may reach the open web (Claude web_fetch,
-            // OpenAI web_search). null = follow the project's own "Web access for
+            // Whether the chat's answers may reach the open web (Claude web_search and
+            // web_fetch, OpenAI web_search). null = follow the project's own "Web access for
             // answers" setting on its Project Settings page (`web_access` in the
             // bq::settings record), which is off unless the owner turned it on;
             // true/false pins it for this page, both ways. Read at

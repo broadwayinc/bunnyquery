@@ -238,6 +238,27 @@ export interface SseParser {
 	finalBody(): any;
 }
 
+/** One Claude text block: its place among the answer's content blocks, and its text. */
+export type ClaudeTextPart = { at: number; text: string };
+
+/**
+ * Claude's text blocks as one answer, shared by the live stream (currentText) and the
+ * settled body (requests.ts extractClaudeText) so the two cannot drift.
+ *
+ * Blocks that FOLLOW EACH OTHER DIRECTLY are one running text: Claude splits a cited
+ * answer (web_search always cites, web_fetch when asked) at every citation, in the
+ * middle of a sentence, so nothing goes between them. Where a tool block stood between
+ * two text blocks (a gap in `at`) they are separate passages, joined with a line break.
+ */
+export function joinClaudeText(parts: ClaudeTextPart[]): string {
+	var out = '';
+	for (var i = 0; i < parts.length; i++) {
+		if (i > 0 && parts[i].at !== parts[i - 1].at + 1) out += '\n';
+		out += parts[i].text;
+	}
+	return out;
+}
+
 /* ── the grammars ────────────────────────────────────────────────────────── */
 
 // Anthropic Messages streaming. 'error' is deliberately NOT here: OpenAI has an
@@ -943,9 +964,14 @@ export function createSseParser(): SseParser {
 		thinkingCache = null;
 	}
 
-	function claudeTextBlocks(): any[] {
-		return orderedBlocks().filter(function (b) {
-			return b && b.type === 'text';
+	/** The text blocks with the content index each one arrived at. */
+	function claudeTextBlocks(): ClaudeTextPart[] {
+		var out: ClaudeTextPart[] = [];
+		blocks.forEach(function (v, k) {
+			if (v.block && v.block.type === 'text') out.push({ at: k, text: v.block.text || '' });
+		});
+		return out.sort(function (a, b) {
+			return a.at - b.at;
 		});
 	}
 
@@ -987,14 +1013,9 @@ export function createSseParser(): SseParser {
 				})
 				.join('\n');
 		} else {
-			// Mirrors extractClaudeText EXACTLY, which is the whole point: text blocks in
-			// index order, joined with '\n'. A tool block between two text blocks is not
-			// a separator to be invented later, it is why the separator exists.
-			out = claudeTextBlocks()
-				.map(function (b) {
-					return b.text || '';
-				})
-				.join('\n');
+			// The same join extractClaudeText uses, which is the whole point: text blocks
+			// in index order, see joinClaudeText.
+			out = joinClaudeText(claudeTextBlocks());
 		}
 		textCache = out;
 		return out;

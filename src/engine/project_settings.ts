@@ -197,8 +197,8 @@ export type ProjectSettingsData = {
 };
 
 /**
- * Whether a CHAT answer may reach the open web (Claude `web_fetch`, OpenAI
- * `web_search`). Same record, its own `web_access` key.
+ * Whether a CHAT answer may reach the open web (Claude `web_search` and
+ * `web_fetch`, OpenAI `web_search`). Same record, its own `web_access` key.
  *
  * OFF BY DEFAULT, and the default is the point: customers reported answers that
  * were not in their data, and an open web tool is one of the ways such an answer

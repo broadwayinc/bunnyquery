@@ -240,8 +240,8 @@ export interface ChatEngineConfig {
     /** skapi.isRequestStatusLive, bound to the consumer's skapi instance (skapi-js 2.5.0+). */
     isRequestStatusLive?: () => boolean;
     /**
-     * Whether a CHAT answer may reach the open web: Claude's `web_fetch` and
-     * OpenAI's `web_search` are attached to a chat request only when this
+     * Whether a CHAT answer may reach the open web: Claude's `web_search` and
+     * `web_fetch` and OpenAI's `web_search` are attached to a chat request only when this
      * resolves to true.
      *
      * OPTIONAL. The project's own setting (`web_access` in the `bq::settings`
