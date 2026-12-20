@@ -101,6 +101,10 @@ export interface ChatMessage {
 	 *  would cost the turn its _serverItemId (the ack matches on that flag alone, and
 	 *  a _useBgQueue turn is excluded from every fallback that would recover it). */
 	_dimSending?: boolean;
+	/** PRESENTATIONAL flag, on the two bubbles of a send without files: submitted, and the
+	 *  server has not confirmed it yet. Read through isTurnSubmitting, never alone: the
+	 *  clients show dots for the message and nothing for its reply until then. */
+	_submitting?: boolean;
 	isCancelled?: boolean;
 	isError?: boolean;
 	/** With isError: the worker has already sent this pass's window again, so the

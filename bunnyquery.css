@@ -1757,12 +1757,14 @@
     color: var(--bq-muted);
 }
 /* An open row animates for as long as the file is indexing, which can be
-   minutes, and the user-side drafting bubble animates for as long as a draft
-   sits in the composer. Readers who ask for less motion get the static dots. */
+   minutes, and a message being submitted animates until the server has it.
+   Readers who ask for less motion get the static dots. */
 @media (prefers-reduced-motion: reduce) {
     .bq-index-tail .bq-loader::after,
-    .bq-user-drafting .bq-loader::after { animation: none; content: '...'; }
+    .bq-message.is-submitting .bq-loader::after { animation: none; content: '...'; }
 }
+/* The reply of a message that is still being submitted: nothing to wait for yet. */
+.bq-message.is-assistant.is-submitting { display: none; }
 .bq-index-note {
     padding: 0 0.6rem 0.45rem;
     font-size: 0.7rem;

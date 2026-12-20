@@ -146,6 +146,7 @@ import {
     chatActivityLine,
     extractLastUserTextFromRequest,
     mapHistoryListToMessages,
+    isTurnSubmitting,
     buildChatDisplayList,
     // "N passes · 12 min 5 s": a finished file's index time, same text as agent.vue.
     indexGroupDurationLabel,
@@ -2403,9 +2404,6 @@ import {
         // input is empty again, so Send drops back to disabled.
         if (inputEl) { inputEl.value = ""; autoGrowInput(inputEl); }
         updateComposerControls();
-        // Programmatic clears fire no input event; drop the "typing" bubble here.
-        CS.drafting = false;
-        syncDraftingIndicator();
 
         if (!hasAttachments) {
             // SETTLE THE SETTINGS BEFORE THE PROMPT IS BUILT. This is the only
@@ -4227,12 +4225,7 @@ import {
         // over the box (renderMessages no-ops while it is open, so paging could
         // never change the height and the loop would burn every page it has).
         if (!CS.messagesBox || CS.chatSettingsOpen) return true;
-        // The drafting bubble is cosmetic and vanishes on send; if it counted,
-        // the fill loop could stop a bubble short of genuinely scrollable
-        // history and lose its only trigger when the bubble leaves.
-        var drafting = (CS.draftingEl && CS.draftingEl.parentNode === CS.messagesBox)
-            ? CS.draftingEl.offsetHeight : 0;
-        return CS.messagesBox.scrollHeight - drafting - CS.messagesBox.clientHeight > HISTORY_FILL_SLACK_PX;
+        return CS.messagesBox.scrollHeight - CS.messagesBox.clientHeight > HISTORY_FILL_SLACK_PX;
     }
 
     // The row currently at the top of the viewport, and how much scrollable
@@ -4447,6 +4440,23 @@ import {
     function buildMessageEl(msg, idx) {
         var cls = ["bq-message"];
         cls.push(msg.role === "user" ? "is-user" : "is-assistant");
+        // Submitted and not confirmed by the server yet: dots where the message will be,
+        // and no reply bubble. The × is the one the message or its reply would carry.
+        // Mirrored in agent.vue.
+        if (isTurnSubmitting(msg)) {
+            cls.push("is-submitting");
+            var dots = null;
+            if (msg.role === "user") {
+                var callOffDisabled = !session.canCancelSubmitting(msg);
+                var callOffBtn = h("button", {
+                    class: "bq-cancel-wait-btn" + (callOffDisabled ? " is-disabled" : ""),
+                    type: "button", title: "Cancel this message", "aria-label": "Cancel this message", html: "&times;",
+                });
+                if (!callOffDisabled) callOffBtn.addEventListener("click", function (e) { e.stopPropagation(); session.cancelSubmitting(msg); });
+                dots = h("div", { class: "bq-bubble" }, h("span", { class: "bq-loader", role: "status", "aria-label": "Sending your message" }), callOffBtn);
+            }
+            return h("div", { class: cls.join(" "), dataset: { msgIndex: String(idx) } }, dots);
+        }
         if (msg.isError) cls.push("is-error");
         // A failed pass the worker has since sent again (engine isRetriedFailure):
         // told quietly, not as the file's dead end.
@@ -5490,25 +5500,6 @@ import {
         chatScrollAnchor.restore(anchor);
     }
 
-    // Local "you are typing" indicator: while the composer holds text, the list
-    // ends with a user-side bubble running the same dot-trail as the assistant's
-    // Thinking placeholder. Cosmetic only; it never becomes a message and never
-    // enters history. renderMessages clears the box on every rebuild, so it (and
-    // every other exit that leaves the list on screen) re-appends via this sync.
-    function syncDraftingIndicator() {
-        if (!CS.messagesBox) return;
-        if (CS.drafting && !CS.chatSettingsOpen) {
-            if (!CS.draftingEl) {
-                CS.draftingEl = h("div", { class: "bq-message is-user bq-user-drafting", "aria-hidden": "true" },
-                    h("div", { class: "bq-bubble" }, h("span", { class: "bq-loader" })));
-            }
-            // appendChild moves it if already attached, so it is always LAST.
-            CS.messagesBox.appendChild(CS.draftingEl);
-        } else if (CS.draftingEl && CS.draftingEl.parentNode) {
-            CS.draftingEl.parentNode.removeChild(CS.draftingEl);
-        }
-    }
-
     // The chat's connection note. Words match agent.vue. Sign-in first: while it is
     // needed the looks wait for it, so "Reconnecting..." would not be true. Hidden
     // while the settings panel covers the list.
@@ -5572,11 +5563,6 @@ import {
             // Initial load: show "Fetching history..." instead of the greeting.
             if (CS.loadingHistory && !CS.loadingOlderHistory) {
                 CS.messagesBox.appendChild(historyLoadingEl(true));
-                // Same contract as every other exit that leaves the list on
-                // screen: the input listener shows the bubble under this bar,
-                // so a rebuild here must not silently drop it (a later
-                // keystroke cannot restore it; CS.drafting does not change).
-                syncDraftingIndicator();
                 // Every exit that leaves a list on screen has to put the reader
                 // back: this branch rebuilt the box just as thoroughly as the main
                 // one did, and the teardown above clamped scrollTop to 0. An empty
@@ -5606,8 +5592,6 @@ import {
                 }
             } catch (e) { /* display-side best effort */ }
             for (var gse = 0; gse < emptyStubEls.length; gse++) CS.messagesBox.appendChild(emptyStubEls[gse]);
-            // A first-ever message can be mid-draft under the greeting.
-            syncDraftingIndicator();
             // Same contract as the branch above and as the main exit below.
             restoreScrollAnchor(anchor);
             return;
@@ -5710,13 +5694,6 @@ import {
             CS.messageEls[row.index] = el;
             CS.messagesBox.appendChild(el);
         });
-        // BEFORE the anchor restore: the sticky-bottom branch measures
-        // scrollHeight, and it must include the drafting bubble or a pinned
-        // reader is left one bubble short of the bottom (and the resulting
-        // scroll event then flips stickToBottom off). Safe here: the bubble
-        // carries no data-row-key, so the anchor math never picks it, and as
-        // the last child it cannot shift the anchored rows above it.
-        syncDraftingIndicator();
         // BEFORE the restore, not after. This is the whole reason a reader who
         // leaves the page and comes back lands somewhere unrelated to where they
         // were, and it is entirely mechanical:
@@ -5797,7 +5774,6 @@ import {
         // Send and the first cache write, and must survive a redraw.
         var prevMessages = CS.messages || [];
         CS.messages = []; CS.messageEls = []; CS.indexGroupsOpen = {}; CS.sending = false; CS.typing = false; CS.typingAbort = true;
-        CS.drafting = false; CS.draftingEl = null;
         CS.historyEndOfList = false; CS.historyStartKeyHistory = []; CS.stickToBottom = true;
         CS.attachments = []; CS.uploadingAttachments = false; CS.attachmentWarning = ""; CS.attachmentCapNotice = ""; CS.attachmentCancelNotice = "";
         CS.attachmentsRow = null; CS.attachBtnEl = null; CS.sendBtnEl = null; CS.inputEl = null;
@@ -5888,14 +5864,6 @@ import {
                 // crosses the empty line even when the warning did not change.
                 updateComposerControls();
                 if (CS.attachmentWarning !== prev) { renderAttachmentChips(); scheduleAttachmentOverflowRecompute(); }
-                // Show/hide the user-side "typing" bubble as the text crosses the
-                // empty line, keeping a bottom-pinned reader pinned.
-                var drafting = !!input.value.trim();
-                if (drafting !== CS.drafting) {
-                    CS.drafting = drafting;
-                    syncDraftingIndicator();
-                    scrollToBottomIfSticky(false);
-                }
             });
             input.addEventListener("keydown", function (e) {
                 // Same rule as agent.vue (@keydown.enter.exact + handlePromptEnter): no

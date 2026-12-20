@@ -6223,6 +6223,9 @@ function indexScopeKey(projectId, platform) {
   if (!projectId || platform === "none") return "";
   return projectId + "#" + platform;
 }
+function isTurnSubmitting(msg) {
+  return !!msg && !!msg._submitting && !msg._serverItemId && !msg.isCancelled && !msg._notSent && !msg.isError && !msg._streaming;
+}
 function mapHistoryListToMessages(list, platform, opts) {
   var mapped = [], runningItemIds = [], streamPendingItemIds = [];
   var extractAssistantText = platform === "openai" ? extractOpenAIText : extractClaudeText;
@@ -8715,6 +8718,7 @@ var _ChatSession = class _ChatSession {
   _stampTurnWithItemId(key, userLid, placeholderLid, itemId) {
     if (!itemId) return;
     var changed = false;
+    var shown = false;
     var stamp = function(list) {
       var hit = false;
       for (var i = 0; i < list.length; i++) {
@@ -8723,7 +8727,9 @@ var _ChatSession = class _ChatSession {
         if (m._localId !== userLid && m._localId !== placeholderLid) continue;
         var ackFlags = m._localId === userLid && m.role === "user" && (!!m.isSendingToServer || !!m._dimSending) && !m._stageId;
         if (m._serverItemId === itemId && !ackFlags) continue;
+        if (m._submitting) shown = true;
         var patch = { _serverItemId: itemId };
+        if (m._submitting) patch._submitting = false;
         if (ackFlags) {
           patch.isSendingToServer = false;
           patch._dimSending = false;
@@ -8734,6 +8740,7 @@ var _ChatSession = class _ChatSession {
       return hit;
     };
     changed = stamp(this.state.messages);
+    var grew = shown;
     var cached = key ? this.aiChatHistoryCache[key] : void 0;
     if (cached) {
       var msgs = cached.messages.slice();
@@ -8746,6 +8753,7 @@ var _ChatSession = class _ChatSession {
       }
     }
     if (changed) this.host.notify();
+    if (grew) this.host.scrollToBottomIfSticky(true);
   }
   _openMap() {
     if (!this._openItems) this._openItems = {};
@@ -9219,7 +9227,7 @@ var _ChatSession = class _ChatSession {
       if (pIdx !== -1 && !list[pIdx].isPending) return false;
       if (uIdx !== -1) {
         var u = list[uIdx];
-        if (u.isPendingQueued || u.isPendingInProcess || u.isSendingToServer || u._dimSending) list[uIdx] = self._settledUserCopy(u);
+        if (u.isPendingQueued || u.isPendingInProcess || u.isSendingToServer || u._dimSending || u._submitting) list[uIdx] = self._settledUserCopy(u);
       }
       var out = Object.assign({}, reply);
       var host = pIdx !== -1 ? list[pIdx] : uIdx !== -1 ? list[uIdx] : null;
@@ -9462,6 +9470,7 @@ var _ChatSession = class _ChatSession {
         self._markLocalTurn(params.key, params.userLid, params.placeholderLid, { _cancelling: void 0 });
       }
       if (queued) {
+        self._markLocalTurn(params.key, params.userLid, params.placeholderLid, { _submitting: void 0 });
         return Promise.resolve(initial.poll({ latency: POLL_INTERVAL })).then(function(res) {
           if (isPollStopped(res)) return { stopped: true };
           self._settleChatTurnTools(turn, res);
@@ -9888,6 +9897,7 @@ var _ChatSession = class _ChatSession {
       var queuedBubble = { role: "user", content: composed, isPendingQueued: true, isSendingToServer: true, _dimSending: true, _localId: this._newLocalId(), _ts: wallClockNow() };
       if (key) queuedBubble._ownerKey = key;
       if (useBgQueue) queuedBubble._useBgQueue = true;
+      if (!stageId) queuedBubble._submitting = true;
       var qStage = this._stageIndex(this.state.messages, stageId);
       if (qStage !== -1) {
         var qEx = this.state.messages[qStage];
@@ -9924,6 +9934,10 @@ var _ChatSession = class _ChatSession {
     }
     var immediateUser = { role: "user", content: composed, _localId: this._newLocalId(), _ts: wallClockNow(), ...key ? { _ownerKey: key } : {} };
     var immediatePlaceholder = { role: "assistant", content: "", isPending: true, isPendingInProcess: true, _localId: this._newLocalId(), ...key ? { _ownerKey: key } : {} };
+    if (!stageId) {
+      immediateUser._submitting = true;
+      immediatePlaceholder._submitting = true;
+    }
     var iStage = this._stageIndex(this.state.messages, stageId);
     if (iStage !== -1) {
       var iEx = this.state.messages[iStage];
@@ -10433,6 +10447,34 @@ var _ChatSession = class _ChatSession {
     if (msg._serverItemId && !msg.isSendingToServer) return true;
     if (msg._stageId) return !!msg._localId;
     return !!msg.isSendingToServer && !!msg._localId;
+  }
+  /** The bubble the × of a message still being submitted (isTurnSubmitting) acts on: the
+   *  message itself when it waits behind another turn, else its reply, which is not on
+   *  screen yet. */
+  _submittingTarget(msg) {
+    var list = this.state.messages;
+    var at = isTurnSubmitting(msg) && msg._localId ? list.findIndex(function(m) {
+      return m.role === "user" && m._localId === msg._localId;
+    }) : -1;
+    if (at === -1) return null;
+    if (list[at].isPendingQueued) return { msg: list[at], idx: at };
+    for (var i = at + 1; i < list.length && list[i].role !== "user"; i++) {
+      if (isTurnSubmitting(list[i])) return { msg: list[i], idx: i };
+    }
+    return null;
+  }
+  /** Can the × of this message still being submitted be used now? */
+  canCancelSubmitting(msg) {
+    var t = this._submittingTarget(msg);
+    return !!t && (t.msg.role === "user" ? this.canCancelQueuedMessage(t.msg) : this.canCancelPendingReply(t.msg));
+  }
+  /** Call off a message still being submitted: remembered, and carried out when the
+   *  send's outcome is known, like the × it stands in for. */
+  cancelSubmitting(msg) {
+    var t = this._submittingTarget(msg);
+    if (!t) return;
+    if (t.msg.role === "user") this.cancelQueuedMessage(t.msg, t.idx);
+    else this.cancelPendingReply(t.msg, t.idx);
   }
   /** Was this staged turn cancelled by the user (_cancelStagedTurn)? Consumes the
    *  mark: the host asks when it would otherwise wait on the files' indexing or send
@@ -15089,6 +15131,7 @@ exports.isReturnTrigger = isReturnTrigger;
 exports.isServerExtractable = isServerExtractable;
 exports.isServiceDbAttachmentHref = isServiceDbAttachmentHref;
 exports.isTransportFailure = isTransportFailure;
+exports.isTurnSubmitting = isTurnSubmitting;
 exports.isUploadAccessLevel = isUploadAccessLevel;
 exports.isUploadCancelledError = isUploadCancelledError;
 exports.isWindowedReadFile = isWindowedReadFile;

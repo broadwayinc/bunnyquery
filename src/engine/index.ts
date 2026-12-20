@@ -165,6 +165,7 @@ export {
 	extractLastUserTextFromRequest,
 	listedRequestText,
 	mapHistoryListToMessages,
+	isTurnSubmitting,
 	// The indexing-prompt reader. Exported because the prompt is the only record
 	// of what a pass is about, so anything that meets a pass without a bubble
 	// (a history rebuild, an adopted worker pass, agent.vue's own mapper) has to

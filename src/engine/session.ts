@@ -60,7 +60,7 @@ import { extractRetrievalNote, type RetrievalNote } from './retrieval_memory';
 import { retrievalNoteOfAnswer, answerUsedNoDataTool } from './citations';
 import { createInlineLinkRegex, pendingLinkStart, sanitizeAttachmentLinksForHistory } from './links';
 import { markImagePreviewStale } from './image_preview';
-import { chatCacheKey, indexScopeKey, mapHistoryListToMessages, extractLastUserTextFromRequest, listedRequestText, isIndexingRequestText, parseIndexingRequestText, probeBgQueue, BG_PROBE_TTL_MS, fetchLiveIndexingKeys, getSplitChatHistory, shouldRescueInFlightMessage, adoptLocalAnswerIntoPage, adoptLiveTextIntoRunningRow } from './history';
+import { chatCacheKey, indexScopeKey, mapHistoryListToMessages, extractLastUserTextFromRequest, listedRequestText, isIndexingRequestText, parseIndexingRequestText, isTurnSubmitting, probeBgQueue, BG_PROBE_TTL_MS, fetchLiveIndexingKeys, getSplitChatHistory, shouldRescueInFlightMessage, adoptLocalAnswerIntoPage, adoptLiveTextIntoRunningRow } from './history';
 import { wallClockNow, requestIdTimeMs, messageTimeMs } from './time';
 import { parseAttachmentContent } from './attachment_parsers';
 import { copiesToPromote } from './identical';
@@ -3100,6 +3100,8 @@ export class ChatSession {
 		// server has as still "Sending".
 		if (!itemId) return;
 		var changed = false;
+		// The message takes the place of its dots now, and is usually taller.
+		var shown = false;
 		var stamp = function (list: ChatMessage[]) {
 			var hit = false;
 			for (var i = 0; i < list.length; i++) {
@@ -3108,7 +3110,9 @@ export class ChatSession {
 				if (m._localId !== userLid && m._localId !== placeholderLid) continue;
 				var ackFlags = m._localId === userLid && m.role === 'user' && (!!m.isSendingToServer || !!m._dimSending) && !m._stageId;
 				if (m._serverItemId === itemId && !ackFlags) continue;
+				if (m._submitting) shown = true;
 				var patch: any = { _serverItemId: itemId };
+				if (m._submitting) patch._submitting = false;
 				if (ackFlags) { patch.isSendingToServer = false; patch._dimSending = false; }
 				list[i] = Object.assign({}, m, patch);
 				hit = true;
@@ -3116,6 +3120,7 @@ export class ChatSession {
 			return hit;
 		};
 		changed = stamp(this.state.messages);
+		var grew = shown;
 		// And in the cache, which is what a remount renders BEFORE the fetch lands.
 		// A cached copy still missing the id would be rescued by the very merge this
 		// is here to satisfy.
@@ -3129,6 +3134,7 @@ export class ChatSession {
 			}
 		}
 		if (changed) this.host.notify();
+		if (grew) this.host.scrollToBottomIfSticky(true);
 	}
 
 	// ─── THE ONE APPLY FUNNEL ────────────────────────────────────────────────
@@ -3660,7 +3666,7 @@ export class ChatSession {
 			if (pIdx !== -1 && !list[pIdx].isPending) return false; // already settled
 			if (uIdx !== -1) {
 				var u = list[uIdx];
-				if (u.isPendingQueued || u.isPendingInProcess || u.isSendingToServer || u._dimSending) list[uIdx] = self._settledUserCopy(u);
+				if (u.isPendingQueued || u.isPendingInProcess || u.isSendingToServer || u._dimSending || u._submitting) list[uIdx] = self._settledUserCopy(u);
 			}
 			var out: ChatMessage = Object.assign({}, reply);
 			var host = pIdx !== -1 ? list[pIdx] : (uIdx !== -1 ? list[uIdx] : null);
@@ -3917,6 +3923,8 @@ export class ChatSession {
 				self._markLocalTurn(params.key, params.userLid, params.placeholderLid, { _cancelling: undefined });
 			}
 			if (queued) {
+				// Confirmed, with nothing to stamp: the message shows now, not with its answer.
+				self._markLocalTurn(params.key, params.userLid, params.placeholderLid, { _submitting: undefined });
 				// A queued ack with no id (an SDK too old to stamp one): followed by its own
 				// poll and settled through the bubbles' local ids.
 				return Promise.resolve(initial.poll({ latency: POLL_INTERVAL })).then(function (res: any) {
@@ -4378,6 +4386,8 @@ export class ChatSession {
 			var queuedBubble: ChatMessage = { role: 'user', content: composed, isPendingQueued: true, isSendingToServer: true, _dimSending: true, _localId: this._newLocalId(), _ts: wallClockNow() };
 			if (key) queuedBubble._ownerKey = key;
 			if (useBgQueue) queuedBubble._useBgQueue = true;
+			// Not for a turn with files: it has stood there with its text since Send.
+			if (!stageId) queuedBubble._submitting = true;
 			var qStage = this._stageIndex(this.state.messages, stageId);
 			if (qStage !== -1) {
 				// Replace IN PLACE. The turn already sits below its own indexing rows —
@@ -4429,6 +4439,7 @@ export class ChatSession {
 		// two bubbles again once the dispatch reports it (see onItemId below), and
 		// indexing rows spliced in above move both of them, so an index will not do.
 		var immediatePlaceholder: ChatMessage = { role: 'assistant', content: '', isPending: true, isPendingInProcess: true, _localId: this._newLocalId(), ...(key ? { _ownerKey: key } : {}) };
+		if (!stageId) { immediateUser._submitting = true; immediatePlaceholder._submitting = true; }
 		var iStage = this._stageIndex(this.state.messages, stageId);
 		if (iStage !== -1) {
 			// Replace IN PLACE — see the queued branch above for why nothing moves.
@@ -4969,6 +4980,35 @@ export class ChatSession {
 		if (msg._serverItemId && !msg.isSendingToServer) return true;
 		if (msg._stageId) return !!msg._localId;
 		return !!msg.isSendingToServer && !!msg._localId;
+	}
+
+	/** The bubble the × of a message still being submitted (isTurnSubmitting) acts on: the
+	 *  message itself when it waits behind another turn, else its reply, which is not on
+	 *  screen yet. */
+	private _submittingTarget(msg: ChatMessage): { msg: ChatMessage; idx: number } | null {
+		var list = this.state.messages;
+		var at = isTurnSubmitting(msg) && msg._localId ? list.findIndex(function (m) { return m.role === 'user' && m._localId === msg._localId; }) : -1;
+		if (at === -1) return null;
+		if (list[at].isPendingQueued) return { msg: list[at], idx: at };
+		for (var i = at + 1; i < list.length && list[i].role !== 'user'; i++) {
+			if (isTurnSubmitting(list[i])) return { msg: list[i], idx: i };
+		}
+		return null;
+	}
+
+	/** Can the × of this message still being submitted be used now? */
+	canCancelSubmitting(msg: ChatMessage): boolean {
+		var t = this._submittingTarget(msg);
+		return !!t && (t.msg.role === 'user' ? this.canCancelQueuedMessage(t.msg) : this.canCancelPendingReply(t.msg));
+	}
+
+	/** Call off a message still being submitted: remembered, and carried out when the
+	 *  send's outcome is known, like the × it stands in for. */
+	cancelSubmitting(msg: ChatMessage): void {
+		var t = this._submittingTarget(msg);
+		if (!t) return;
+		if (t.msg.role === 'user') this.cancelQueuedMessage(t.msg, t.idx);
+		else this.cancelPendingReply(t.msg, t.idx);
 	}
 
 	/** Was this staged turn cancelled by the user (_cancelStagedTurn)? Consumes the

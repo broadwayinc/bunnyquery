@@ -737,6 +737,16 @@ export function indexScopeKey(
 	return projectId + '#' + platform;
 }
 
+/**
+ * Is this bubble part of a send the server has not confirmed yet? The user's message then
+ * shows as dots and its reply bubble not at all. Any sign that the send is over (a server
+ * id, a cancel, "Not sent", an error, an answer arriving) shows the text: a message must
+ * never be left as dots by a flag nobody took off.
+ */
+export function isTurnSubmitting(msg: ChatMessage | null | undefined): boolean {
+	return !!msg && !!msg._submitting && !msg._serverItemId && !msg.isCancelled && !msg._notSent && !msg.isError && !msg._streaming;
+}
+
 export type MapHistoryOptions = {
 	clearedAt: number;
 	projectId: string;
