@@ -1007,6 +1007,7 @@
     "mpg",
     "mpeg",
     "3gp",
+    "3gpp",
     "3g2",
     // Not 'ts': that is TypeScript far more often than an MPEG transport stream, and code
     // files are read as text. Recorded streams arrive as .mts / .m2ts.
@@ -14509,7 +14510,7 @@ Project description: """${serviceDescription}"""`;
   (function() {
     var MCP_PROD = "https://mcp.skapi.com";
     var MCP_DEV = "https://mcp-dev.broadwayinc.computer";
-    var BQ_VERSION = "1.25.0" ;
+    var BQ_VERSION = "1.25.1" ;
     var ATTACHMENT_URL_EXPIRES_SECONDS = 600;
     var GOOGLE_AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth";
     var GOOGLE_TOKEN_URL = "https://oauth2.googleapis.com/token";

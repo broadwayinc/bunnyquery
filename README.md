@@ -380,7 +380,7 @@ chat message.
 ### 5. Audio and video: transcript and keyframes, part by part
 
 ```
-video  .mp4 .m4v .mov .webm .mkv .avi .wmv .flv .mpg .mpeg .3gp .3g2 .mts .m2ts .ogv .asf
+video  .mp4 .m4v .mov .webm .mkv .avi .wmv .flv .mpg .mpeg .3gp .3gpp .3g2 .mts .m2ts .ogv .asf
 audio  .mp3 .m4a .aac .wav .ogg .oga .opus .flac .wma .amr .aiff .aif .caf .weba .mka
 ```
 

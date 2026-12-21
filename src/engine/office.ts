@@ -198,7 +198,7 @@ export function isImageVisionFile(name?: string, mime?: string): boolean {
 // picked on the media Lambda, then shows the model one stretch of time per pass (transcript
 // plus the frames that show something new). Must match the worker's media_index.MEDIA_*_EXTS.
 const MEDIA_VIDEO_EXTENSIONS = new Set([
-	'mp4', 'm4v', 'mov', 'webm', 'mkv', 'avi', 'wmv', 'flv', 'mpg', 'mpeg', '3gp', '3g2',
+	'mp4', 'm4v', 'mov', 'webm', 'mkv', 'avi', 'wmv', 'flv', 'mpg', 'mpeg', '3gp', '3gpp', '3g2',
 	// Not 'ts': that is TypeScript far more often than an MPEG transport stream, and code
 	// files are read as text. Recorded streams arrive as .mts / .m2ts.
 	'mts', 'm2ts', 'ogv', 'asf',

@@ -1106,6 +1106,7 @@ var MEDIA_VIDEO_EXTENSIONS = /* @__PURE__ */ new Set([
   "mpg",
   "mpeg",
   "3gp",
+  "3gpp",
   "3g2",
   // Not 'ts': that is TypeScript far more often than an MPEG transport stream, and code
   // files are read as text. Recorded streams arrive as .mts / .m2ts.
