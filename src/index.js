@@ -2515,7 +2515,8 @@ import {
         // after. A clamp can only ever LOWER scrollTop, so this separates the two
         // exactly. (agent.vue does the same.)
         var atBottom = el.scrollHeight - el.scrollTop - el.clientHeight <= 16;
-        var ours = anchorWroteSinceScroll;
+        // An opened row put the box here, which can be the bottom: not the reader.
+        var ours = anchorWroteSinceScroll || chatScrollAnchor.followsRow();
         anchorWroteSinceScroll = false;
         if (!atBottom) CS.stickToBottom = false;
         // `ours`: the box's own compensation write can land exactly AT the bottom (content
@@ -5106,9 +5107,14 @@ import {
     // client before the ones before it are paged in. Keyed by run, a row the user had
     // opened closed itself every time that happened. See IndexingGroup.key.
     function toggleIndexGroup(key) {
-        if (CS.indexGroupsOpen[key]) delete CS.indexGroupsOpen[key];
-        else {
+        if (CS.indexGroupsOpen[key]) {
+            delete CS.indexGroupsOpen[key];
+            if (chatScrollAnchor.closeRow(key)) CS.stickToBottom = true;
+        } else {
             CS.indexGroupsOpen[key] = true;
+            // First: what follows can re-render the list. Scrolls the row's steps into
+            // view as they arrive (agent.vue same).
+            followOpenedRow(key);
             // The row's settled replies may be compact stubs (split history
             // fetch) — ask the engine for their real bodies now that someone
             // wants to read them. The engine memoizes per chat, so refreshes
@@ -5130,6 +5136,22 @@ import {
         // Collapsing a row can drop the list below one screen, which removes the
         // scroll-to-top pager trigger along with the height.
         ensureHistoryFillsViewport();
+    }
+
+    /** An opened row's steps come into view, and stay there while a reply is being
+     *  written. The newest row, still working: its newest step is followed. Any other:
+     *  read from its first line, so the bottom pin is released (agent.vue same). */
+    function followOpenedRow(key) {
+        var last = null;
+        try {
+            var entries = buildChatDisplayList(CS.messages, displayListOptions());
+            last = entries[entries.length - 1];
+        } catch (e) { /* treated as not the newest */ }
+        var wasStuck = !!CS.stickToBottom;
+        var atEnd = wasStuck && !!last && last.kind === "indexing" && last.group.key === key &&
+            !last.group.finished && last.group.status !== "cancelled";
+        if (!atEnd) CS.stickToBottom = false;
+        chatScrollAnchor.openRow(key, atEnd, wasStuck);
     }
 
     /* ---- expand-triggered lazy history fetch (agent.vue mirror) ------------
@@ -5589,6 +5611,7 @@ import {
                     // dropped at the top of the file list on every re-render.
                     stubEl.setAttribute("data-row-key", "g" + sg.runKey);
                     stubEl.setAttribute("data-row-pos", indexGroupAnchorId(sg));
+                    stubEl.setAttribute("data-group-key", sg.key);
                     emptyStubEls.push(stubEl);
                 }
             } catch (e) { /* display-side best effort */ }
@@ -5654,6 +5677,7 @@ import {
                 // moving anything.
                 groupEl.setAttribute("data-row-key", "g" + row.group.runKey);
                 groupEl.setAttribute("data-row-pos", indexGroupAnchorId(row.group));
+                groupEl.setAttribute("data-group-key", row.group.key);
                 CS.messagesBox.appendChild(groupEl);
                 if (!isOpen) return;
                 // visibleMembers, not members: a CONTINUE pass's request bubble only

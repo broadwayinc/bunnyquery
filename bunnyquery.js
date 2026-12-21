@@ -5987,15 +5987,91 @@ Project description: """${serviceDescription}"""`;
   // src/engine/scroll_anchor.ts
   var ROW_KEY_ATTR = "data-row-key";
   var ROW_POS_ATTR = "data-row-pos";
+  var GROUP_KEY_ATTR = "data-group-key";
+  var ROW_PART_CLASS = "bq-index-pass";
   var MAX_ALTS = 2;
   var ALT_SCAN_LIMIT = 64;
   var UNKNOWN_ROW_POS = "\0?";
   function createScrollAnchor(options) {
     var held = null;
+    var opened = null;
     var seen = typeof WeakMap === "function" ? /* @__PURE__ */ new WeakMap() : null;
+    function rowOwnsPlace(box) {
+      if (!opened) return false;
+      var stuck = options.isStuck();
+      var off = box.scrollTop - opened.at;
+      if (off < 0 && box.scrollTop >= box.scrollHeight - box.clientHeight - 1) {
+        opened.at = box.scrollTop;
+        off = 0;
+      }
+      if (opened.atEnd ? !stuck : stuck || off > 1 || off < -1) opened = null;
+      return !!opened;
+    }
+    function headOf(box, groupKey) {
+      var kids = box.children;
+      for (var i = 0; i < kids.length; i++) {
+        var kid = kids[i];
+        if (kid && typeof kid.getAttribute === "function" && kid.getAttribute(GROUP_KEY_ATTR) === groupKey) return i;
+      }
+      return -1;
+    }
+    function showRow(box) {
+      if (!opened) return false;
+      if (opened.atEnd) {
+        pinBottom();
+        return true;
+      }
+      var kids = box.children;
+      var from = headOf(box, opened.key);
+      if (from < 0) {
+        opened = null;
+        return false;
+      }
+      var to = from;
+      while (to + 1 < kids.length && typeof kids[to + 1].getAttribute === "function" && (" " + (kids[to + 1].getAttribute("class") || "") + " ").indexOf(" " + ROW_PART_CLASS + " ") >= 0) to++;
+      var boxTop = box.getBoundingClientRect().top;
+      var top = kids[from].getBoundingClientRect().top - boxTop;
+      var before = box.scrollTop;
+      var delta = top - opened.top;
+      var below = to === kids.length - 1 ? box.scrollHeight - box.clientHeight - before - delta : kids[to].getBoundingClientRect().top - boxTop + kids[to].offsetHeight - box.clientHeight - delta;
+      var room = Math.min(below, opened.top);
+      if (room > 0) delta += room;
+      if (delta >= 1 || delta <= -1) box.scrollTop = before + delta;
+      opened.top = top - (box.scrollTop - before);
+      opened.at = box.scrollTop;
+      return true;
+    }
+    function openRow(groupKey, atEnd, wasStuck) {
+      var box = options.getBox();
+      var i = box ? headOf(box, groupKey) : -1;
+      if (!box || i < 0) {
+        opened = null;
+        return;
+      }
+      opened = {
+        key: groupKey,
+        atEnd,
+        wasStuck,
+        top: box.children[i].getBoundingClientRect().top - box.getBoundingClientRect().top,
+        at: box.scrollTop
+      };
+    }
+    function closeRow(groupKey) {
+      var box = options.getBox();
+      if (!box || !opened || opened.key !== groupKey) return false;
+      var back = rowOwnsPlace(box) && opened.wasStuck;
+      opened = null;
+      return back;
+    }
+    function followsRow() {
+      var box = options.getBox();
+      return !!box && rowOwnsPlace(box) && !!opened && !opened.atEnd;
+    }
     function capture() {
       var box = options.getBox();
-      if (!box || options.isStuck()) return null;
+      if (!box) return null;
+      rowOwnsPlace(box);
+      if (options.isStuck()) return null;
       var boxTop = box.getBoundingClientRect().top;
       var kids = box.children;
       var fallback = null;
@@ -6092,7 +6168,9 @@ Project description: """${serviceDescription}"""`;
     }
     function restore(anchor) {
       var box = options.getBox();
-      if (!box || !anchor || options.isStuck()) return;
+      if (!box) return;
+      if (opened && opened.atEnd === options.isStuck() && showRow(box)) return;
+      if (!anchor || options.isStuck()) return;
       var el = findRow(box, anchor);
       if (el) {
         var livePos = el.getAttribute(ROW_POS_ATTR) || UNKNOWN_ROW_POS;
@@ -6176,6 +6254,7 @@ Project description: """${serviceDescription}"""`;
     }
     function hold() {
       var box = options.getBox();
+      if (box && rowOwnsPlace(box) && showRow(box)) return;
       if (!box || options.isStuck()) {
         held = null;
         return;
@@ -6197,6 +6276,7 @@ Project description: """${serviceDescription}"""`;
       var h = el.offsetHeight;
       var prev = seen ? seen.get(el) : void 0;
       if (seen) seen.set(el, h);
+      if (rowOwnsPlace(box) && showRow(box)) return;
       if (options.isStuck()) return;
       if (prev === void 0) prev = 0;
       var delta = h - prev;
@@ -6212,6 +6292,7 @@ Project description: """${serviceDescription}"""`;
     }
     function forget() {
       held = null;
+      opened = null;
     }
     return {
       capture,
@@ -6221,6 +6302,9 @@ Project description: """${serviceDescription}"""`;
       hold,
       pinBottom,
       absorb,
+      openRow,
+      closeRow,
+      followsRow,
       forget
     };
   }
@@ -14510,7 +14594,7 @@ Project description: """${serviceDescription}"""`;
   (function() {
     var MCP_PROD = "https://mcp.skapi.com";
     var MCP_DEV = "https://mcp-dev.broadwayinc.computer";
-    var BQ_VERSION = "1.25.1" ;
+    var BQ_VERSION = "1.25.2" ;
     var ATTACHMENT_URL_EXPIRES_SECONDS = 600;
     var GOOGLE_AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth";
     var GOOGLE_TOKEN_URL = "https://oauth2.googleapis.com/token";
@@ -16783,7 +16867,7 @@ Project description: """${serviceDescription}"""`;
         return;
       }
       var atBottom = el.scrollHeight - el.scrollTop - el.clientHeight <= 16;
-      var ours = anchorWroteSinceScroll;
+      var ours = anchorWroteSinceScroll || chatScrollAnchor.followsRow();
       anchorWroteSinceScroll = false;
       if (!atBottom) CS.stickToBottom = false;
       else if (!ours && el.scrollTop >= lastHistoryScrollTop) CS.stickToBottom = true;
@@ -18837,9 +18921,12 @@ Project description: """${serviceDescription}"""`;
       });
     }
     function toggleIndexGroup(key) {
-      if (CS.indexGroupsOpen[key]) delete CS.indexGroupsOpen[key];
-      else {
+      if (CS.indexGroupsOpen[key]) {
+        delete CS.indexGroupsOpen[key];
+        if (chatScrollAnchor.closeRow(key)) CS.stickToBottom = true;
+      } else {
         CS.indexGroupsOpen[key] = true;
+        followOpenedRow(key);
         hydrateCompactIndexGroup(key);
         if (session.lazyIndexRowsEnabled()) {
           var og = findIndexGroup(key);
@@ -18850,6 +18937,18 @@ Project description: """${serviceDescription}"""`;
       }
       renderMessages();
       ensureHistoryFillsViewport();
+    }
+    function followOpenedRow(key) {
+      var last = null;
+      try {
+        var entries = buildChatDisplayList(CS.messages, displayListOptions());
+        last = entries[entries.length - 1];
+      } catch (e) {
+      }
+      var wasStuck = !!CS.stickToBottom;
+      var atEnd = wasStuck && !!last && last.kind === "indexing" && last.group.key === key && !last.group.finished && last.group.status !== "cancelled";
+      if (!atEnd) CS.stickToBottom = false;
+      chatScrollAnchor.openRow(key, atEnd, wasStuck);
     }
     var INDEX_GROUP_FETCH_MAX_PAGES = 40;
     var indexGroupFetching = {};
@@ -19181,6 +19280,7 @@ Project description: """${serviceDescription}"""`;
             var stubEl = buildIndexGroupEl(sg, !!CS.indexGroupsOpen[sg.key]);
             stubEl.setAttribute("data-row-key", "g" + sg.runKey);
             stubEl.setAttribute("data-row-pos", indexGroupAnchorId(sg));
+            stubEl.setAttribute("data-group-key", sg.key);
             emptyStubEls.push(stubEl);
           }
         } catch (e) {
@@ -19223,6 +19323,7 @@ Project description: """${serviceDescription}"""`;
           var groupEl = buildIndexGroupEl(row.group, isOpen);
           groupEl.setAttribute("data-row-key", "g" + row.group.runKey);
           groupEl.setAttribute("data-row-pos", indexGroupAnchorId(row.group));
+          groupEl.setAttribute("data-group-key", row.group.key);
           CS.messagesBox.appendChild(groupEl);
           if (!isOpen) return;
           row.group.visibleMembers.forEach(function(member) {

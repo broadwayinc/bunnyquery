@@ -35,6 +35,9 @@
  *       re-parse from a promise. remember() runs from the view's scroll handler,
  *       so the anchor is always the reader's own last position.
  *
+ * An opened indexing row (openRow) is a place, not an instruction: it stands in for
+ * the anchor row above and is dropped by the same staleness check.
+ *
  * hold() is not an exception to the rule, and the staleness check is why. A height
  * change above the viewport does NOT change scrollTop; the browser preserves it,
  * which is precisely why the content appears to jump. So the remembered anchor is
@@ -154,6 +157,24 @@ export interface ScrollAnchor {
 	pinBottom: () => void;
 	/** Absorb one element's own resize. See below. */
 	absorb: (el: AnchorGrowableEl | null | undefined) => void;
+	/**
+	 * The reader opened an indexing row. Call BEFORE the list changes. From here on
+	 * the row itself is the reader's place, and its steps are scrolled into view as
+	 * they arrive, until the reader scrolls, closes it or sends a message.
+	 *
+	 * `atEnd`: the row is the newest thing in the chat, still working, and the reader
+	 * is at the bottom. Then the bottom is followed, so each new step is seen. Any
+	 * other row is read from its first line, and the host must release its own
+	 * bottom pin (isStuck) first.
+	 *
+	 * `wasStuck`: the reader was at the bottom, for closeRow to say so.
+	 */
+	openRow: (groupKey: string, atEnd: boolean, wasStuck: boolean) => void;
+	/** The reader closed a row. True: they were at the bottom when they opened it and
+	 *  have not scrolled since, so the host should pin the bottom again. */
+	closeRow: (groupKey: string) => boolean;
+	/** The box is where an opened row put it, so a scroll event is not the reader's. */
+	followsRow: () => boolean;
 	/** Drop the remembered place (chat switch, unmount). */
 	forget: () => void;
 }
@@ -175,6 +196,11 @@ var ROW_KEY_ATTR = 'data-row-key';
  * it did not move.
  */
 var ROW_POS_ATTR = 'data-row-pos';
+/** IndexingGroup.key on an indexing row's element: unlike data-row-key it is the same
+ *  for as long as the row exists. See openRow. */
+var GROUP_KEY_ATTR = 'data-group-key';
+/** The class of everything an open row shows below itself: its steps and its loader. */
+var ROW_PART_CLASS = 'bq-index-pass';
 /** How many standby rows capture() records. Two is enough to survive a refresh
  *  that drops the reader's own row without paying for a full-list guess. */
 var MAX_ALTS = 2;
@@ -185,15 +211,102 @@ var UNKNOWN_ROW_POS = '\u0000?';
 
 export function createScrollAnchor(options: ScrollAnchorOptions): ScrollAnchor {
 	var held: RowAnchor | null = null;
+	/** The row the reader opened: `top` is where its head is on screen, `at` the
+	 *  scrollTop that goes with it. See openRow. */
+	var opened: { key: string; atEnd: boolean; wasStuck: boolean; top: number; at: number } | null = null;
 	// Per-element height, so absorb() needs no "before" call from the caller.
 	// Weak on purpose: a re-render throws every row away and a strong map would
 	// hold the whole conversation's DOM alive behind it.
 	var seen: WeakMap<object, number> | null =
 		typeof WeakMap === 'function' ? new WeakMap<object, number>() : null;
 
+	/** The opened row still owns the reader's place. The same staleness rule as hold():
+	 *  a box that is not where the row put it was moved by the reader. */
+	function rowOwnsPlace(box: AnchorBoxEl): boolean {
+		if (!opened) return false;
+		var stuck = options.isStuck();
+		var off = box.scrollTop - opened.at;
+		// Lower, and as low as the list allows: it got shorter (the loading note went
+		// away) and the browser clamped it. A reader who scrolls up is not at the end.
+		if (off < 0 && box.scrollTop >= box.scrollHeight - box.clientHeight - 1) {
+			opened.at = box.scrollTop;
+			off = 0;
+		}
+		if (opened.atEnd ? !stuck : (stuck || off > 1 || off < -1)) opened = null;
+		return !!opened;
+	}
+
+	function headOf(box: AnchorBoxEl, groupKey: string): number {
+		var kids = box.children;
+		for (var i = 0; i < kids.length; i++) {
+			var kid = kids[i];
+			if (kid && typeof kid.getAttribute === 'function' && kid.getAttribute(GROUP_KEY_ATTR) === groupKey) return i;
+		}
+		return -1;
+	}
+
+	/**
+	 * Keep the opened row's head where it is, and scroll down as far as its steps need,
+	 * but never past the head: a run longer than the box is read from its first line.
+	 * False when the row is not in the list any more.
+	 */
+	function showRow(box: AnchorBoxEl): boolean {
+		if (!opened) return false;
+		if (opened.atEnd) { pinBottom(); return true; }
+		var kids = box.children;
+		var from = headOf(box, opened.key);
+		if (from < 0) { opened = null; return false; }
+		var to = from;
+		while (to + 1 < kids.length && typeof kids[to + 1].getAttribute === 'function' &&
+			(' ' + (kids[to + 1].getAttribute('class') || '') + ' ').indexOf(' ' + ROW_PART_CLASS + ' ') >= 0) to++;
+		var boxTop = box.getBoundingClientRect().top;
+		var top = kids[from].getBoundingClientRect().top - boxTop;
+		var before = box.scrollTop;
+		var delta = top - opened.top;
+		// The last row of the list takes the box's own padding with it, so a row that
+		// fits ends exactly at the bottom.
+		var below = to === kids.length - 1
+			? box.scrollHeight - box.clientHeight - before - delta
+			: kids[to].getBoundingClientRect().top - boxTop + kids[to].offsetHeight - box.clientHeight - delta;
+		var room = Math.min(below, opened.top);
+		if (room > 0) delta += room;
+		if (delta >= 1 || delta <= -1) box.scrollTop = before + delta;
+		opened.top = top - (box.scrollTop - before);
+		opened.at = box.scrollTop;
+		return true;
+	}
+
+	function openRow(groupKey: string, atEnd: boolean, wasStuck: boolean): void {
+		var box = options.getBox();
+		var i = box ? headOf(box, groupKey) : -1;
+		if (!box || i < 0) { opened = null; return; }
+		opened = {
+			key: groupKey, atEnd: atEnd, wasStuck: wasStuck,
+			top: box.children[i].getBoundingClientRect().top - box.getBoundingClientRect().top,
+			at: box.scrollTop,
+		};
+	}
+
+	function closeRow(groupKey: string): boolean {
+		var box = options.getBox();
+		if (!box || !opened || opened.key !== groupKey) return false;
+		var back = rowOwnsPlace(box) && opened.wasStuck;
+		opened = null;
+		return back;
+	}
+
+	function followsRow(): boolean {
+		var box = options.getBox();
+		return !!box && rowOwnsPlace(box) && !!opened && !opened.atEnd;
+	}
+
 	function capture(): RowAnchor | null {
 		var box = options.getBox();
-		if (!box || options.isStuck()) return null;
+		if (!box) return null;
+		// Before the change: restore() cannot tell the reader's scrolling from the
+		// clamp of a view that rebuilds its list.
+		rowOwnsPlace(box);
+		if (options.isStuck()) return null;
 		var boxTop = box.getBoundingClientRect().top;
 		var kids = box.children;
 		var fallback: RowAnchor | null = null;
@@ -322,7 +435,9 @@ export function createScrollAnchor(options: ScrollAnchorOptions): ScrollAnchor {
 
 	function restore(anchor: RowAnchor | null): void {
 		var box = options.getBox();
-		if (!box || !anchor || options.isStuck()) return;
+		if (!box) return;
+		if (opened && opened.atEnd === options.isStuck() && showRow(box)) return;
+		if (!anchor || options.isStuck()) return;
 		var el = findRow(box, anchor);
 		if (el) {
 			// A row that MOVED (an older page re-anchored a collapsed run to its true
@@ -448,6 +563,7 @@ export function createScrollAnchor(options: ScrollAnchorOptions): ScrollAnchor {
 	 */
 	function hold(): void {
 		var box = options.getBox();
+		if (box && rowOwnsPlace(box) && showRow(box)) return;
 		if (!box || options.isStuck()) { held = null; return; }
 		if (!held) { held = capture(); return; }
 		if (box.scrollTop !== held.scrollTop) { held = capture(); return; }
@@ -487,6 +603,8 @@ export function createScrollAnchor(options: ScrollAnchorOptions): ScrollAnchor {
 		// The baseline is recorded even while pinned to the bottom (where no write is
 		// wanted): forgetting it would make the next change pay for this height too.
 		if (seen) seen.set(el, h);
+		// A picture in or above an opened row: the row is the reader's place.
+		if (rowOwnsPlace(box) && showRow(box)) return;
 		if (options.isStuck()) return;
 		if (prev === undefined) prev = 0;
 		var delta = h - prev;
@@ -522,6 +640,7 @@ export function createScrollAnchor(options: ScrollAnchorOptions): ScrollAnchor {
 
 	function forget(): void {
 		held = null;
+		opened = null;
 	}
 
 	return {
@@ -532,6 +651,9 @@ export function createScrollAnchor(options: ScrollAnchorOptions): ScrollAnchor {
 		hold: hold,
 		pinBottom: pinBottom,
 		absorb: absorb,
+		openRow: openRow,
+		closeRow: closeRow,
+		followsRow: followsRow,
 		forget: forget,
 	};
 }

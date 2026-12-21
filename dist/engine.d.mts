@@ -4396,6 +4396,9 @@ declare function shouldRescueInFlightMessage(m: ChatMessage, ctx: RescueDecision
  *       re-parse from a promise. remember() runs from the view's scroll handler,
  *       so the anchor is always the reader's own last position.
  *
+ * An opened indexing row (openRow) is a place, not an instruction: it stands in for
+ * the anchor row above and is dropped by the same staleness check.
+ *
  * hold() is not an exception to the rule, and the staleness check is why. A height
  * change above the viewport does NOT change scrollTop; the browser preserves it,
  * which is precisely why the content appears to jump. So the remembered anchor is
@@ -4513,6 +4516,24 @@ interface ScrollAnchor {
     pinBottom: () => void;
     /** Absorb one element's own resize. See below. */
     absorb: (el: AnchorGrowableEl | null | undefined) => void;
+    /**
+     * The reader opened an indexing row. Call BEFORE the list changes. From here on
+     * the row itself is the reader's place, and its steps are scrolled into view as
+     * they arrive, until the reader scrolls, closes it or sends a message.
+     *
+     * `atEnd`: the row is the newest thing in the chat, still working, and the reader
+     * is at the bottom. Then the bottom is followed, so each new step is seen. Any
+     * other row is read from its first line, and the host must release its own
+     * bottom pin (isStuck) first.
+     *
+     * `wasStuck`: the reader was at the bottom, for closeRow to say so.
+     */
+    openRow: (groupKey: string, atEnd: boolean, wasStuck: boolean) => void;
+    /** The reader closed a row. True: they were at the bottom when they opened it and
+     *  have not scrolled since, so the host should pin the bottom again. */
+    closeRow: (groupKey: string) => boolean;
+    /** The box is where an opened row put it, so a scroll event is not the reader's. */
+    followsRow: () => boolean;
     /** Drop the remembered place (chat switch, unmount). */
     forget: () => void;
 }

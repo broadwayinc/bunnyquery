@@ -5,8 +5,8 @@ Changes to the widget (`bunnyquery.js` / `bunnyquery.css`) and the chat engine
 
 A few notes on how to read this:
 
-- **Published vs built.** The source tree is at **1.25.1**. The latest version on npm
-  when this was written is 1.25.0. Versions that never reached npm on their own: 1.6.1, 1.6.3 and 1.6.4 (their changes shipped inside 1.6.2
+- **Published vs built.** The source tree is at **1.25.2**. The latest version on npm
+  when this was written is 1.25.1. Versions that never reached npm on their own: 1.6.1, 1.6.3 and 1.6.4 (their changes shipped inside 1.6.2
   and 1.7.0) and the source bumps 1.8.7, 1.9.2, 1.9.12, 1.12.0, 1.14.0-beta.0 and
   1.15.0-beta.0. Two numbers were skipped outright and exist nowhere: 1.10.9 and 1.15.3.
 - **Gap between 1.8.0 and 1.10.0.** Versions 1.8.1 to 1.9.12 shipped without
@@ -24,6 +24,11 @@ A few notes on how to read this:
   and the dashboard's `bunnyquery` dependency is bumped.
 
 ---
+
+## 1.25.2 (2026-12-21)
+
+- **Opening a file's indexing row scrolls to its steps.** The steps used to open below the screen, or above it when the row was at the top. Now the chat scrolls down as they load, and a long list is read from its first line. A reply being written at the same time no longer pulls the reader away from it.
+- **The steps of a file being indexed are followed.** With the newest row open, each new step is scrolled into view (bunnyquery.com used to leave them below the screen). Scrolling by hand, closing the row or sending a message ends it.
 
 ## 1.25.1 (2026-12-21)
 
