@@ -17,8 +17,8 @@
 /* Same values as the BunnyQuery dashboard chat (web-bunnyquery bq-tokens.less +
    agent.vue), so an embedded chat and the dashboard's chat look the same. The
    widget is one card, so --bq-paper here is the dashboard's chat card colour
-   (its --bq-surface), not its page canvas. --bq-bubble is the reply bubble one
-   step above it (the dashboard's --bq-chat-bubble), --bq-field the text boxes. */
+   (its --bq-surface), not its page canvas. --bq-bubble is one step above it
+   (dialogs; replies have no box), --bq-field the text boxes. */
 .bq-agent,
 .bq-modal-root {
     --bq-mono: "IBM Plex Mono", "SFMono-Regular", Consolas, "Liberation Mono", Menlo, monospace;
@@ -54,7 +54,7 @@
 }
 
 /* ---- Tokens: dark --------------------------------------------------------*/
-/* Not #000: the dashboard's dark chat card (#161618), replies one step lighter
+/* Not #000: the dashboard's dark chat card (#161618), dialogs one step lighter
    (#1f1f23) and text boxes recessed below the card (#101012). */
 .bq-agent[data-bq-theme="dark"],
 .bq-modal-root[data-bq-theme="dark"] {
@@ -1203,20 +1203,6 @@
     filter: invert(var(--bq-icon-invert));
 }
 
-/* ---- Reply bubbles one step above the conversation -----------------------*/
-/* chat.css paints replies on --bq-paper, the conversation colour, so in dark
-   mode a reply was only a hairline on the card. Same rule as the dashboard
-   (agent.vue): replies on --bq-bubble; the user, error, cancelled and retried
-   variants keep their own chat.css colours, and the two "plain" notes stay on
-   the conversation colour. */
-.bq-messages .bq-bubble {
-    background: var(--bq-bubble);
-}
-.bq-messages .bq-message.is-error.is-retried .bq-bubble,
-.bq-messages .bq-message.bq-index-pass.is-user:not(.is-cancelled):not(.is-pending-older) .bq-bubble {
-    background: var(--bq-paper);
-}
-
 /**
  * @skapi/chat-engine — shared chat-display styles.
  *
@@ -1242,7 +1228,7 @@
  */
 
 /* ---- messages + bubbles --------------------------------------------------*/
-.bq-message { display: flex; margin-bottom: 0.5rem; }
+.bq-message { display: flex; margin-bottom: 0.9rem; }
 .bq-message.is-user { justify-content: flex-end; }
 .bq-message.is-assistant { justify-content: flex-start; }
 
@@ -1259,55 +1245,71 @@
     box-shadow: 2px 2px var(--bq-shadow, rgba(0, 0, 0, 0.12));
 }
 .bq-bubble span { word-break: break-word; }
-/* User asks in the accent tint, the assistant answers on plain paper (the
-   base .bq-bubble already carries paper + line, so assistant needs no rule).
-   --bq-main-bg is the widget's own token; the admin bridges it to
-   --bq-pink-bg. */
+/* An ordinary reply is plain text on the conversation: no box around it. The
+   bubble element and its classes are all still there, so a page's own CSS for
+   them keeps working. That is also why the condition sits in :where(), which
+   adds no specificity: this weighs exactly as much as `.bq-bubble` above, and a
+   page's own `.bq-bubble` or `.is-assistant .bq-bubble` rule still wins over it.
+   Errors, cancelled turns and indexing passes keep their box. */
+:where(.bq-message.is-assistant:not(.is-error, .is-cancelled, .bq-index-pass, .is-pending-older)) .bq-bubble {
+    padding: 0;
+    border: 0;
+    box-shadow: none;
+    background: transparent;
+    font-size: 0.86rem;
+    line-height: 1.6;
+}
+/* A user's message is its tint alone, no grey edge. Transparent and not removed, so the
+   size stays; in :where() like the rule above, so a page's own border wins, and the
+   queued, cancelled and error colours below do too. */
+:where(.bq-message.is-user:not(.bq-index-pass)) .bq-bubble { border-color: transparent; }
+/* User asks in the accent tint. --bq-main-bg is the widget's own token; the
+   admin bridges it to --bq-pink-bg. */
 .bq-message.is-user .bq-bubble {
     background: var(--bq-main-bg);
-    /* flat: the hard shadow stays on replies only */
     box-shadow: none;
 }
 
-/* Bunny mark opening every ordinary reply: floated so it sits INSIDE the
-   bubble on the first text line with the copy wrapping beside it. Deliberately
-   absent from everything that is not a plain answer: user bubbles, error and
-   cancelled bubbles, indexing passes (the collapsed rows' members), and the
-   empty-chat greeting. Inlined data URI so both consumers get it without
-   markup or asset-hosting changes. */
-/* The greeting is NOT excluded here any more. It used to be
-   (:not(.bq-empty-greeting)), because it was a one-off notice shown only to an
-   empty chat. It is now a permanent first message in every conversation, so it
-   is an assistant bubble like any other and wears the same face. */
+/* A face above each reply, only where one was asked for: BunnyQuery.init's
+   `bubbleFace`, or --bq-bubble-face set in a page's own CSS. `content` reads the
+   property too: while it is unset the declaration is invalid, `content` falls back
+   to its initial value, and no box is made at all. While it is set, the picture is
+   the background of the top padding, and the copy `content` draws (in the
+   picture's own size) lies below that padding and is clipped away. */
 .bq-message.is-assistant:not(.is-error):not(.is-cancelled):not(.bq-index-pass) .bq-bubble::before {
-    content: "";
-    /* block, not float: the bunny takes the first line by itself and the
-       message starts on the next line below it */
+    content: var(--bq-bubble-face);
     display: block;
+    box-sizing: content-box;
     width: 2.6em;
-    height: 2.6em;
-    /* The image is a custom property with the bundled bunny as its FALLBACK, so
-       an embedder can swap the face (BunnyQuery.init's `bubbleFace`) without
-       this rule, or this file, knowing anything about it. */
-    background: var(--bq-bubble-face, url("data:image/png;base64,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")) center / contain no-repeat;
+    height: 0;
+    padding-top: 2.6em;
+    overflow: hidden;
+    background: var(--bq-bubble-face) center / contain no-repeat;
 }
-/* While the reply is still "Thinking..." the bubble holds only the dot-trail
-   loader: put the bunny INLINE with the dots instead of stacking above them.
-   Settled replies keep the block bunny with the message on the next line. */
-.bq-message.is-assistant:not(.is-error):not(.is-cancelled):not(.bq-index-pass) .bq-bubble:has(> .bq-loader)::before {
-    display: inline-block;
-    vertical-align: middle;
-    margin-right: 0.4rem;
+
+/* ---- the waiting reply --------------------------------------------------*/
+/* One quiet row: a pulsing dot, what is being done ("Searching your files for
+   ..."), the stop-waiting x. The markup is the bubble's own, unchanged
+   (.bq-activity-text, .bq-loader, .bq-cancel-wait-btn): the loader is drawn as the
+   dot and moved to the front with `order`. A grid and not a flex row, so that a
+   long sentence wraps inside its own column with the x still beside it, and a
+   refused cancel (.bq-cancel-error) gets a line of its own. A recovery read has no
+   sentence and shows the dot alone. */
+:where(.bq-message.is-assistant:not(.is-error, .is-cancelled, .bq-index-pass)) .bq-bubble:has(> .bq-loader) {
+    display: grid;
+    grid-template-columns: 0.55rem minmax(0, auto) auto;
+    justify-content: start;
+    align-items: center;
+    column-gap: 0.6rem;
+    color: var(--bq-muted);
+    font-size: 0.8rem;
 }
-.bq-message.is-assistant:not(.is-error):not(.is-cancelled):not(.bq-index-pass) .bq-bubble:has(> .bq-loader) > .bq-loader {
-    vertical-align: middle;
+:where(.bq-message.is-assistant:not(.is-error, .is-cancelled, .bq-index-pass)) .bq-bubble:has(> .bq-loader)::before {
+    grid-column: 1 / -1;
+    order: -2;
 }
-/* The waiting turn's progress line ("Searching your files for ..."): a sentence
-   from the engine (chatActivityLine) sitting right before the dot trail, so the
-   dots read as its ending. Middle-aligned with the inline bunny like the dots. */
-.bq-bubble > .bq-activity-text {
-    vertical-align: middle;
-}
+.bq-bubble:has(> .bq-loader) > .bq-cancel-error { grid-column: 1 / -1; }
+
 /* The dot-trail cycles '.', '..', '...', so left to itself it is a box that
    changes width three times every 1.2s: the bubble pulsed with it, and the
    stop-waiting control that follows the dots moved each time, which made it hard
@@ -1330,6 +1332,20 @@
     left: 0;
     top: 0;
 }
+/* A waiting reply's loader is the dot of its row (above), not a dot trail. The
+   trail stays for a message being submitted and for indexing passes. */
+:where(.bq-message.is-assistant:not(.is-error, .is-cancelled, .bq-index-pass)) .bq-bubble > .bq-loader {
+    display: block;
+    order: -1;
+    width: 0.55rem;
+    height: 0.55rem;
+    border-radius: 50%;
+    background: var(--bq-main);
+    animation: bq-pulse 1.1s ease-in-out infinite;
+}
+:where(.bq-message.is-assistant:not(.is-error, .is-cancelled, .bq-index-pass)) .bq-bubble > .bq-loader::before,
+:where(.bq-message.is-assistant:not(.is-error, .is-cancelled, .bq-index-pass)) .bq-bubble > .bq-loader::after { display: none; }
+@keyframes bq-pulse { 50% { opacity: 0.2; } }
 
 .bq-message.is-error .bq-bubble {
     background: var(--bq-danger-bg);
@@ -1477,12 +1493,11 @@
 }
 .bq-cancel-queue-btn:hover:not(.is-disabled) { color: var(--bq-ink); }
 .bq-cancel-queue-btn.is-disabled { opacity: 0.3; cursor: not-allowed; pointer-events: none; }
-/* Stop waiting for a reply: sits INLINE after the dot-trail in a chat turn's own
-   "Thinking" bubble, where the bunny is inline too (:has(> .bq-loader) above).
-   The queued-message x floats to its bubble's corner, this one simply follows
-   the dots. Both look like the attachment chip's x (widget.css /
-   agent.vue .bq-attachment-remove): a plain muted glyph, no box, no shadow;
-   hover darkens it to ink. Shared by both chatboxes. */
+/* Stop waiting for a reply: ends the waiting reply's row, right after the
+   sentence, and follows the dots of a message being submitted. The queued-message
+   x floats to its bubble's corner instead. Both look like the attachment chip's x
+   (widget.css / agent.vue .bq-attachment-remove): a plain muted glyph, no box, no
+   shadow; hover darkens it to ink. Shared by both chatboxes. */
 .bq-cancel-wait-btn {
     display: inline-flex;
     align-items: center;
@@ -1505,6 +1520,8 @@
     border-radius: 0;
     flex-shrink: 0;
 }
+/* In the waiting reply's row the column gap is the spacing. */
+:where(.bq-message.is-assistant) .bq-bubble > .bq-cancel-wait-btn { margin-left: 0; }
 .bq-cancel-wait-btn:hover:not(.is-disabled) { color: var(--bq-ink); }
 .bq-cancel-wait-btn.is-disabled { opacity: 0.3; cursor: not-allowed; pointer-events: none; }
 

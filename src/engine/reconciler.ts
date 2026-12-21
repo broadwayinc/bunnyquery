@@ -75,7 +75,8 @@ export interface LookHooks {
 	/** Is there anything to follow: `visible` = anything at all (the 3 s cadence), `hidden`
 	 *  = something worth a look once a minute while the tab is hidden. */
 	work(): { visible: boolean; hidden: boolean };
-	/** Status frames are arriving (statusPush): the visible cadence slows to a minute. */
+	/** Status frames are arriving (statusPush) and nothing is waiting to be read again: the
+	 *  visible cadence slows to a minute. */
 	pushLive(): boolean;
 	/** The reconnecting / sign-in flags changed (for the views). */
 	onFlags(flags: { reconnecting: boolean; signInNeeded: boolean }): void;

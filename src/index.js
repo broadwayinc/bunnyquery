@@ -4402,8 +4402,8 @@ import {
         if (nextH < prevH) ensureHistoryFillsViewport();
     }
 
-    // THE WAITING TURN'S PROGRESS LINE. One sentence from the engine plus the usual
-    // animated dot trail. The sentence changes as the stream reports a new step and
+    // THE WAITING TURN'S PROGRESS LINE. One sentence from the engine, beside a
+    // pulsing dot (the .bq-loader, drawn as one by chat.css). The sentence changes as the stream reports a new step and
     // every few seconds while a step lasts, so it is refreshed by a 1 s ticker that
     // rewrites ONLY the text node: rebuilding the bubble would restart the dot
     // animation. The ticker runs only while a line is on screen. Mirrored in
@@ -4426,9 +4426,9 @@ import {
         activityLineEls = keep;
         if (!keep.length && activityTicker) { clearInterval(activityTicker); activityTicker = null; }
     }
-    // The sentence span only. The dot trail stays a DIRECT child of the bubble, next
-    // to it, because the shared CSS keys the inline bunny and the fixed-width dots
-    // on `.bq-bubble > .bq-loader`.
+    // The sentence span only. The loader stays a DIRECT child of the bubble, next
+    // to it, because the shared CSS keys the row and its dot on
+    // `.bq-bubble > .bq-loader`.
     function buildActivityText(msg) {
         var text = h("span", { class: "bq-activity-text", text: chatActivityLine(msg, Date.now(), activityLang()) });
         text._bqMsg = msg;
@@ -4502,8 +4502,9 @@ import {
         // would make them un-diffable against a Vue template that cannot declare one.
         // See tests/stream-client-parity.cjs.
         if ((msg.isPending && !msg._streaming) || streamRecoveryPhase(msg) === "active") {
-            // A chat turn's own wait gets the progress line; an indexing pass and a
-            // recovery read keep the plain dot trail (nobody is waiting on a model).
+            // A chat turn's own wait gets the progress line. An indexing pass keeps the
+            // plain dot trail, and a recovery read shows the dot alone (nobody is
+            // waiting on a model).
             bubble = h("div", { class: "bq-bubble" },
                 msg.role === "assistant" && !msg.isBackgroundTask && !streamRecoveryPhase(msg) ? buildActivityText(msg) : null,
                 h("span", { class: "bq-loader" }));
@@ -5405,7 +5406,7 @@ import {
         cur.parentNode.replaceChild(next, cur);
     }
     /** The permanent opening bubble. An ordinary assistant message: same class,
-     *  same bubble, so it wears the bunny face chat.css gives every one of them. */
+     *  same bubble, so it is styled like every other reply. */
     function buildGreetingEl() {
         var parts = greetingParts();
         // The project name is user data: translate="no" keeps a browser's auto
@@ -6430,10 +6431,9 @@ import {
             // does not want visitors making accounts at all. Signed-in users are
             // unaffected either way.
             showLogin: true,
-            // Image for the little face on assistant chat bubbles. Any CSS image
-            // url value (an https url or a data: uri). null keeps the bundled
-            // bunny. Applied as the --bq-bubble-face custom property, which
-            // chat.css reads with the default as its fallback.
+            // Image for a little face above each reply. Any CSS image url value (an
+            // https url or a data: uri). null shows none. Applied as the
+            // --bq-bubble-face custom property, which chat.css reads.
             bubbleFace: null,
             signup: false,        // include signup (and thus delete/recover account)
             dev: false,          // use the MCP dev host (mcp-dev.broadwayinc.computer)
@@ -6504,7 +6504,7 @@ import {
         mountEl.appendChild(S.root);
 
         // The bubble face is a CSS custom property rather than an option read at
-        // render time: chat.css already draws it as a ::before background, and a
+        // render time: chat.css draws it as a ::before background, and a
         // property set once on our own root reaches every bubble, present and
         // future, without any element having to know about it. Set on S.root, so
         // two widgets on one page can carry different faces.

@@ -10500,8 +10500,10 @@ Project description: """${serviceDescription}"""`;
           work: function() {
             return self._recWork();
           },
+          // A finished item still waiting to be applied is not left for the next
+          // heartbeat: no further frame will name it (see _recSettleTerminal).
           pushLive: function() {
-            return statusPushLive();
+            return statusPushLive() && !self._recFinishing();
           },
           onFlags: function(f) {
             if (!!self.state.reconnecting === f.reconnecting && !!self.state.signInNeeded === f.signInNeeded) return;
@@ -10512,6 +10514,13 @@ Project description: """${serviceDescription}"""`;
         });
       }
       return this._sched;
+    }
+    /** Is an item the server says is over still open here (one look's grace for its live
+     *  reader, or an answer to read again)? Then the next look comes at the fast cadence. */
+    _recFinishing() {
+      var open = this._openMap();
+      for (var id in open) if (open[id].terminalSeen) return true;
+      return false;
     }
     /** Keep the chain running at its cadence while there is anything to follow. */
     _recEnsure() {
@@ -14500,7 +14509,7 @@ Project description: """${serviceDescription}"""`;
   (function() {
     var MCP_PROD = "https://mcp.skapi.com";
     var MCP_DEV = "https://mcp-dev.broadwayinc.computer";
-    var BQ_VERSION = "1.24.1" ;
+    var BQ_VERSION = "1.25.0" ;
     var ATTACHMENT_URL_EXPIRES_SECONDS = 600;
     var GOOGLE_AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth";
     var GOOGLE_TOKEN_URL = "https://oauth2.googleapis.com/token";
@@ -19855,10 +19864,9 @@ Project description: """${serviceDescription}"""`;
         // does not want visitors making accounts at all. Signed-in users are
         // unaffected either way.
         showLogin: true,
-        // Image for the little face on assistant chat bubbles. Any CSS image
-        // url value (an https url or a data: uri). null keeps the bundled
-        // bunny. Applied as the --bq-bubble-face custom property, which
-        // chat.css reads with the default as its fallback.
+        // Image for a little face above each reply. Any CSS image url value (an
+        // https url or a data: uri). null shows none. Applied as the
+        // --bq-bubble-face custom property, which chat.css reads.
         bubbleFace: null,
         signup: false,
         // include signup (and thus delete/recover account)

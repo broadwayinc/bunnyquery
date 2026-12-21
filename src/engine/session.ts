@@ -5582,7 +5582,9 @@ export class ChatSession {
 			this._sched = new LookScheduler({
 				runLook: function (req: LookRequest) { return self._reconcileLook(req); },
 				work: function () { return self._recWork(); },
-				pushLive: function () { return statusPushLive(); },
+				// A finished item still waiting to be applied is not left for the next
+				// heartbeat: no further frame will name it (see _recSettleTerminal).
+				pushLive: function () { return statusPushLive() && !self._recFinishing(); },
 				onFlags: function (f) {
 					if (!!self.state.reconnecting === f.reconnecting && !!self.state.signInNeeded === f.signInNeeded) return;
 					self.state.reconnecting = f.reconnecting;
@@ -5592,6 +5594,14 @@ export class ChatSession {
 			});
 		}
 		return this._sched;
+	}
+
+	/** Is an item the server says is over still open here (one look's grace for its live
+	 *  reader, or an answer to read again)? Then the next look comes at the fast cadence. */
+	private _recFinishing(): boolean {
+		var open = this._openMap();
+		for (var id in open) if (open[id].terminalSeen) return true;
+		return false;
 	}
 
 	/** Keep the chain running at its cadence while there is anything to follow. */

@@ -1084,7 +1084,8 @@ interface LookHooks {
         visible: boolean;
         hidden: boolean;
     };
-    /** Status frames are arriving (statusPush): the visible cadence slows to a minute. */
+    /** Status frames are arriving (statusPush) and nothing is waiting to be read again: the
+     *  visible cadence slows to a minute. */
     pushLive(): boolean;
     /** The reconnecting / sign-in flags changed (for the views). */
     onFlags(flags: {
@@ -6581,6 +6582,9 @@ declare class ChatSession {
     private _iqWatches;
     private _recNewMode;
     private _recSched;
+    /** Is an item the server says is over still open here (one look's grace for its live
+     *  reader, or an answer to read again)? Then the next look comes at the fast cadence. */
+    private _recFinishing;
     /** Keep the chain running at its cadence while there is anything to follow. */
     private _recEnsure;
     /** A view host may be absent (the dashboard's files page): nothing here may throw then. */

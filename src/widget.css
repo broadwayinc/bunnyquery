@@ -12,8 +12,8 @@
 /* Same values as the BunnyQuery dashboard chat (web-bunnyquery bq-tokens.less +
    agent.vue), so an embedded chat and the dashboard's chat look the same. The
    widget is one card, so --bq-paper here is the dashboard's chat card colour
-   (its --bq-surface), not its page canvas. --bq-bubble is the reply bubble one
-   step above it (the dashboard's --bq-chat-bubble), --bq-field the text boxes. */
+   (its --bq-surface), not its page canvas. --bq-bubble is one step above it
+   (dialogs; replies have no box), --bq-field the text boxes. */
 .bq-agent,
 .bq-modal-root {
     --bq-mono: "IBM Plex Mono", "SFMono-Regular", Consolas, "Liberation Mono", Menlo, monospace;
@@ -49,7 +49,7 @@
 }
 
 /* ---- Tokens: dark --------------------------------------------------------*/
-/* Not #000: the dashboard's dark chat card (#161618), replies one step lighter
+/* Not #000: the dashboard's dark chat card (#161618), dialogs one step lighter
    (#1f1f23) and text boxes recessed below the card (#101012). */
 .bq-agent[data-bq-theme="dark"],
 .bq-modal-root[data-bq-theme="dark"] {
@@ -1196,18 +1196,4 @@
 .bq-agent[data-bq-theme="dark"] .bq-icon-invertible,
 .bq-modal-root[data-bq-theme="dark"] .bq-icon-invertible {
     filter: invert(var(--bq-icon-invert));
-}
-
-/* ---- Reply bubbles one step above the conversation -----------------------*/
-/* chat.css paints replies on --bq-paper, the conversation colour, so in dark
-   mode a reply was only a hairline on the card. Same rule as the dashboard
-   (agent.vue): replies on --bq-bubble; the user, error, cancelled and retried
-   variants keep their own chat.css colours, and the two "plain" notes stay on
-   the conversation colour. */
-.bq-messages .bq-bubble {
-    background: var(--bq-bubble);
-}
-.bq-messages .bq-message.is-error.is-retried .bq-bubble,
-.bq-messages .bq-message.bq-index-pass.is-user:not(.is-cancelled):not(.is-pending-older) .bq-bubble {
-    background: var(--bq-paper);
 }

@@ -10899,8 +10899,10 @@ var _ChatSession = class _ChatSession {
         work: function() {
           return self._recWork();
         },
+        // A finished item still waiting to be applied is not left for the next
+        // heartbeat: no further frame will name it (see _recSettleTerminal).
         pushLive: function() {
-          return statusPushLive();
+          return statusPushLive() && !self._recFinishing();
         },
         onFlags: function(f) {
           if (!!self.state.reconnecting === f.reconnecting && !!self.state.signInNeeded === f.signInNeeded) return;
@@ -10911,6 +10913,13 @@ var _ChatSession = class _ChatSession {
       });
     }
     return this._sched;
+  }
+  /** Is an item the server says is over still open here (one look's grace for its live
+   *  reader, or an answer to read again)? Then the next look comes at the fast cadence. */
+  _recFinishing() {
+    var open = this._openMap();
+    for (var id in open) if (open[id].terminalSeen) return true;
+    return false;
   }
   /** Keep the chain running at its cadence while there is anything to follow. */
   _recEnsure() {

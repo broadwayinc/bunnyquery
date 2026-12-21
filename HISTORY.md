@@ -5,8 +5,8 @@ Changes to the widget (`bunnyquery.js` / `bunnyquery.css`) and the chat engine
 
 A few notes on how to read this:
 
-- **Published vs built.** The source tree is at **1.24.1**. The latest version on npm
-  when this was written is 1.24.0. Versions that never reached npm on their own: 1.6.1, 1.6.3 and 1.6.4 (their changes shipped inside 1.6.2
+- **Published vs built.** The source tree is at **1.25.0**. The latest version on npm
+  when this was written is 1.24.1. Versions that never reached npm on their own: 1.6.1, 1.6.3 and 1.6.4 (their changes shipped inside 1.6.2
   and 1.7.0) and the source bumps 1.8.7, 1.9.2, 1.9.12, 1.12.0, 1.14.0-beta.0 and
   1.15.0-beta.0. Two numbers were skipped outright and exist nowhere: 1.10.9 and 1.15.3.
 - **Gap between 1.8.0 and 1.10.0.** Versions 1.8.1 to 1.9.12 shipped without
@@ -24,6 +24,13 @@ A few notes on how to read this:
   and the dashboard's `bunnyquery` dependency is bumped.
 
 ---
+
+## 1.25.0 (2026-12-20)
+
+- **Replies are plain text, not bubbles.** An ordinary reply (the opening message included) no longer has the bunny, the border, the padding, the fill or the shadow; its text is a little larger and looser (0.86rem, line height 1.6). Your own messages keep their tint without the grey border. Errors, cancelled turns and indexing rows look as before. All elements and classes are unchanged, and the new rules sit in `:where()`, so they weigh no more than `.bq-bubble`: CSS a page already has for `.bq-bubble` or `.bq-message.is-assistant .bq-bubble` still wins. `--bq-bubble` now colours dialogs only. Same on bunnyquery.com.
+- **The waiting reply is one quiet row**: a pulsing dot, what is being done ("Searching your files for ..."), and the cancel x right after the sentence. A long sentence wraps beside the x instead of pushing it to the next line. Same markup as before (`.bq-activity-text`, `.bq-loader`, `.bq-cancel-wait-btn`).
+- **A finished answer shows its time at once.** With status push on, a streamed answer could stay unfinished for up to a minute after its last word: no time under it, and leaving the page and coming back showed the progress row again before the same answer. skapi-js 2.5.0 to 2.9.6 ignored the server's "this request is over" message while status messages were arriving (chat turns get them by default since 2.9.6), and the engine's own check then waited for its next one-minute look. A turn seen as finished is now looked at again after 3 seconds, so this version fixes it with any skapi-js; skapi-js 2.9.7 reads the answer at once.
+- **`bubbleFace` defaults to no face.** A page that sets it (or `--bq-bubble-face` in its CSS) still gets its picture above each reply; the bundled bunny is gone from the stylesheet.
 
 ## 1.24.1 (2026-12-20)
 

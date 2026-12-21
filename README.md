@@ -164,7 +164,7 @@ Mounts the widget. Returns the `BunnyQuery` object.
 | `title`                  | `string`  | `null`   | Header title text. `null` keeps `"BunnyQuery · <project name>"`; any string replaces the whole line, and `""` leaves the header title empty. It is one element, so it ellipsizes as a unit. |
 | `inputPlaceholder`       | `string`  | `null`   | Placeholder in the chat composer. `null` keeps `"Ask anything about: <project name>"`; `""` shows no placeholder.                    |
 | `showLogin`              | `boolean` | `true`   | Whether an **anonymous** visitor is offered a `Login` button in the chat header. Signed-in users are unaffected: they get the settings gear in that slot either way. Set `false` for an embed that handles its own auth, or that does not want visitors making accounts. |
-| `bubbleFace`             | `string`  | `null`   | Image for the little face on assistant chat bubbles. Any value a CSS `url()` accepts: an `https` URL or a `data:` URI. `null` keeps the bundled bunny. Applied as the `--bq-bubble-face` custom property on the widget's own root, so two widgets on one page can carry different faces. |
+| `bubbleFace`             | `string`  | `null`   | Image for a little face above each reply. Any value a CSS `url()` accepts: an `https` URL or a `data:` URI. `null` shows no face. Applied as the `--bq-bubble-face` custom property on the widget's own root, so two widgets on one page can carry different faces. |
 | `signup`                 | `boolean` | `false`  | Enable signup flows (and account remove/recover). When `false`, only existing users can log in. |
 | `googleClientId`         | `string`  | `null`   | Google OAuth client ID. Set this to show "Sign in with Google".                              |
 | `googleClientSecretName` | `string`  | `"ggl"`  | The Skapi client-secret name holding your Google OAuth secret.                               |
@@ -192,7 +192,7 @@ BunnyQuery.init(skapi, "chatbox", {
   title: "Acme Support",                              // the header line, as ONE string
   inputPlaceholder: "Ask us anything...",             // the composer's placeholder
   showLogin: false,                                   // no Login button for anonymous visitors
-  bubbleFace: "https://acme.example/avatar.png",      // our face on assistant bubbles
+  bubbleFace: "https://acme.example/avatar.png",      // our face above each reply
   theme: "dark",                                      // and the colour scheme
 });
 ```
@@ -561,9 +561,22 @@ Until the visitor picks a mode, the widget follows their OS colour mode (or the
 Settings is saved to `localStorage`, so a returning user keeps their choice.
 
 The default colours are the bunnyquery.com dashboard chat's: in dark mode the
-widget is a near-black card (`--bq-paper` `#161618`), replies sit one step
+widget is a near-black card (`--bq-paper` `#161618`), dialogs sit one step
 lighter (`--bq-bubble` `#1f1f23`) and text boxes are recessed (`--bq-field`
 `#101012`, edged with `--bq-input-line`).
+
+Replies have no box: they are plain text on the card. The elements and classes
+are still there (`.bq-message.is-assistant > .bq-bubble`), and the rule that
+takes the box away weighs no more than `.bq-bubble` alone, so your own CSS wins.
+To put replies in a box again:
+
+```css
+.bq-message.is-assistant .bq-bubble {
+  padding: 0.55rem 0.7rem;
+  border: 1px solid var(--bq-line);
+  background: var(--bq-bubble);
+}
+```
 
 ## Importing the chat engine
 
@@ -715,11 +728,11 @@ widget rather than approximately:
   input, whether it answered) and the sentence moves on every
   `CHAT_ACTIVITY_ROTATE_MS` (4 seconds) while a step lasts, looping its list, so
   call it again about once a second and update only the text. It returns the
-  sentence without dots: draw your animated dot trail right after it. `lang` is a
+  sentence without dots: draw your own "still working" mark beside it. `lang` is a
   BCP 47 tag such as `navigator.language`; `ko` picks Korean, anything else
   English. The widget and bunnyquery.com show it in a chat turn's own waiting
-  bubble (not on indexing rows), as a `span.bq-activity-text` before the
-  `.bq-loader` dots. A turn that does not stream shows the thinking sentences,
+  bubble (not on indexing rows), as a `span.bq-activity-text` next to
+  the `.bq-loader`, which `chat.css` draws as a pulsing dot in front of the sentence. A turn that does not stream shows the thinking sentences,
   timed from when the bubble was first drawn.
 - **`ChatSession.cancelPendingReply(msg, idx)`** is the "stop waiting" control:
   handed the pending assistant bubble, it cancels the running request on the
