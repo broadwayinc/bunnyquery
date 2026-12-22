@@ -1695,6 +1695,9 @@ import {
     }
     function openChatSettings() {
         if (!CS.messagesBox || !CS.chatEl || !CS.composerEl) return;
+        // The panel takes the messages' box: keep the place for the way back. One already
+        // kept (back from e-mail verification, not shown yet) stands.
+        if (!CS.chatSettingsOpen && !CS.returnTo) CS.returnTo = chatScrollAnchor.capture();
         CS.chatSettingsOpen = true;
         if (CS.settingsBtnEl) CS.settingsBtnEl.classList.add("is-active");
         syncChatStatus();
@@ -1708,7 +1711,7 @@ import {
         // restore the composer
         if (CS.composerEl && CS.chatEl && CS.composerEl.parentNode !== CS.chatEl) CS.chatEl.appendChild(CS.composerEl);
         renderMessages();   // restore the chat (renderMessages no-ops while settings is open)
-        scrollToBottom();
+        backToPlace();
         // The box is measurable again. Any fill that wanted to run while the
         // panel was up was skipped, and the chat underneath may be a single
         // collapsed indexing row with no way to scroll to older history.
@@ -1981,6 +1984,10 @@ import {
         typingAbort: false,
         typewriterQueue: Promise.resolve(),
         stickToBottom: true,
+        // The row that was being read when the settings panel or a page took the chat's
+        // place (a scroll anchor), null for the end of the chat. See backToPlace.
+        returnTo: null,
+        openedFor: null,         // whose chat is open (identity.userId): see renderChat
         loadingHistory: false,
         loadingOlderHistory: false,
         // The viewport-fill LOOP is running (createHistoryFiller.onRunningChange).
@@ -2462,6 +2469,18 @@ import {
             CS.stickToBottom = true;
             chatScrollAnchor.pinBottom();
         });
+    }
+    // Shows the chat where it was left (CS.returnTo), or at the end. Used once, when the
+    // messages are on screen again; from there the scroll anchor holds the place.
+    function backToPlace() {
+        var place = CS.returnTo;
+        CS.returnTo = null;
+        if (!place || !place.key || !CS.messagesBox) return scrollToBottom();
+        CS.stickToBottom = false;
+        anchorWroteSinceScroll = true;
+        chatScrollAnchor.restore(place);
+        chatScrollAnchor.remember();
+        return Promise.resolve();
     }
     // Only scrolls if the user is already at the bottom. Used by automated
     // resolutions (the streaming typewriter, bg-task polls, history polling) so
@@ -5115,27 +5134,31 @@ import {
             // First: what follows can re-render the list. Scrolls the row's steps into
             // view as they arrive (agent.vue same).
             followOpenedRow(key);
-            // The row's settled replies may be compact stubs (split history
-            // fetch) — ask the engine for their real bodies now that someone
-            // wants to read them. The engine memoizes per chat, so refreshes
-            // cannot revert an expanded row to its stub heads.
-            hydrateCompactIndexGroup(key);
-            if (session.lazyIndexRowsEnabled()) {
-                // The row's own steps, first page; later pages from its Load more
-                // button (agent.vue same).
-                var og = findIndexGroup(key);
-                if (og && og.path && !session.runPassPaging(og.path)) void session.loadRunPasses(og.path, og.name);
-            } else {
-                // And an INCOMPLETE row starts paging its history in now — opening
-                // it is the demand signal the lazy split fetch was waiting for
-                // (agent.vue same).
-                void loadIndexGroupHistory(key);
-            }
+            fillOpenedRow(key);
         }
         renderMessages();
         // Collapsing a row can drop the list below one screen, which removes the
         // scroll-to-top pager trigger along with the height.
         ensureHistoryFillsViewport();
+    }
+
+    function fillOpenedRow(key) {
+        // The row's settled replies may be compact stubs (split history
+        // fetch) — ask the engine for their real bodies now that someone
+        // wants to read them. The engine memoizes per chat, so refreshes
+        // cannot revert an expanded row to its stub heads.
+        hydrateCompactIndexGroup(key);
+        if (session.lazyIndexRowsEnabled()) {
+            // The row's own steps, first page; later pages from its Load more
+            // button (agent.vue same).
+            var og = findIndexGroup(key);
+            if (og && og.path && !session.runPassPaging(og.path)) void session.loadRunPasses(og.path, og.name);
+        } else {
+            // And an INCOMPLETE row starts paging its history in now — opening
+            // it is the demand signal the lazy split fetch was waiting for
+            // (agent.vue same).
+            void loadIndexGroupHistory(key);
+        }
     }
 
     /** An opened row's steps come into view, and stay there while a reply is being
@@ -5798,9 +5821,20 @@ import {
         // Kept for the cache restore below: a STAGED turn exists only here between
         // Send and the first cache write, and must survive a redraw.
         var prevMessages = CS.messages || [];
-        CS.messages = []; CS.messageEls = []; CS.indexGroupsOpen = {}; CS.sending = false; CS.typing = false; CS.typingAbort = true;
-        CS.historyEndOfList = false; CS.historyStartKeyHistory = []; CS.stickToBottom = true;
-        CS.attachments = []; CS.uploadingAttachments = false; CS.attachmentWarning = ""; CS.attachmentCapNotice = ""; CS.attachmentCancelNotice = "";
+        // The same person's chat again (back from e-mail verification): it comes back as
+        // it was left, with the unsent text, the files, the opened rows and the place.
+        // Anyone else (signed in, signed out) starts clean.
+        var openedFor = currentIdentity().userId;
+        var same = CS.openedFor === openedFor;
+        var draft = same && CS.inputEl ? CS.inputEl.value : "";
+        CS.openedFor = openedFor;
+        if (!same) {
+            CS.returnTo = null; CS.indexGroupsOpen = {};
+            CS.attachments = []; CS.uploadingAttachments = false;
+        }
+        CS.messages = []; CS.messageEls = []; CS.sending = false; CS.typing = false; CS.typingAbort = true;
+        CS.historyEndOfList = false; CS.historyStartKeyHistory = []; CS.stickToBottom = !CS.returnTo;
+        CS.attachmentWarning = ""; CS.attachmentCapNotice = ""; CS.attachmentCancelNotice = "";
         CS.attachmentsRow = null; CS.attachBtnEl = null; CS.sendBtnEl = null; CS.inputEl = null;
         CS.chatEl = null; CS.visibleAttachmentCount = Infinity;
         CS.chatSettingsOpen = false; CS.settingsBtnEl = null; CS.composerEl = null; CS.chatStatusEl = null;
@@ -5875,6 +5909,7 @@ import {
             CS.messagesBox = box;
 
             var input = h("textarea", { class: "bq-input", rows: "1", placeholder: composerPlaceholder() });
+            input.value = draft;
             CS.inputEl = input;
             var composing = false;
             input.addEventListener("compositionstart", function () { composing = true; });
@@ -5939,7 +5974,9 @@ import {
             chatArea = h("div", { class: "bq-chat" }, box, chatStatus, composer);
             CS.chatEl = chatArea; CS.composerEl = composer;
             syncChatStatus();
-            // Fresh composer, empty input, no chips: Send starts disabled.
+            // An empty composer: Send starts disabled. With text or files kept: as it was.
+            recomputeAttachmentWarning();
+            renderAttachmentChips();
             updateComposerControls();
             if (!attachDisabled) setupDragAndDrop(chatArea);
             return h("div", { class: "bq-meta" }, header, chatArea);
@@ -5948,7 +5985,7 @@ import {
         if (S.aiPlatform === "none") return;
         // Durable index markers, in parallel with the history fetch: run::
         // stubs let indexing rows paint before any bg history arrives.
-        void refreshIndexMarkers();
+        var markers = refreshIndexMarkers();
         // load markdown renderer, then show history
         loadMarked().then(function () {
             renderMessages();
@@ -5980,7 +6017,8 @@ import {
                 CS.historyStartKeyHistory = Array.isArray(loaded.startKeyHistory) ? loaded.startKeyHistory.slice() : [];
                 session.aiChatHistoryCache[cacheKey] = Object.assign({}, loaded, { messages: restored });
                 renderMessages();
-                scrollToBottom();
+                // Under the settings panel there is nothing to scroll: closing it does this.
+                if (!CS.chatSettingsOpen) backToPlace();
             }
             // A chat view opened: the reconciler reads every open item now (and restarts
             // the reader of a turn still streaming), against the list just restored. Its
@@ -5990,7 +6028,14 @@ import {
             // keeps live local text, and drains the background queue when it lands.
             session.noteViewOpened();
             return session.loadHistory(false, CS.gateRefreshToken);
-        }).then(function () { schedulePendingPoll(); });
+        }).then(function () {
+            schedulePendingPoll();
+            // The first page drops the steps loaded per row: load them again for the rows
+            // that are still open.
+            return markers;
+        }).then(function () {
+            if (CS.openedFor === openedFor) Object.keys(CS.indexGroupsOpen).forEach(fillOpenedRow);
+        });
     }
 
     // generic modal helper (appended to <body>, themed)

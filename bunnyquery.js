@@ -14594,7 +14594,7 @@ Project description: """${serviceDescription}"""`;
   (function() {
     var MCP_PROD = "https://mcp.skapi.com";
     var MCP_DEV = "https://mcp-dev.broadwayinc.computer";
-    var BQ_VERSION = "1.25.2" ;
+    var BQ_VERSION = "1.25.3" ;
     var ATTACHMENT_URL_EXPIRES_SECONDS = 600;
     var GOOGLE_AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth";
     var GOOGLE_TOKEN_URL = "https://oauth2.googleapis.com/token";
@@ -16016,6 +16016,7 @@ Project description: """${serviceDescription}"""`;
     }
     function openChatSettings() {
       if (!CS.messagesBox || !CS.chatEl || !CS.composerEl) return;
+      if (!CS.chatSettingsOpen && !CS.returnTo) CS.returnTo = chatScrollAnchor.capture();
       CS.chatSettingsOpen = true;
       if (CS.settingsBtnEl) CS.settingsBtnEl.classList.add("is-active");
       syncChatStatus();
@@ -16027,7 +16028,7 @@ Project description: """${serviceDescription}"""`;
       if (CS.settingsBtnEl) CS.settingsBtnEl.classList.remove("is-active");
       if (CS.composerEl && CS.chatEl && CS.composerEl.parentNode !== CS.chatEl) CS.chatEl.appendChild(CS.composerEl);
       renderMessages();
-      scrollToBottom();
+      backToPlace();
       ensureHistoryFillsViewport();
     }
     function renderAccount() {
@@ -16407,6 +16408,11 @@ Project description: """${serviceDescription}"""`;
       typingAbort: false,
       typewriterQueue: Promise.resolve(),
       stickToBottom: true,
+      // The row that was being read when the settings panel or a page took the chat's
+      // place (a scroll anchor), null for the end of the chat. See backToPlace.
+      returnTo: null,
+      openedFor: null,
+      // whose chat is open (identity.userId): see renderChat
       loadingHistory: false,
       loadingOlderHistory: false,
       // The viewport-fill LOOP is running (createHistoryFiller.onRunningChange).
@@ -16840,6 +16846,16 @@ Project description: """${serviceDescription}"""`;
         CS.stickToBottom = true;
         chatScrollAnchor.pinBottom();
       });
+    }
+    function backToPlace() {
+      var place = CS.returnTo;
+      CS.returnTo = null;
+      if (!place || !place.key || !CS.messagesBox) return scrollToBottom();
+      CS.stickToBottom = false;
+      anchorWroteSinceScroll = true;
+      chatScrollAnchor.restore(place);
+      chatScrollAnchor.remember();
+      return Promise.resolve();
     }
     function scrollToBottomIfSticky() {
       if (!CS.stickToBottom) return Promise.resolve();
@@ -18927,16 +18943,19 @@ Project description: """${serviceDescription}"""`;
       } else {
         CS.indexGroupsOpen[key] = true;
         followOpenedRow(key);
-        hydrateCompactIndexGroup(key);
-        if (session.lazyIndexRowsEnabled()) {
-          var og = findIndexGroup(key);
-          if (og && og.path && !session.runPassPaging(og.path)) void session.loadRunPasses(og.path, og.name);
-        } else {
-          void loadIndexGroupHistory(key);
-        }
+        fillOpenedRow(key);
       }
       renderMessages();
       ensureHistoryFillsViewport();
+    }
+    function fillOpenedRow(key) {
+      hydrateCompactIndexGroup(key);
+      if (session.lazyIndexRowsEnabled()) {
+        var og = findIndexGroup(key);
+        if (og && og.path && !session.runPassPaging(og.path)) void session.loadRunPasses(og.path, og.name);
+      } else {
+        void loadIndexGroupHistory(key);
+      }
     }
     function followOpenedRow(key) {
       var last = null;
@@ -19364,9 +19383,9 @@ Project description: """${serviceDescription}"""`;
     }
     function renderChat() {
       primeProjectSettings(S.projectId);
-      (function(openedFor) {
-        readyProjectSettings(openedFor).then(function() {
-          if (S.projectId === openedFor) {
+      (function(openedFor2) {
+        readyProjectSettings(openedFor2).then(function() {
+          if (S.projectId === openedFor2) {
             refreshGreetingEl();
             applyUploadLevelGate();
           }
@@ -19376,17 +19395,24 @@ Project description: """${serviceDescription}"""`;
       chatScrollAnchor.forget();
       for (var uk in unavailableLinkMap) delete unavailableLinkMap[uk];
       var prevMessages = CS.messages || [];
+      var openedFor = currentIdentity().userId;
+      var same = CS.openedFor === openedFor;
+      var draft = same && CS.inputEl ? CS.inputEl.value : "";
+      CS.openedFor = openedFor;
+      if (!same) {
+        CS.returnTo = null;
+        CS.indexGroupsOpen = {};
+        CS.attachments = [];
+        CS.uploadingAttachments = false;
+      }
       CS.messages = [];
       CS.messageEls = [];
-      CS.indexGroupsOpen = {};
       CS.sending = false;
       CS.typing = false;
       CS.typingAbort = true;
       CS.historyEndOfList = false;
       CS.historyStartKeyHistory = [];
-      CS.stickToBottom = true;
-      CS.attachments = [];
-      CS.uploadingAttachments = false;
+      CS.stickToBottom = !CS.returnTo;
       CS.attachmentWarning = "";
       CS.attachmentCapNotice = "";
       CS.attachmentCancelNotice = "";
@@ -19466,6 +19492,7 @@ Project description: """${serviceDescription}"""`;
         }
         CS.messagesBox = box;
         var input = h("textarea", { class: "bq-input", rows: "1", placeholder: composerPlaceholder() });
+        input.value = draft;
         CS.inputEl = input;
         var composing = false;
         input.addEventListener("compositionstart", function() {
@@ -19529,12 +19556,14 @@ Project description: """${serviceDescription}"""`;
         CS.chatEl = chatArea;
         CS.composerEl = composer;
         syncChatStatus();
+        recomputeAttachmentWarning();
+        renderAttachmentChips();
         updateComposerControls();
         if (!attachDisabled) setupDragAndDrop(chatArea);
         return h("div", { class: "bq-meta" }, header, chatArea);
       });
       if (S.aiPlatform === "none") return;
-      void refreshIndexMarkers();
+      var markers = refreshIndexMarkers();
       loadMarked().then(function() {
         renderMessages();
         var cacheKey2 = session.getHistoryCacheKey();
@@ -19557,11 +19586,14 @@ Project description: """${serviceDescription}"""`;
           CS.historyStartKeyHistory = Array.isArray(loaded.startKeyHistory) ? loaded.startKeyHistory.slice() : [];
           session.aiChatHistoryCache[cacheKey2] = Object.assign({}, loaded, { messages: restored });
           renderMessages();
-          scrollToBottom();
+          if (!CS.chatSettingsOpen) backToPlace();
         }
         session.noteViewOpened();
         return session.loadHistory(false, CS.gateRefreshToken);
       }).then(function() {
+        return markers;
+      }).then(function() {
+        if (CS.openedFor === openedFor) Object.keys(CS.indexGroupsOpen).forEach(fillOpenedRow);
       });
     }
     function openModal(builder, opts) {
