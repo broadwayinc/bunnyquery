@@ -233,6 +233,8 @@ export function isAuthExpiredError(input: any): boolean {
 	return hay.indexOf('token has expired') !== -1 || hay.indexOf('token is expired') !== -1 ||
 		hay.indexOf('expired_token') !== -1 || hay.indexOf('invalid_token') !== -1 ||
 		hay.indexOf('unauthorized') !== -1 || hay.indexOf('not authorized') !== -1 ||
+		// Grok, when our MCP server refuses the sign-in token it was given.
+		hay.indexOf('authentication failed for http') !== -1 ||
 		(hay.indexOf('invalid_request') !== -1 && hay.indexOf('token') !== -1);
 }
 
@@ -248,6 +250,8 @@ export function isAuthExpiredError(input: any): boolean {
  * 401), so this matches only the provider's key-specific markers:
  *   Anthropic -> `authentication_error`, "invalid x-api-key"
  *   OpenAI    -> `invalid_api_key`, "Incorrect API key provided"
+ *   Grok      -> "Incorrect API key provided"
+ *   Gemini    -> "API key not valid"
  * Accepts a response object, a thrown error, or the message string those get
  * reduced to by getErrorMessage, because the view usually only keeps the text.
  */
@@ -276,6 +280,7 @@ export function isProviderApiKeyError(input: any): boolean {
 		hay.indexOf('invalid x-api-key') !== -1 ||
 		hay.indexOf('incorrect api key') !== -1 ||
 		hay.indexOf('invalid api key') !== -1 ||
+		hay.indexOf('api key not valid') !== -1 ||
 		hay.indexOf('no api key provided') !== -1;
 }
 

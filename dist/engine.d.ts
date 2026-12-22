@@ -1733,6 +1733,8 @@ declare function isAuthExpiredError(input: any): boolean;
  * 401), so this matches only the provider's key-specific markers:
  *   Anthropic -> `authentication_error`, "invalid x-api-key"
  *   OpenAI    -> `invalid_api_key`, "Incorrect API key provided"
+ *   Grok      -> "Incorrect API key provided"
+ *   Gemini    -> "API key not valid"
  * Accepts a response object, a thrown error, or the message string those get
  * reduced to by getErrorMessage, because the view usually only keeps the text.
  */
@@ -2803,6 +2805,30 @@ declare function messageTimeMs(m: {
 } | null | undefined): number;
 
 /**
+ * The AI platforms a project can run on: the first segment of the `ai_agent` option, the name
+ * of the project's client secret, and the `platform` every request, history read and run
+ * record carries. Everything that has to know "is this one of ours" or "where does it live"
+ * asks here.
+ *
+ * Two families, by the format of the request and of the stored answer:
+ *   claude                   Anthropic Messages
+ *   openai, grok, gemini     OpenAI Responses. Grok speaks it. Gemini does not: its request is
+ *                            written in it and marked `_skapi_wire`, and skapi's worker
+ *                            translates on the way out and back (infra provider_wire.py). So a
+ *                            stored Gemini turn reads like an OpenAI one everywhere.
+ */
+type AiPlatformName = 'claude' | 'openai' | 'gemini' | 'grok';
+declare const AI_PLATFORMS: AiPlatformName[];
+declare const GEMINI_INTERACTIONS_API_URL = "https://generativelanguage.googleapis.com/v1beta/interactions";
+declare const GROK_RESPONSES_API_URL = "https://api.grok.com/v1/responses";
+declare function isAiPlatform(value: any): value is AiPlatformName;
+/** The value itself when it is a platform, else 'claude' (what an unknown one always fell to). */
+declare function asAiPlatform(value: any): AiPlatformName;
+/** True for the platforms whose requests and answers are in the Responses format. */
+declare function isResponsesPlatform(value: any): boolean;
+declare function platformApiUrl(value: any): string;
+
+/**
  * The `ai_agent` service option, parsed and serialized in ONE place.
  *
  * Stored on the skapi service record as up to three '#'-delimited segments:
@@ -2820,7 +2846,8 @@ declare function messageTimeMs(m: {
  * the widget's index.js), which is how the format drifts. New callers should
  * import from here rather than re-deriving the split.
  */
-type AiAgentPlatform = 'claude' | 'openai' | null;
+
+type AiAgentPlatform = AiPlatformName | null;
 type ParsedAiAgent = {
     /** null when unset or explicitly 'none'. */
     platform: AiAgentPlatform;
@@ -2949,7 +2976,7 @@ interface SseChunk {
  * Which grammar the bytes turned out to be in. Detected, never declared: see
  * detectProvider() below for why the caller is not asked.
  */
-type SseProvider = 'claude' | 'openai';
+type SseProvider = 'claude' | 'openai' | 'gemini';
 /**
  * A tool the model reached for, in the order it appeared, so a "querying sales
  * table..." row can be drawn before a single character of answer text exists.
@@ -3177,7 +3204,7 @@ interface ChatIdentity {
      * read-only, restricted to public records, and needs no credential at all.
      */
     anonymous?: boolean;
-    platform: 'claude' | 'openai' | 'none';
+    platform: AiPlatformName | 'none';
     model?: string;
     serviceName?: string;
     serviceDescription?: string;
@@ -3566,7 +3593,7 @@ interface ChatHost {
      * project's API key from it (web-bunnyquery's "Your API key is invalid"). Called once
      * per request, after the bubble is written.
      */
-    onProviderAnswer?(projectId: string, platform: 'claude' | 'openai', result: any): void;
+    onProviderAnswer?(projectId: string, platform: AiPlatformName, result: any): void;
     /** Clear-horizon timestamp (localStorage, per service#platform) — view-owned. */
     getClearedAt(): number;
     uploadFile(args: {
@@ -3667,9 +3694,28 @@ interface ChatHost {
     updateComposerControls(): void;
 }
 
+/**
+ * AI request builders + dispatch transport (framework-agnostic).
+ *
+ * Ported from www.skapi.com/src/code/ai_agent.ts. The only changes vs the
+ * original are dependency-injection seams:
+ *   - `skapi.clientSecretRequest*`  -> resolveForwardRequest*() in config.ts,
+ *                                    which dispatches through the host's
+ *                                    `forwardRequest*` keys (the only ones read)
+ *   - MCP endpoint URL              -> chatEngineConfig().mcpBaseUrl
+ *   - `poll` on each request        -> pollOpt() (set per consumer; see config.ts)
+ *   - Vue `reactive`/`ref` removed  (bgTaskQueue is app-level
+ *                                    state that stays in the consumer, not here;
+ *                                    only the BgTaskEntry TYPE lives here)
+ */
+
 declare const MCP_NAME = "BunnyQuery";
 declare const DEFAULT_CLAUDE_MODEL = "claude-haiku-5-5";
 declare const DEFAULT_OPENAI_MODEL = "gpt-6-luna";
+declare const DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite";
+declare const DEFAULT_GROK_MODEL = "grok-4.6";
+/** The model a project on `platform` uses when it never picked one. */
+declare const DEFAULT_MODEL_BY_PLATFORM: Record<AiPlatformName, string>;
 /**
  * THE two `stream` flags of a streamed chat turn, produced together or not at all.
  *
@@ -3717,7 +3763,7 @@ declare function chatStreamWiring(queue?: string): ChatStreamWiring;
  * request it sent before the setting existed. OpenAI takes `reasoning: {effort}`, Claude
  * takes `output_config: {effort}`. Never used by an indexing pass.
  */
-declare function chatEffortFields(platform: 'claude' | 'openai', model: string | undefined, mode: AnswerMode | undefined): Record<string, any>;
+declare function chatEffortFields(platform: AiPlatformName, model: string | undefined, mode: AnswerMode | undefined): Record<string, any>;
 /** How a given model should be shown a rendered document. */
 type VisionProfile = {
     /** Per-image `detail` (OpenAI only). */
@@ -3838,8 +3884,13 @@ declare function callOpenAIWithPublicMcp(prompt: string, service: string, owner:
     anonymous?: boolean;
     publicProjectId?: string;
 }, turn?: ChatTurnContext): Promise<any>;
+type WirePlatform = 'gemini' | 'grok';
+declare function callWirePlatformWithPublicMcp(platform: WirePlatform, prompt: string, service: string, owner: string, messages?: OpenAIMessage[], system?: string, model?: string, userId?: string, extractContent?: ExtractDirective[], fileUrls?: FileUrlDirective[], mcpScope?: {
+    anonymous?: boolean;
+    publicProjectId?: string;
+}, turn?: ChatTurnContext): Promise<any>;
 type AttachmentSaveInfo = {
-    platform: 'claude' | 'openai';
+    platform: AiPlatformName;
     model?: string;
     service: string;
     /** The PUBLIC project ID (formatted token, skapi.project_id). Shown to the model; falls back to `service`. */
@@ -3999,7 +4050,7 @@ type IndexRunPatch = {
      *  but a chat is per (project, platform) — without this the Claude chat's
      *  runs surfaced as rows in the same project's ChatGPT chat, where their
      *  passes can never load and the queue probe can never see them. */
-    platform?: 'claude' | 'openai';
+    platform?: AiPlatformName;
 };
 /**
  * Wrapper over the consumer's upsertIndexRunRecord hook. Never throws: a run record
@@ -4045,7 +4096,7 @@ declare function bgIndexingQueueName(userId?: string, service?: string): string;
 declare function isBgIndexingQueue(queueName?: string): boolean;
 type BgTaskEntry = {
     projectId: string;
-    platform: 'claude' | 'openai';
+    platform: AiPlatformName;
     id: string;
     filename: string;
     storagePath?: string;
@@ -4102,7 +4153,7 @@ declare const EMPTY_INDEXING_REPLY = "Finished reading this file.";
 declare function getChatHistory(params: {
     service?: string;
     owner?: string;
-    platform: 'claude' | 'openai';
+    platform: AiPlatformName;
     queue?: string;
     status?: 'pending' | 'running' | 'resolved' | 'failed';
     /** Exact-queue listing: without it the qid range is a PREFIX match, so
@@ -4130,7 +4181,7 @@ declare function getChatHistory(params: {
  *  single-item path returns the item WITH bodies — how an expanded row fetches
  *  the passes a compact listing stubbed out). Mirrors the id the SDK builds:
  *  `[METHOD]url#service:` + the item's own `stamp:entropy` id. */
-declare function buildHistoryItemFullId(platform: 'claude' | 'openai', service: string, itemId: string): string;
+declare function buildHistoryItemFullId(platform: AiPlatformName, service: string, itemId: string): string;
 
 /**
  * History mapping (pure). Moved verbatim from the chatbox. The clear-horizon
@@ -4187,7 +4238,7 @@ declare function parseIndexingRequestText(userText: any): IndexingRequestRef | n
 declare function fetchLiveIndexingKeys(params: {
     service: string;
     owner: string;
-    platform: 'claude' | 'openai';
+    platform: AiPlatformName;
     /** Same value the dispatch used - see bgIndexingQueueName. */
     userId?: string;
 }, opts?: {
@@ -4221,7 +4272,7 @@ type SplitHistoryResult = {
 declare function getSplitChatHistory(params: {
     service: string;
     owner: string;
-    platform: 'claude' | 'openai';
+    platform: AiPlatformName;
     userId?: string;
     /**
      * Scope the SURFACE fetch to this chat's own queue instead of "everything
@@ -4298,7 +4349,7 @@ type MapHistoryOptions = {
     /** View-side display formatter for "Indexing:/Reindexing: …" bubbles. */
     formatIndexingLabel: (name: string, mime?: string, size?: number | null, storagePath?: string, reindex?: boolean, continued?: boolean) => string;
 };
-declare function mapHistoryListToMessages(list: any[], platform: 'claude' | 'openai', opts: MapHistoryOptions): {
+declare function mapHistoryListToMessages(list: any[], platform: AiPlatformName, opts: MapHistoryOptions): {
     messages: any[];
     runningItemIds: string[];
     streamPendingItemIds: string[];
@@ -4976,7 +5027,7 @@ type BuildDisplayListOptions = {
      *  be confirmed — it just sat there, in a chat it did not belong to.
      *  Records minted before this was stamped carry no platform and are shown
      *  in both, which keeps the leak to the historical set. */
-    stubPlatform?: 'claude' | 'openai';
+    stubPlatform?: AiPlatformName;
     /** The chat's clear-history horizon (ms epoch). Run records are service-
      *  wide and know nothing about a cleared chat, so without this every
      *  "Clear chat history" resurrects one row per indexed file. A stub whose
@@ -4998,7 +5049,7 @@ type RunStubInfo = {
     error?: string;
     /** Chat that owns this run. Absent on records minted before it was
      *  stamped; see BuildDisplayListOptions.stubPlatform. */
-    platform?: 'claude' | 'openai';
+    platform?: AiPlatformName;
     /** The run linked the file to an identical file's index (identical.ts): the record's
      *  `linked: true` and the original's storage path (`alias_of`). */
     linked?: boolean;
@@ -5082,7 +5133,7 @@ type OpenItem = {
     ownerKey: string;
     projectId: string;
     owner: string;
-    platform: 'claude' | 'openai';
+    platform: AiPlatformName;
     /** The server queue it runs on, when known. */
     queue?: string;
     kind: 'chat' | 'indexing';
@@ -5160,7 +5211,7 @@ type TerminalContext = {
 type IndexQueueIdentity = {
     projectId: string;
     owner: string;
-    platform: 'claude' | 'openai';
+    platform: AiPlatformName;
     /** The user the queue is named after (the same value the dispatch used). */
     userId?: string;
 };
@@ -5929,7 +5980,7 @@ declare class ChatSession {
      * is rendered and the loading flags are cleared - it must never hold up the
      * conversation it belongs to.
      */
-    scheduleStreamRecovery(ownerKey: string, platform: 'claude' | 'openai', projectId: string, owner: string): void;
+    scheduleStreamRecovery(ownerKey: string, platform: AiPlatformName, projectId: string, owner: string): void;
     /** Serial drain of the recovery queue. Each entry is one full chunk read. */
     private _drainStreamRecovery;
     /**
@@ -7386,4 +7437,4 @@ declare function linkIdenticalFile(args: {
 /** Plain words for identical-link's refusal reasons. */
 declare function identicalLinkReasonText(reason?: string): string;
 
-export { ANSWER_MODES, ANSWER_MODE_HINTS, ANSWER_MODE_LABELS, ANSWER_MODE_OPTIONS, ANSWER_MODE_SETTING_LABEL, type AiAgentPlatform, type AnchorBoxEl, type AnchorRowEl, type AnswerMode, type AttachmentFailureGroup, type AttachmentParser, type AttachmentSaveInfo, BG_INDEXING_QUEUE_SUFFIX, BOM, BOM_EXTS, type BgTaskEntry, type BoundedChatOptions, type BuildDisplayListOptions, type BuildIndexingUserMessageOptions, CHAT_ACTIVITY_ROTATE_MS, CHAT_GREETING_MAX_LENGTH, CLAUDE_INPUT_CAP_RATIO, CLAUDE_PER_REQUEST_INPUT_CAP, CONTENT_CLAIM_PREFIX, CONTEXT_WINDOW_BY_MODEL, CONTEXT_WINDOW_DEFAULT, type CallClaudeWithMcpParams, type ChatActivity, type ChatActivityStep, type ChatEngineConfig, type ChatGreetingParams, type ChatGreetingParts, type ChatHost, type ChatIdentity, type ChatMessage, ChatSession, type ChatState, type ChatStreamWiring, type ChatSystemPromptParams, type ChatTurnContext, type Citation, type CitationLinkPart, type ClaudeMcpServerRequest, type ClaudeMcpToolConfig, type ClaudeMessage, type ClaudeRole, type ClaudeTextPart, type ComposedUserMessage, type CopyStatus, type CopyStatusKind, DATA_TOOL_NAMES, DEFAULT_ANSWER_MODE, DEFAULT_CLAUDE_MODEL, DEFAULT_CONTEXT_WINDOW, DEFAULT_OPENAI_MODEL, DEFAULT_SHARE_IDENTICAL_FILES, DEFAULT_SKIP_DUPLICATE_FILES, DEFAULT_UPLOAD_ACCESS_GROUP, DEFAULT_WEB_ACCESS, DUPLICATE_LOOKUP_LIMIT, DUPLICATE_LOOKUP_MAX_CANDIDATES, DUPLICATE_LOOKUP_TIMEOUT_MS, type DisplayEntry, type DuplicateUploadFile, type DuplicateUploadMatch, EMPTY_INDEXING_REPLY, EXPIRED_ATTACHMENT_URL_HOST, EXPIRED_ATTACHMENT_URL_ORIGIN, EXPIRED_LINK_REFRESH_EXPIRES_SECONDS, EXT_CONTENT_TYPES, type EncodingClass, type ExtractDirective, FILE_GROUP_HEADER, FOLDER_ACCESS_GROUPS_KEY, type FillHistoryViewportOptions, HISTORY_BUDGET_RATIO, HISTORY_FILL_SLACK_PX, HISTORY_TOKEN_BUDGET, HTML_EXTS, HTML_HEAD_WINDOW, IMAGE_PREVIEWS_PER_MESSAGE, INDEXING_COMPLETE_MARKER, INDEXING_MAX_OUTPUT_TOKENS, INLINE_LINK_GLYPH, INLINE_LINK_UNAVAILABLE_GLYPH, INLINE_LINK_UNAVAILABLE_SUFFIX, INPUT_CAP_RATIO, type IdenticalFileEntry, type IdenticalGroup, type IdenticalScan, type ImagePreviewContext, type IndexQueueIdentity, type IndexQueueSnapshot, type IndexQueueWatchHandle, type IndexQueueWatchOptions, type IndexResetResult, type IndexRunPatch, type IndexRunStatus, type IndexingAttachmentInfo, type IndexingFileRef, type IndexingGroup, type IndexingGroupStatus, type IndexingRequestRef, type IndexingSystemPromptParams, type InlineLinkContext, type InlineLinkMarkupOptions, type InlineLinkPart, LINKED_COPY_TAG, LINK_LABEL_MAX_DISPLAY_CHARS, LINK_REFRESH_WINDOW_MS, LOOK_DEADLINE_MS, LOOK_FAST_MS, LOOK_SLOW_MS, LOOK_STALE_MS, type LinkedMarker, type LiveStreamUpdate, type LookOutcome, type LookRequest, LookScheduler, type LookTrigger, MAX_CONCURRENT_BG_POLLS, MAX_HISTORY_FILL_PAGES, MAX_HISTORY_MESSAGES, MAX_OUTPUT_BY_MODEL, MAX_OUTPUT_TOKENS, MAX_PARSED_CONTENT_CHARS, MAX_UPLOAD_ACCESS_LEVEL, MCP_NAME, MINT_CACHE_GENERATION, MIN_INPUT_TOKEN_BUDGET, MIN_PER_REQUEST_INPUT_CAP, MIN_UPLOAD_ACCESS_LEVEL, type MapHistoryOptions, NOT_SENT_TEXT, NO_DATA_TOOL_MARK, type NamedUploadAccessGroup, OUTPUT_TOKEN_RESERVE, type OpenAIMessage, type OpenItem, type OpenItemInit, type OriginalState, PAGE_TEXT_TABLE, POLL_INTERVAL, PRESIGN_SAFETY_MARGIN_MS, PREVIEWABLE_IMAGE_CONTENT_TYPES, PREVIEW_BROWSER_CACHE_SECONDS, PREVIEW_LAYOUT_BOX_SELECTOR, PREVIEW_URL_EXPIRES_SECONDS, PROJECT_SETTINGS_ACCESS_GROUP, PROJECT_SETTINGS_TABLE, PROJECT_SETTINGS_UNIQUE_ID, type ParsedAiAgent, type PinnedDispatchContext, type PreviewImageEl, type ProjectAccessSetting, type ProjectSettingsData, type ProjectSettingsReader, type PromotionActor, RENDER_FROM_TOKEN, REQUEST_GONE_TEXT, REQUEST_UNREACHABLE_TEXT, RETRIEVAL_NOTES_MAX, RETRIEVAL_NOTES_TOKEN_BUDGET, RETRIEVAL_NOTE_MAX_CHARS, RETRIEVAL_NOTE_MAX_ITEMS, RETRIEVAL_NOTE_PREFIX, RTF_EXTS, RUN_RECORD_WORKING_STALE_MS, type RenderableInlineLink, type RescueDecisionContext, type RetrievalHit, type RetrievalNote, type RowAnchor, type RunStubInfo, SHARE_IDENTICAL_FILES_KEY, STREAM_POLL_INTERVAL, type ScrollAnchor, type ScrollAnchorOptions, type SseChunk, type SseParser, type SseProvider, type SseSnapshot, type SseToolCall, type StoredCopyIndexing, type StreamDispatchContext, TOOL_AND_RESPONSE_BUFFER, type TerminalContext, UPLOAD_ACCESS_GROUPS, UPLOAD_ACCESS_HINTS, UPLOAD_ACCESS_LABELS, UPLOAD_ACCESS_OPTIONS, UPLOAD_CANCELLED_MESSAGE, type UploadAccessGroup, type VisionProfile, XML_EXTS, __resetSplitHistoryState, accessSettingForPathFrom, accessSettingFrom, adoptLiveTextIntoRunningRow, adoptLocalAnswerIntoPage, answerModeFrom, answerUsedNoDataTool, applyEncodingDeclaration, applyRetrievalNotes, asksUploadAccessForPathFrom, asksUploadAccessFrom, bgIndexingQueueName, buildAiAgentValue, buildBoundedChatMessages, buildChatDisplayList, buildChatGreeting, buildChatSystemPrompt, buildDisplayExpiredAttachmentHref, buildHistoryItemFullId, buildIndexingContinueMessage, buildIndexingMediaContinueTemplate, buildIndexingMediaMessage, buildIndexingRenderContinueTemplate, buildIndexingRenderMessage, buildIndexingSystemPrompt, buildIndexingUserMessage, buildIndexingWindowMessage, cachedProjectSettings, callClaudeWithMcp, callClaudeWithPublicMcp, callOpenAIWithPublicMcp, canUploadAtAccessGroup, canonicalizePathForm, chatActivityLine, chatActivityOf, chatCacheKey, chatEffortFields, chatEngineConfig, chatGreetingFrom, chatStreamWiring, citationFileName, citationLinkPart, citationsFor, classifyInlineLink, clearAttachmentParsers, clearImagePreviewCache, clearProjectSettings, composeUserMessage, configureChatEngine, configureProjectSettings, contentTypeForExt, copiesByOriginal, copiesToPromote, copyCountLabel, copyCountTitle, copyStatusOf, createHistoryFiller, createInlineLinkRegex, createScrollAnchor, createSseParser, crefSupported, csrEnvelopeError, encodePathSegments, encodingClassForExt, ensureHtmlCharset, ensureXmlEncoding, escapeInlineHtml, escapeRtfNonAscii, estimateMessageTokens, estimateTextTokens, extOf, extractClaudeText, extractLastUserTextFromRequest, extractOpenAIText, extractRemotePathFromAttachmentHref, extractRetrievalNote, fetchLiveIndexingKeys, fileGroupHeader, fileNameOf, fillHistoryViewport, filterListByClearHorizon, findAttachmentParser, findDuplicateUpload, findIdenticalFiles, folderAccessGroupForPathFrom, folderAccessGroupsFrom, formatChatTimestamp, formatDuration, formatIndexDuration, formatLinkDuration, formatRetrievalNote, getAttachmentParsers, getChatHistory, getContextWindow, getErrorMessage, getExpiredAttachmentVisiblePath, getInputTokenBudget, getMaxOutputTokens, getModelContextWindow, getProjectContextWindow, getSplitChatHistory, getVisionProfile, groupAttachmentFailures, hasBom, hydrateImagePreviews, identicalLinkReasonText, indexDoneUniqueId, indexGroupDurationLabel, indexGroupLinkedLabel, indexScopeKey, indexingAccessGroup, indexingAccessGroupLiteral, isAuthExpiredError, isBgIndexingQueue, isCsrStatusEnvelope, isDataToolName, isDuplicateCandidateId, isErrorResponseBody, isHttpUrlLike, isImageVisionFile, isIndexingRequestText, isLinkUnavailable, isMediaFile, isNonRetryableRequestError, isNotExistsError, isOfficeFile, isPagedReadFile, isPreviewableImagePath, isProviderApiKeyError, isRetriedFailure, isRetrievalNote, isReturnTrigger, isServerExtractable, isServiceDbAttachmentHref, isTransportFailure, isTurnSubmitting, isUploadAccessLevel, isUploadCancelledError, isWindowedReadFile, joinClaudeText, leadingFileLink, linkIdenticalFile, linkUnavailableKeyForHref, linkUnavailableKeyForPath, linkUnavailableKeysForPath, linkedMarkerOf, linkedRowLabel, listClaudeModels, listContentClaims, listLinkedCopies, listOpenAIModels, listedRequestText, liveSafePrefix, loadProjectSettings, looksLikeRtf, makeExtractPlaceholder, mapHistoryListToMessages, markImagePreviewStale, mayKeepStreamedAnswer, mediaFileKind, mediaTimeFragment, messageTimeMs, mintCacheBustStamp, needsBomForExt, newClientRef, normalizeAnswerMode, normalizeAttachmentPathCandidate, normalizeChatGreeting, normalizeExt, normalizeFolderPath, normalizeProjectAccessSetting, normalizeShareIdenticalFiles, normalizeSkipDuplicateFiles, normalizeStoredPathTarget, normalizeTextContent, normalizeTrailingInlineToken, normalizeUploadAccessGroup, normalizeWebAccess, noteChatActivity, notifyAgentSaveAttachment, parseAiAgentValue, parseAttachmentContent, parseIndexingLabel, parseIndexingRequestText, parseLinkedReply, patchProjectSettings, peekImagePreviewUrl, pendingLinkStart, prepareDownloadText, presignExpiryEpochMs, previewImageContentType, previewLayoutBox, previewMintCacheToken, previewableExtOf, primeProjectSettings, projectAccessSetting, projectAccessSettingForPath, projectAnswerMode, projectAsksUploadAccess, projectAsksUploadAccessForPath, projectChatGreeting, projectFolderAccessGroups, projectSettingsSettled, projectShareIdenticalFiles, projectSkipDuplicateFiles, projectUploadAccessGroup, projectUploadAccessGroupForPath, projectWebAccess, promotableCopies, providerBodyWasRead, providerDocument, readExpiredAttachmentHref, readyProjectSettings, reconcilerReadsEnabled, recordAccessGroupOf, registerAttachmentParser, registerModelContextWindows, renderInlineLinkHtml, repairUrlEntities, repairUrlWhitespace, requestIdTimeMs, resetFileIndexOnServer, resolveAnswerMode, resolveImagePreviewUrl, resolveSkipDuplicateFiles, resolveWebAccess, retrievalNoteFromText, retrievalNoteOfAnswer, runIndexUniqueId, runRecordDurationMs, runSettleSideEffect, safeDecodeURIComponent, sanitizeAttachmentLinksForHistory, setProjectContextWindow, setProjectSettings, sha1Hex, shareIdenticalFilesFrom, shouldRescueInFlightMessage, sideEffectDone, skapiSupportsStreaming, skipDuplicateFilesEnabled, skipDuplicateFilesFrom, splitLabelForFit, statusPushEnabled, statusPushLive, storedFileLink, streamRecoveryEnabled, streamRecoveryLabels, streamRecoveryPhase, stripFileBlocksFromHistory, transformContentWithImages, transformContentWithOpenAIImages, truncateLabelForDisplay, typewriterResumeIndex, uploadAccessGroupForPathFrom, uploadAccessGroupFrom, uploadAccessGroupOfRecord, uploadAccessHint, uploadAccessLabel, uploadAccessLevelOf, upsertIndexRunRecordSafe, wallClockNow, webAccessEnabled, webAccessFrom };
+export { AI_PLATFORMS, ANSWER_MODES, ANSWER_MODE_HINTS, ANSWER_MODE_LABELS, ANSWER_MODE_OPTIONS, ANSWER_MODE_SETTING_LABEL, type AiAgentPlatform, type AiPlatformName, type AnchorBoxEl, type AnchorRowEl, type AnswerMode, type AttachmentFailureGroup, type AttachmentParser, type AttachmentSaveInfo, BG_INDEXING_QUEUE_SUFFIX, BOM, BOM_EXTS, type BgTaskEntry, type BoundedChatOptions, type BuildDisplayListOptions, type BuildIndexingUserMessageOptions, CHAT_ACTIVITY_ROTATE_MS, CHAT_GREETING_MAX_LENGTH, CLAUDE_INPUT_CAP_RATIO, CLAUDE_PER_REQUEST_INPUT_CAP, CONTENT_CLAIM_PREFIX, CONTEXT_WINDOW_BY_MODEL, CONTEXT_WINDOW_DEFAULT, type CallClaudeWithMcpParams, type ChatActivity, type ChatActivityStep, type ChatEngineConfig, type ChatGreetingParams, type ChatGreetingParts, type ChatHost, type ChatIdentity, type ChatMessage, ChatSession, type ChatState, type ChatStreamWiring, type ChatSystemPromptParams, type ChatTurnContext, type Citation, type CitationLinkPart, type ClaudeMcpServerRequest, type ClaudeMcpToolConfig, type ClaudeMessage, type ClaudeRole, type ClaudeTextPart, type ComposedUserMessage, type CopyStatus, type CopyStatusKind, DATA_TOOL_NAMES, DEFAULT_ANSWER_MODE, DEFAULT_CLAUDE_MODEL, DEFAULT_CONTEXT_WINDOW, DEFAULT_GEMINI_MODEL, DEFAULT_GROK_MODEL, DEFAULT_MODEL_BY_PLATFORM, DEFAULT_OPENAI_MODEL, DEFAULT_SHARE_IDENTICAL_FILES, DEFAULT_SKIP_DUPLICATE_FILES, DEFAULT_UPLOAD_ACCESS_GROUP, DEFAULT_WEB_ACCESS, DUPLICATE_LOOKUP_LIMIT, DUPLICATE_LOOKUP_MAX_CANDIDATES, DUPLICATE_LOOKUP_TIMEOUT_MS, type DisplayEntry, type DuplicateUploadFile, type DuplicateUploadMatch, EMPTY_INDEXING_REPLY, EXPIRED_ATTACHMENT_URL_HOST, EXPIRED_ATTACHMENT_URL_ORIGIN, EXPIRED_LINK_REFRESH_EXPIRES_SECONDS, EXT_CONTENT_TYPES, type EncodingClass, type ExtractDirective, FILE_GROUP_HEADER, FOLDER_ACCESS_GROUPS_KEY, type FillHistoryViewportOptions, GEMINI_INTERACTIONS_API_URL, GROK_RESPONSES_API_URL, HISTORY_BUDGET_RATIO, HISTORY_FILL_SLACK_PX, HISTORY_TOKEN_BUDGET, HTML_EXTS, HTML_HEAD_WINDOW, IMAGE_PREVIEWS_PER_MESSAGE, INDEXING_COMPLETE_MARKER, INDEXING_MAX_OUTPUT_TOKENS, INLINE_LINK_GLYPH, INLINE_LINK_UNAVAILABLE_GLYPH, INLINE_LINK_UNAVAILABLE_SUFFIX, INPUT_CAP_RATIO, type IdenticalFileEntry, type IdenticalGroup, type IdenticalScan, type ImagePreviewContext, type IndexQueueIdentity, type IndexQueueSnapshot, type IndexQueueWatchHandle, type IndexQueueWatchOptions, type IndexResetResult, type IndexRunPatch, type IndexRunStatus, type IndexingAttachmentInfo, type IndexingFileRef, type IndexingGroup, type IndexingGroupStatus, type IndexingRequestRef, type IndexingSystemPromptParams, type InlineLinkContext, type InlineLinkMarkupOptions, type InlineLinkPart, LINKED_COPY_TAG, LINK_LABEL_MAX_DISPLAY_CHARS, LINK_REFRESH_WINDOW_MS, LOOK_DEADLINE_MS, LOOK_FAST_MS, LOOK_SLOW_MS, LOOK_STALE_MS, type LinkedMarker, type LiveStreamUpdate, type LookOutcome, type LookRequest, LookScheduler, type LookTrigger, MAX_CONCURRENT_BG_POLLS, MAX_HISTORY_FILL_PAGES, MAX_HISTORY_MESSAGES, MAX_OUTPUT_BY_MODEL, MAX_OUTPUT_TOKENS, MAX_PARSED_CONTENT_CHARS, MAX_UPLOAD_ACCESS_LEVEL, MCP_NAME, MINT_CACHE_GENERATION, MIN_INPUT_TOKEN_BUDGET, MIN_PER_REQUEST_INPUT_CAP, MIN_UPLOAD_ACCESS_LEVEL, type MapHistoryOptions, NOT_SENT_TEXT, NO_DATA_TOOL_MARK, type NamedUploadAccessGroup, OUTPUT_TOKEN_RESERVE, type OpenAIMessage, type OpenItem, type OpenItemInit, type OriginalState, PAGE_TEXT_TABLE, POLL_INTERVAL, PRESIGN_SAFETY_MARGIN_MS, PREVIEWABLE_IMAGE_CONTENT_TYPES, PREVIEW_BROWSER_CACHE_SECONDS, PREVIEW_LAYOUT_BOX_SELECTOR, PREVIEW_URL_EXPIRES_SECONDS, PROJECT_SETTINGS_ACCESS_GROUP, PROJECT_SETTINGS_TABLE, PROJECT_SETTINGS_UNIQUE_ID, type ParsedAiAgent, type PinnedDispatchContext, type PreviewImageEl, type ProjectAccessSetting, type ProjectSettingsData, type ProjectSettingsReader, type PromotionActor, RENDER_FROM_TOKEN, REQUEST_GONE_TEXT, REQUEST_UNREACHABLE_TEXT, RETRIEVAL_NOTES_MAX, RETRIEVAL_NOTES_TOKEN_BUDGET, RETRIEVAL_NOTE_MAX_CHARS, RETRIEVAL_NOTE_MAX_ITEMS, RETRIEVAL_NOTE_PREFIX, RTF_EXTS, RUN_RECORD_WORKING_STALE_MS, type RenderableInlineLink, type RescueDecisionContext, type RetrievalHit, type RetrievalNote, type RowAnchor, type RunStubInfo, SHARE_IDENTICAL_FILES_KEY, STREAM_POLL_INTERVAL, type ScrollAnchor, type ScrollAnchorOptions, type SseChunk, type SseParser, type SseProvider, type SseSnapshot, type SseToolCall, type StoredCopyIndexing, type StreamDispatchContext, TOOL_AND_RESPONSE_BUFFER, type TerminalContext, UPLOAD_ACCESS_GROUPS, UPLOAD_ACCESS_HINTS, UPLOAD_ACCESS_LABELS, UPLOAD_ACCESS_OPTIONS, UPLOAD_CANCELLED_MESSAGE, type UploadAccessGroup, type VisionProfile, XML_EXTS, __resetSplitHistoryState, accessSettingForPathFrom, accessSettingFrom, adoptLiveTextIntoRunningRow, adoptLocalAnswerIntoPage, answerModeFrom, answerUsedNoDataTool, applyEncodingDeclaration, applyRetrievalNotes, asAiPlatform, asksUploadAccessForPathFrom, asksUploadAccessFrom, bgIndexingQueueName, buildAiAgentValue, buildBoundedChatMessages, buildChatDisplayList, buildChatGreeting, buildChatSystemPrompt, buildDisplayExpiredAttachmentHref, buildHistoryItemFullId, buildIndexingContinueMessage, buildIndexingMediaContinueTemplate, buildIndexingMediaMessage, buildIndexingRenderContinueTemplate, buildIndexingRenderMessage, buildIndexingSystemPrompt, buildIndexingUserMessage, buildIndexingWindowMessage, cachedProjectSettings, callClaudeWithMcp, callClaudeWithPublicMcp, callOpenAIWithPublicMcp, callWirePlatformWithPublicMcp, canUploadAtAccessGroup, canonicalizePathForm, chatActivityLine, chatActivityOf, chatCacheKey, chatEffortFields, chatEngineConfig, chatGreetingFrom, chatStreamWiring, citationFileName, citationLinkPart, citationsFor, classifyInlineLink, clearAttachmentParsers, clearImagePreviewCache, clearProjectSettings, composeUserMessage, configureChatEngine, configureProjectSettings, contentTypeForExt, copiesByOriginal, copiesToPromote, copyCountLabel, copyCountTitle, copyStatusOf, createHistoryFiller, createInlineLinkRegex, createScrollAnchor, createSseParser, crefSupported, csrEnvelopeError, encodePathSegments, encodingClassForExt, ensureHtmlCharset, ensureXmlEncoding, escapeInlineHtml, escapeRtfNonAscii, estimateMessageTokens, estimateTextTokens, extOf, extractClaudeText, extractLastUserTextFromRequest, extractOpenAIText, extractRemotePathFromAttachmentHref, extractRetrievalNote, fetchLiveIndexingKeys, fileGroupHeader, fileNameOf, fillHistoryViewport, filterListByClearHorizon, findAttachmentParser, findDuplicateUpload, findIdenticalFiles, folderAccessGroupForPathFrom, folderAccessGroupsFrom, formatChatTimestamp, formatDuration, formatIndexDuration, formatLinkDuration, formatRetrievalNote, getAttachmentParsers, getChatHistory, getContextWindow, getErrorMessage, getExpiredAttachmentVisiblePath, getInputTokenBudget, getMaxOutputTokens, getModelContextWindow, getProjectContextWindow, getSplitChatHistory, getVisionProfile, groupAttachmentFailures, hasBom, hydrateImagePreviews, identicalLinkReasonText, indexDoneUniqueId, indexGroupDurationLabel, indexGroupLinkedLabel, indexScopeKey, indexingAccessGroup, indexingAccessGroupLiteral, isAiPlatform, isAuthExpiredError, isBgIndexingQueue, isCsrStatusEnvelope, isDataToolName, isDuplicateCandidateId, isErrorResponseBody, isHttpUrlLike, isImageVisionFile, isIndexingRequestText, isLinkUnavailable, isMediaFile, isNonRetryableRequestError, isNotExistsError, isOfficeFile, isPagedReadFile, isPreviewableImagePath, isProviderApiKeyError, isResponsesPlatform, isRetriedFailure, isRetrievalNote, isReturnTrigger, isServerExtractable, isServiceDbAttachmentHref, isTransportFailure, isTurnSubmitting, isUploadAccessLevel, isUploadCancelledError, isWindowedReadFile, joinClaudeText, leadingFileLink, linkIdenticalFile, linkUnavailableKeyForHref, linkUnavailableKeyForPath, linkUnavailableKeysForPath, linkedMarkerOf, linkedRowLabel, listClaudeModels, listContentClaims, listLinkedCopies, listOpenAIModels, listedRequestText, liveSafePrefix, loadProjectSettings, looksLikeRtf, makeExtractPlaceholder, mapHistoryListToMessages, markImagePreviewStale, mayKeepStreamedAnswer, mediaFileKind, mediaTimeFragment, messageTimeMs, mintCacheBustStamp, needsBomForExt, newClientRef, normalizeAnswerMode, normalizeAttachmentPathCandidate, normalizeChatGreeting, normalizeExt, normalizeFolderPath, normalizeProjectAccessSetting, normalizeShareIdenticalFiles, normalizeSkipDuplicateFiles, normalizeStoredPathTarget, normalizeTextContent, normalizeTrailingInlineToken, normalizeUploadAccessGroup, normalizeWebAccess, noteChatActivity, notifyAgentSaveAttachment, parseAiAgentValue, parseAttachmentContent, parseIndexingLabel, parseIndexingRequestText, parseLinkedReply, patchProjectSettings, peekImagePreviewUrl, pendingLinkStart, platformApiUrl, prepareDownloadText, presignExpiryEpochMs, previewImageContentType, previewLayoutBox, previewMintCacheToken, previewableExtOf, primeProjectSettings, projectAccessSetting, projectAccessSettingForPath, projectAnswerMode, projectAsksUploadAccess, projectAsksUploadAccessForPath, projectChatGreeting, projectFolderAccessGroups, projectSettingsSettled, projectShareIdenticalFiles, projectSkipDuplicateFiles, projectUploadAccessGroup, projectUploadAccessGroupForPath, projectWebAccess, promotableCopies, providerBodyWasRead, providerDocument, readExpiredAttachmentHref, readyProjectSettings, reconcilerReadsEnabled, recordAccessGroupOf, registerAttachmentParser, registerModelContextWindows, renderInlineLinkHtml, repairUrlEntities, repairUrlWhitespace, requestIdTimeMs, resetFileIndexOnServer, resolveAnswerMode, resolveImagePreviewUrl, resolveSkipDuplicateFiles, resolveWebAccess, retrievalNoteFromText, retrievalNoteOfAnswer, runIndexUniqueId, runRecordDurationMs, runSettleSideEffect, safeDecodeURIComponent, sanitizeAttachmentLinksForHistory, setProjectContextWindow, setProjectSettings, sha1Hex, shareIdenticalFilesFrom, shouldRescueInFlightMessage, sideEffectDone, skapiSupportsStreaming, skipDuplicateFilesEnabled, skipDuplicateFilesFrom, splitLabelForFit, statusPushEnabled, statusPushLive, storedFileLink, streamRecoveryEnabled, streamRecoveryLabels, streamRecoveryPhase, stripFileBlocksFromHistory, transformContentWithImages, transformContentWithOpenAIImages, truncateLabelForDisplay, typewriterResumeIndex, uploadAccessGroupForPathFrom, uploadAccessGroupFrom, uploadAccessGroupOfRecord, uploadAccessHint, uploadAccessLabel, uploadAccessLevelOf, upsertIndexRunRecordSafe, wallClockNow, webAccessEnabled, webAccessFrom };

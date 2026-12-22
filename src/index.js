@@ -28,6 +28,7 @@
 // transport + MCP base URL + poll value are injected in init() below.
 import {
     configureChatEngine,
+    isAiPlatform,
     registerAttachmentParser,
     ChatSession,
     extractClaudeText,
@@ -364,7 +365,7 @@ import {
         owner: null,
         theme: null,
         // agent config (read-only, admin-provided)
-        aiPlatform: "none", // "claude" | "openai" | "none"
+        aiPlatform: "none", // one of the engine's AI_PLATFORMS, or "none"
         aiModel: "",
         // chat state (populated in the chat-engine phase)
         messages: [],
@@ -3290,7 +3291,7 @@ import {
     }
     function currentInputTokenBudget() {
         var platform = S.aiPlatform;
-        if (platform !== "claude" && platform !== "openai") return 0;
+        if (!isAiPlatform(platform)) return 0;
         // Passes S.projectId so the guard honours the project's context-window
         // setting. The local re-derivation this replaced did not, so a project
         // configured for a large window still warned at the 28,000 floor.
@@ -4797,7 +4798,7 @@ import {
                                 started: typeof d.started === "number" ? d.started : undefined,
                                 finished: typeof d.finished === "number" ? d.finished : undefined,
                                 error: typeof d.error === "string" ? d.error : undefined,
-                                platform: (d.platform === "claude" || d.platform === "openai") ? d.platform : undefined,
+                                platform: isAiPlatform(d.platform) ? d.platform : undefined,
                                 owner: (list[i] && typeof list[i].user_id === "string") ? list[i].user_id : undefined,
                                 // a run LINKED to an identical file's index (engine identical.ts)
                                 linked: d.linked === true ? true : undefined,
@@ -4927,7 +4928,7 @@ import {
             // "Clear chat history" resurrected one row per indexed file.
             stubClearedAt: getClearedAt(),
             // A run:: record is per FILE; a chat is per (project, PLATFORM).
-            stubPlatform: (S.aiPlatform === "claude" || S.aiPlatform === "openai") ? S.aiPlatform : undefined,
+            stubPlatform: isAiPlatform(S.aiPlatform) ? S.aiPlatform : undefined,
         };
     }
 
@@ -5677,7 +5678,7 @@ import {
                         // `platform` is not optional (agent.vue same): a record minted
                         // without it is shown in BOTH chats, so a run finished under one
                         // model painted a green "Indexed" row into the other's.
-                        if (S.aiPlatform === "claude" || S.aiPlatform === "openai") moPatch.platform = S.aiPlatform;
+                        if (isAiPlatform(S.aiPlatform)) moPatch.platform = S.aiPlatform;
                         upsertIndexRunRecordDb(S.projectId, mog.path, moPatch).catch(function () { /* logged; the next sweep writes it again */ });
                         // Patch the local sweep too, or its TTL-cached 'working'
                         // re-fires this block on every re-render (agent.vue same).
@@ -6293,7 +6294,7 @@ import {
             platform = parts[0];
             model = parts[1] || "";
         }
-        var normalized = (platform === "claude" || platform === "openai") ? platform : "none";
+        var normalized = isAiPlatform(platform) ? platform : "none";
         return { raw: raw, platform: normalized, model: model, hasPlatform: normalized !== "none" };
     }
 

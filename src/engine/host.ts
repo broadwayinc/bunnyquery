@@ -7,6 +7,7 @@
  * otherwise touch the DOM or a framework goes through a host hook.
  */
 
+import { type AiPlatformName } from './platforms';
 import type { RetrievalNote } from './retrieval_memory';
 import type { UploadAccessGroup } from './project_settings';
 
@@ -36,7 +37,7 @@ export interface ChatIdentity {
 	 * read-only, restricted to public records, and needs no credential at all.
 	 */
 	anonymous?: boolean;
-	platform: 'claude' | 'openai' | 'none';
+	platform: AiPlatformName | 'none';
 	model?: string;
 	serviceName?: string;
 	serviceDescription?: string;
@@ -408,7 +409,7 @@ export interface ChatHost {
 	 * project's API key from it (web-bunnyquery's "Your API key is invalid"). Called once
 	 * per request, after the bubble is written.
 	 */
-	onProviderAnswer?(projectId: string, platform: 'claude' | 'openai', result: any): void;
+	onProviderAnswer?(projectId: string, platform: AiPlatformName, result: any): void;
 
 	/** Clear-horizon timestamp (localStorage, per service#platform) — view-owned. */
 	getClearedAt(): number;

@@ -16,8 +16,9 @@
  * the widget's index.js), which is how the format drifts. New callers should
  * import from here rather than re-deriving the split.
  */
+import { isAiPlatform, type AiPlatformName } from './platforms';
 
-export type AiAgentPlatform = 'claude' | 'openai' | null;
+export type AiAgentPlatform = AiPlatformName | null;
 
 export type ParsedAiAgent = {
 	/** null when unset or explicitly 'none'. */
@@ -32,7 +33,7 @@ export type ParsedAiAgent = {
 
 function normalizePlatform(raw: string): AiAgentPlatform {
 	var p = (raw || '').trim().toLowerCase();
-	return p === 'claude' || p === 'openai' ? p : null;
+	return isAiPlatform(p) ? p : null;
 }
 
 export function parseAiAgentValue(value: string | null | undefined): ParsedAiAgent {

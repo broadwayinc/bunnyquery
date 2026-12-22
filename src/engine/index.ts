@@ -151,6 +151,7 @@ export * from './link_markup';
 export * from './image_preview';
 export * from './time';
 export * from './ai_agent';
+export * from './platforms';
 // The SSE parser. skapi relays the provider's bytes without reading them, so this is
 // where BunnyQuery's knowledge of the Anthropic and OpenAI wire formats lives. It has
 // to be on the barrel or the built engine bundle does not contain it and
@@ -301,6 +302,9 @@ export {
 	MCP_NAME,
 	DEFAULT_CLAUDE_MODEL,
 	DEFAULT_OPENAI_MODEL,
+	DEFAULT_GEMINI_MODEL,
+	DEFAULT_GROK_MODEL,
+	DEFAULT_MODEL_BY_PLATFORM,
 	// The ONE producer of the two `stream` flags a streamed chat turn needs. Exported
 	// so a test can assert the pair moves together, which is the whole point of it
 	// being a single function.
@@ -310,6 +314,7 @@ export {
 	callClaudeWithMcp,
 	callClaudeWithPublicMcp,
 	callOpenAIWithPublicMcp,
+	callWirePlatformWithPublicMcp,
 	// The answer mode's request fields for one provider and model: {} for 'standard'
 	// and for a model that does not take effort, else reasoning / output_config.
 	chatEffortFields,

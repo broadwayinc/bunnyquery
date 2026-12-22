@@ -63,6 +63,7 @@
  * Pure and view-agnostic: agent.vue and the BunnyQuery widget both render from
  * this, so the two stay identical.
  */
+import { type AiPlatformName } from './platforms';
 import type { ChatMessage, IndexingFileRef } from './host';
 import { isPagedReadFile, isImageVisionFile } from './office';
 import { windowedIndexingEnabled } from './config';
@@ -307,7 +308,7 @@ export type BuildDisplayListOptions = {
 	 *  be confirmed — it just sat there, in a chat it did not belong to.
 	 *  Records minted before this was stamped carry no platform and are shown
 	 *  in both, which keeps the leak to the historical set. */
-	stubPlatform?: 'claude' | 'openai';
+	stubPlatform?: AiPlatformName;
 	/** The chat's clear-history horizon (ms epoch). Run records are service-
 	 *  wide and know nothing about a cleared chat, so without this every
 	 *  "Clear chat history" resurrects one row per indexed file. A stub whose
@@ -330,7 +331,7 @@ export type RunStubInfo = {
 	error?: string;
 	/** Chat that owns this run. Absent on records minted before it was
 	 *  stamped; see BuildDisplayListOptions.stubPlatform. */
-	platform?: 'claude' | 'openai';
+	platform?: AiPlatformName;
 	/** The run linked the file to an identical file's index (identical.ts): the record's
 	 *  `linked: true` and the original's storage path (`alias_of`). */
 	linked?: boolean;

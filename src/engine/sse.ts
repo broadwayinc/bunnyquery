@@ -115,7 +115,7 @@ export interface SseChunk {
  * Which grammar the bytes turned out to be in. Detected, never declared: see
  * detectProvider() below for why the caller is not asked.
  */
-export type SseProvider = 'claude' | 'openai';
+export type SseProvider = 'claude' | 'openai' | 'gemini';
 
 /**
  * A tool the model reached for, in the order it appeared, so a "querying sales
@@ -313,6 +313,7 @@ var OPENAI_TOOL_ITEMS: Record<string, true> = {
 function detectProvider(type: string): SseProvider | null {
 	if (!type) return null;
 	if (type.indexOf('response.') === 0) return 'openai';
+	if (type.indexOf('interaction.') === 0 || type.indexOf('step.') === 0) return 'gemini';
 	if (CLAUDE_EVENTS[type]) return 'claude';
 	return null;
 }
@@ -438,6 +439,10 @@ export function createSseParser(): SseParser {
 	/** The terminal Response object, verbatim. See handleOpenAI(). */
 	var response: any = null;
 
+	/* gemini state: the steps by index, and the finished interaction (which carries no steps). */
+	var steps = new Map<number, any>();
+	var interaction: any = null;
+
 	/* `text` is a join over state that changes on nearly every frame, so it is
 	 * computed on demand and cached until something that feeds it moves. Recomputing
 	 * per frame would be quadratic in a long answer for a value the consumer reads
@@ -547,13 +552,16 @@ export function createSseParser(): SseParser {
 			}
 			// The `type` inside the payload is authoritative; the SSE `event:` name is
 			// the fallback for a provider that only names the frame in the header.
-			var type: string = typeof ev.type === 'string' && ev.type ? ev.type : frame.event;
+			// Google names it `event_type`.
+			var type: string = typeof ev.type === 'string' && ev.type ? ev.type
+				: typeof ev.event_type === 'string' && ev.event_type ? ev.event_type : frame.event;
 			if (!type) {
 				malformedFrames++;
 				return;
 			}
 			if (!provider) provider = detectProvider(type);
 			if (provider === 'openai') handleOpenAI(type, ev);
+			else if (provider === 'gemini') handleGemini(type, ev);
 			else if (provider === 'claude') handleClaude(type, ev);
 			else handleUnattributed(type, ev);
 		} catch (e) {
@@ -957,6 +965,151 @@ export function createSseParser(): SseParser {
 		p.text = replace ? text : p.text + text;
 	}
 
+	/* ── Gemini Interactions ─────────────────────────────────────────────── */
+
+	/** `server:tool` as the tool's own name. */
+	function geminiToolName(step: any): string {
+		var name = str(step.name);
+		var server = str(step.server_name);
+		return server && name.indexOf(server + ':') === 0 ? name.slice(server.length + 1) : name;
+	}
+
+	function handleGemini(type: string, ev: any): void {
+		if (type === 'step.start') {
+			var step = Object.assign({}, ev.step);
+			var at = numberOr(ev.index, steps.size);
+			steps.set(at, step);
+			var t = str(step.type);
+			if (/_call$/.test(t)) {
+				var call: SseToolCall = { index: at, name: geminiToolName(step) || (t === 'url_context_call' ? 'web_fetch' : t === 'google_search_call' ? 'web_search' : t), type: t };
+				if (step.server_name) call.serverName = step.server_name;
+				if (step.id) call.id = step.id;
+				if (step.arguments) call.input = step.arguments;
+				toolCalls.push(call);
+			} else if (/_result$/.test(t)) {
+				toolCalls.forEach(function (c) { if (c.id && c.id === step.call_id) c.done = true; });
+			} else {
+				// The model is writing or thinking again, so every call before it has answered.
+				toolCalls.forEach(function (c) { c.done = true; });
+			}
+			invalidate();
+			return;
+		}
+		if (type === 'step.delta') {
+			var i = numberOr(ev.index, -1);
+			var d = ev.delta;
+			if (!d || typeof d !== 'object') return;
+			var st = steps.get(i);
+			if (!st) {
+				// The start frame was lost: the delta says enough to keep its content.
+				st = { type: d.type === 'text' ? 'model_output' : d.type === 'thought_summary' || d.type === 'thought_signature' ? 'thought' : d.type };
+				steps.set(i, st);
+			}
+			if (d.type === 'text') {
+				st.text = str(st.text) + str(d.text);
+				if (Array.isArray(d.annotations)) st.annotations = (st.annotations || []).concat(d.annotations);
+			} else if (Array.isArray(d.annotations)) {
+				st.annotations = (st.annotations || []).concat(d.annotations);
+			} else if (d.type === 'thought_summary') {
+				st.thinking = str(st.thinking) + str(d.content && d.content.text !== undefined ? d.content.text : d.text);
+			} else if (d.type === 'arguments_delta') {
+				st.json = str(st.json) + str(d.arguments !== undefined ? d.arguments : d.delta);
+				var parsed = parseArgs(st.json);
+				if (parsed !== undefined) st.arguments = parsed;
+			} else if (d.type === st.type) {
+				Object.assign(st, d);
+			}
+			var dc = callAt(i);
+			if (dc && st.arguments) dc.input = st.arguments;
+			invalidate();
+			return;
+		}
+		if (type === 'interaction.completed') {
+			interaction = ev.interaction && typeof ev.interaction === 'object' ? ev.interaction : {};
+			terminalEvent = type;
+			var status = str(interaction.status);
+			stopReason = status === 'incomplete' ? 'max_output_tokens' : status || null;
+			if (status === 'failed' || status === 'cancelled') {
+				errored = true;
+				error = geminiBody();
+			}
+			return;
+		}
+		if (type === 'error') {
+			takeError(ev && ev.error ? { type: 'error', error: ev.error } : { type: 'error', error: ev });
+		}
+	}
+
+	function orderedSteps(): any[] {
+		var idx: number[] = [];
+		steps.forEach(function (_v, k) { idx.push(k); });
+		return idx.sort(function (a, b) { return a - b; }).map(function (k) { return steps.get(k); });
+	}
+
+	/**
+	 * The finished answer in the Responses format, the one skapi's worker gives a buffered Gemini
+	 * answer (infra provider_wire.py from_interactions: keep the two alike). So a turn reads the
+	 * same whether it was watched or not.
+	 */
+	function geminiBody(): any {
+		var output: any[] = [];
+		var calls: Record<string, any> = {};
+		orderedSteps().forEach(function (s) {
+			if (s.type === 'mcp_server_tool_call') {
+				var item: any = {
+					type: 'mcp_call', id: s.id, status: 'completed', server_label: str(s.server_name), name: geminiToolName(s),
+					arguments: JSON.stringify(s.arguments || {}), output: null, error: null,
+				};
+				if (s.id) calls[s.id] = item;
+				output.push(item);
+			} else if (s.type === 'mcp_server_tool_result') {
+				var owner = calls[s.call_id];
+				if (!owner) return;
+				var res = s.result;
+				var text: any = res && typeof res === 'object' ? (res.result !== undefined ? res.result : res.call_tool_result_json) : res;
+				owner.output = typeof text === 'string' ? text : text == null ? '' : JSON.stringify(text);
+				if (s.is_error || (res && res.is_error)) {
+					owner.error = owner.output || 'The tool failed.';
+					owner.status = 'failed';
+				}
+			} else if (s.type === 'google_search_call' || s.type === 'url_context_call') {
+				var a = s.arguments || {};
+				var many = function (v: any) { return Array.isArray(v) ? v.join(', ') : v ? String(v) : ''; };
+				output.push({
+					type: 'web_search_call', id: s.id, status: 'completed',
+					action: s.type === 'google_search_call'
+						? { type: 'search', query: many(a.queries || a.query) }
+						: { type: 'open_page', url: many(a.urls || a.url) },
+				});
+			} else if (s.type === 'model_output' && s.text) {
+				output.push({
+					type: 'message', role: 'assistant', status: 'completed',
+					content: [{ type: 'output_text', text: s.text, annotations: s.annotations || [] }],
+				});
+			}
+		});
+		var u = interaction.usage || {};
+		var given = numberOr(u.total_input_tokens, 0) + numberOr(u.total_tool_use_tokens, 0);
+		var thought = numberOr(u.total_thought_tokens, 0);
+		var produced = numberOr(u.total_output_tokens, 0) + thought;
+		var status = str(interaction.status);
+		var known = /^(completed|incomplete|failed|cancelled)$/.test(status);
+		var body: any = {
+			object: 'response', id: interaction.id, model: interaction.model, status: known ? status : 'incomplete', output: output,
+			usage: {
+				input_tokens: given, input_tokens_details: { cached_tokens: numberOr(u.total_cached_tokens, 0) },
+				output_tokens: produced, output_tokens_details: { reasoning_tokens: thought }, total_tokens: given + produced,
+			},
+			error: null,
+		};
+		if (body.status === 'incomplete') body.incomplete_details = { reason: status === 'incomplete' ? 'max_output_tokens' : status || 'unknown' };
+		if (status === 'failed') {
+			var why = Array.isArray(interaction.errors) && interaction.errors[0];
+			body.error = { message: (why && why.message) || 'The AI provider stopped before it could answer.', code: why && why.code };
+		}
+		return body;
+	}
+
 	/* ── outputs ─────────────────────────────────────────────────────────── */
 
 	function invalidate(): void {
@@ -1012,6 +1165,11 @@ export function createSseParser(): SseParser {
 					return p.text;
 				})
 				.join('\n');
+		} else if (provider === 'gemini') {
+			out = orderedSteps()
+				.filter(function (s) { return s.type === 'model_output' && s.text; })
+				.map(function (s) { return s.text; })
+				.join('\n');
 		} else {
 			// The same join extractClaudeText uses, which is the whole point: text blocks
 			// in index order, see joinClaudeText.
@@ -1042,6 +1200,11 @@ export function createSseParser(): SseParser {
 					return r.text;
 				})
 				.join('\n');
+		} else if (provider === 'gemini') {
+			out = orderedSteps()
+				.filter(function (s) { return s.thinking; })
+				.map(function (s) { return s.thinking; })
+				.join('\n');
 		} else {
 			out = orderedBlocks()
 				.filter(function (b) {
@@ -1070,6 +1233,8 @@ export function createSseParser(): SseParser {
 			// reason for it. Returning here only when a Response actually arrived is the
 			// whole fix.
 			if (response) return response;
+		} else if (provider === 'gemini') {
+			if (interaction) return geminiBody();
 		} else if (blocks.size || message) {
 			var base = message ? shallowClone(message) : { type: 'message', role: 'assistant' };
 			base.content = orderedBlocks();

@@ -19,9 +19,10 @@ release-by-release changelog is [HISTORY.md](HISTORY.md).
 
 ## Features
 
-- **AI chat** against your project's configured agent (Claude or OpenAI under the
-  hood), with animated pending indicators and a background indexing queue. A project
-  that never picked a model runs on Claude Haiku 5.5 or GPT-6 Luna.
+- **AI chat** against your project's configured agent (Claude, OpenAI, Gemini or
+  Grok under the hood), with animated pending indicators and a background indexing queue. A project
+  that never picked a model runs on Claude Haiku 5.5, GPT-6 Luna, Gemini 3.5
+  Flash-Lite or Grok 4.6.
 - **Live replies**: the answer is painted into its bubble as the model writes it,
   always. A host that owns its skapi instance can also have each piece delivered over
   skapi's websocket the moment it is relayed (`liveStreaming`).
@@ -252,7 +253,8 @@ windowed or paged reading, then server-side extraction, then a plain link.
 `.jpg` · `.jpeg` · `.png` · `.gif` · `.webp`
 
 The image is attached to the request inline, so the model both **describes the
-picture** and **reads any text in it (OCR)**. Works on both Claude and OpenAI.
+picture** and **reads any text in it (OCR)**. Works on every platform (Grok and
+Gemini do not take GIFs).
 Only images referenced in the **most recent** message are inlined (older links
 may have expired).
 
@@ -274,7 +276,7 @@ other page (a scan, a photo, a page with figures) is indexed **visually**: the
 proxy worker renders a window of pages to images and injects them as image blocks
 in the indexing message. That window is five pages on Claude and on the OpenAI
 models that accept full-resolution images, and two on OpenAI's downsampled and
-nano tiers. Tool-result images render on neither provider, which is why the pages
+nano tiers, on Gemini and on Grok. Tool-result images render on neither provider, which is why the pages
 have to be in the message itself. Scanned PDFs work as well as digital ones, and a
 born-digital PDF takes about a third of the passes it used to.
 
@@ -409,7 +411,8 @@ are counted on the project's plan (Plan & Usage, "Audio/video indexing").
 
 A file that is none of the above is handed to the model as a temporary link. The
 model can open it only with its built-in web tool (**Claude** via `web_fetch`,
-**OpenAI** via `web_search`), and those tools are attached only when the project's
+**OpenAI** and **Grok** via `web_search`, **Gemini** via `google_search` and
+`url_context`; Google allows its search only on keys with billing), and those tools are attached only when the project's
 **Web access for answers** switch is on, which it is not by default. With the web
 off, such a file is indexed from its name and metadata alone; register an
 [attachment parser plugin](#attachment-parser-plugins) to read it in the browser.
@@ -626,7 +629,7 @@ The engine owns chat **state and logic** and calls back into your view through t
 runtime dependencies**: you inject the skapi transport via `configureChatEngine()` and
 render markdown yourself (e.g. with `marked`). Everything is fully typed: `ChatSession`,
 `ChatHost`, `ChatMessage`, `ChatIdentity`, `ChatState`, `composeUserMessage`, the request
-builders (`callClaudeWithPublicMcp` / `callOpenAIWithPublicMcp`, `getChatHistory`,
+builders (`callClaudeWithPublicMcp` / `callOpenAIWithPublicMcp` / `callWirePlatformWithPublicMcp`, `getChatHistory`,
 `notifyAgentSaveAttachment`), the prompt builders, and the token-budget / link / history
 helpers. See the `.d.ts` shipped with `bunnyquery/engine`.
 
@@ -673,7 +676,7 @@ from skapi-js 2.1.0 or newer instead. A host that injects only the old keys gets
 **Answer mode.** A project may set how long the model thinks before a chat answer: the
 `answer_mode` key of its `bq::settings` record (read through `configureProjectSettings`,
 labelled **Answer mode** on the dashboard). `'fast'` sends effort `low` and `'thorough'`
-sends effort `high` (OpenAI `reasoning.effort`, Claude `output_config.effort`). Absent, or
+sends effort `high` (OpenAI, Gemini and Grok `reasoning.effort`, Claude `output_config.effort`). Absent, or
 any other value, is **Standard**: nothing is added and the request is the same as before
 the setting existed. The field is sent only to models known to accept it (OpenAI gpt-5.4
 and newer; Claude Opus 4.5 and newer, Sonnet 4.6 and newer, Haiku 5.5 and newer, Fable,

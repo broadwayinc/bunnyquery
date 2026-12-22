@@ -12,6 +12,7 @@
  *                                    state that stays in the consumer, not here;
  *                                    only the BgTaskEntry TYPE lives here)
  */
+import { platformApiUrl, type AiPlatformName } from './platforms';
 import { buildIndexingSystemPrompt, buildIndexingUserMessage, buildIndexingContinueMessage, buildIndexingRenderMessage, buildIndexingRenderContinueTemplate, buildIndexingMediaMessage, buildIndexingMediaContinueTemplate, buildIndexingWindowMessage } from './prompts';
 import { isServerExtractable, isPagedReadFile, isImageVisionFile, mediaFileKind, isWindowedReadFile, makeExtractPlaceholder, makeRenderPlaceholder, makeWindowPlaceholder, RENDER_PAGES_PER_WINDOW, type ExtractDirective, type FileUrlDirective } from './office';
 import { chatEngineConfig, resolveForwardRequest, resolveForwardRequestHistory, pollOpt, windowedIndexingEnabled, liveStreamingEnabled, liveStreamingSocketEnabled, resolveWebAccess, resolveAnswerMode, statusPushEnabled } from './config';
@@ -77,9 +78,13 @@ const openaiWebSearchTool = () => ({
  * is the ceiling, a host option may only restrict) so this stays a pure
  * function of it.
  */
-const webToolsForChat = (platform: 'claude' | 'openai', webAccess: boolean | undefined, service: string): any[] => {
+const webToolsForChat = (platform: AiPlatformName, webAccess: boolean | undefined, service: string): any[] => {
 	if (webAccess !== true) return [];
 	if (platform === 'claude') return claudeWebSearchOff.has(service) ? [claudeWebFetchTool()] : [claudeWebSearchTool(), claudeWebFetchTool()];
+	if (platform === 'grok') return [{ type: 'web_search' }];
+	// Google refuses the whole request when the key's project has no billing and google_search
+	// is listed; skapi's worker then sends it once more without that tool.
+	if (platform === 'gemini') return [{ type: 'google_search' }, { type: 'url_context' }];
 	return OPENAI_WEB_SEARCH_ENABLED ? [openaiWebSearchTool()] : [];
 };
 export const MCP_NAME = 'BunnyQuery';
@@ -90,6 +95,18 @@ export const MCP_NAME = 'BunnyQuery';
 // 2026-10-12 to 2026-10-19: Sonnet 5.5 and GPT-6.1 Sol.
 export const DEFAULT_CLAUDE_MODEL = 'claude-haiku-5-5';
 export const DEFAULT_OPENAI_MODEL = 'gpt-6-luna';
+export const DEFAULT_GEMINI_MODEL = 'gemini-3.5-flash-lite';
+// Not 4.7: xAI runs every 4.7 request three times, so each record is saved three times. Not 4.3:
+// it hangs when it has to save a full page of rows (both measured 2026-12-22).
+export const DEFAULT_GROK_MODEL = 'grok-4.6';
+
+/** The model a project on `platform` uses when it never picked one. */
+export const DEFAULT_MODEL_BY_PLATFORM: Record<AiPlatformName, string> = {
+	claude: DEFAULT_CLAUDE_MODEL,
+	openai: DEFAULT_OPENAI_MODEL,
+	gemini: DEFAULT_GEMINI_MODEL,
+	grok: DEFAULT_GROK_MODEL,
+};
 
 const mcpUrl = () => chatEngineConfig().mcpBaseUrl;
 
@@ -151,18 +168,25 @@ function withMcpParams(base: string, params: Record<string, string | number | un
  * budgets this client's FIRST request, while these pages accumulate in the provider's
  * server-side tool loop, which runs against what the model can actually hold.
  */
-const mcpContextParam = (platform: 'claude' | 'openai', model?: string) =>
+const mcpContextParam = (platform: AiPlatformName, model?: string) =>
 	getModelContextWindow(platform, model);
 
-const mcpIndexingUrl = (platform: 'claude' | 'openai' = 'openai', model?: string) =>
-	withMcpParams(mcpUrl(), { profile: 'index', ctx: mcpContextParam(platform, model) });
+/**
+ * Gemini's own MCP client gives one tool call 10 seconds and then drops the whole answer, so its
+ * address asks the server to reply within `wait` seconds even when the tool is still working
+ * (mcp slow-calls.js). Undefined, so absent from the address, for every other platform.
+ */
+const mcpSlowCallWait = (platform: AiPlatformName) => platform === 'gemini' ? 6 : undefined;
+
+const mcpIndexingUrl = (platform: AiPlatformName = 'openai', model?: string) =>
+	withMcpParams(mcpUrl(), { profile: 'index', ctx: mcpContextParam(platform, model), wait: mcpSlowCallWait(platform) });
 // A CHAT turn asks the server for its `chat` profile: the data tools only (reads and the
 // record writes a user may ask for), with readFileContent worded for reading rather than
 // indexing, and none of the owner, hosting, ticket, secret-key or user-management tools. The
 // server treats a profile as a narrowing of what the caller may see, so it is safe on the
 // anonymous /p/ route too. Reliability plan 4.2 (2026-10-12).
-const mcpChatUrl = (endpointUrl: string, platform: 'claude' | 'openai', model?: string) =>
-	withMcpParams(endpointUrl, { profile: 'chat', ctx: mcpContextParam(platform, model) });
+const mcpChatUrl = (endpointUrl: string, platform: AiPlatformName, model?: string) =>
+	withMcpParams(endpointUrl, { profile: 'chat', ctx: mcpContextParam(platform, model), wait: mcpSlowCallWait(platform) });
 
 /**
  * Where a chat turn's MCP tools point, and what they authenticate with.
@@ -464,10 +488,12 @@ const ANSWER_MODE_EFFORT: Record<AnswerMode, 'low' | 'high' | null> = {
  * request it sent before the setting existed. OpenAI takes `reasoning: {effort}`, Claude
  * takes `output_config: {effort}`. Never used by an indexing pass.
  */
-export function chatEffortFields(platform: 'claude' | 'openai', model: string | undefined, mode: AnswerMode | undefined): Record<string, any> {
+export function chatEffortFields(platform: AiPlatformName, model: string | undefined, mode: AnswerMode | undefined): Record<string, any> {
 	const effort = mode ? ANSWER_MODE_EFFORT[mode] : null;
 	if (!effort) return {};
 	if (platform === 'openai') return openAITakesReasoningEffort(model) ? { reasoning: { effort } } : {};
+	if (platform === 'gemini') return { reasoning: { effort } };
+	if (platform === 'grok') return { reasoning: { effort: effort === 'high' && /^grok-4\.3(-|$)/.test(model || DEFAULT_GROK_MODEL) ? 'medium' : effort } };
 	return claudeTakesEffort(model) ? { output_config: { effort } } : {};
 }
 
@@ -1277,8 +1303,109 @@ export async function callOpenAIWithPublicMcp(
 	});
 }
 
+// ── Grok and Gemini ─────────────────────────────────────────────────────────
+//
+// Both requests are written in the Responses format and carry `_skapi_wire`, which skapi's
+// worker takes off before sending (infra provider_wire.py): for Grok it blanks the MCP
+// credentials xAI repeats in its answer, for Gemini it also translates the request and the
+// answer. Nothing here touches the Claude and OpenAI builders.
+type WirePlatform = 'gemini' | 'grok';
+
+/** Per-image `detail`. Gemini's 'original' becomes its finest resolution; Grok documents only 'high'. */
+const wireImageDetail = (platform: WirePlatform, rendered: boolean) =>
+	platform === 'gemini' && rendered ? 'original' : 'high';
+
+const wireVisionProfile = (platform: WirePlatform): VisionProfile =>
+	platform === 'gemini'
+		// Shown five pages at once, Flash-Lite saved 10 of 36 rows (2026-12-22).
+		? { detail: 'original', pagesPerWindow: SMALL_TIER_PAGES_PER_WINDOW, tile: 1 }
+		: { detail: 'high', pagesPerWindow: SMALL_TIER_PAGES_PER_WINDOW, tile: DOWNSAMPLED_TIER_TILE };
+
+const wireHeaders = (platform: WirePlatform): Record<string, string> => ({
+	'content-type': 'application/json',
+	...(platform === 'gemini' ? { 'x-goog-api-key': '$CLIENT_SECRET' } : { Authorization: 'Bearer $CLIENT_SECRET' }),
+});
+
+const wireMcpTool = (serverUrl: string, token?: string) => ({
+	type: 'mcp',
+	server_label: MCP_NAME,
+	server_url: serverUrl,
+	...(token ? { headers: { Authorization: 'Bearer ' + token } } : {}),
+});
+
+/** Neither takes a GIF, and an unreadable picture refuses the whole request. Its link stays in the text. */
+function wireContent(content: string, detail: string): string | Array<Record<string, any>> {
+	const out = transformContentWithOpenAIImages(content, detail);
+	if (!Array.isArray(out)) return out;
+	const kept = out.filter((part) => part.type !== 'input_image' || !/\.gif(?:\?|$)/i.test(String(part.image_url)));
+	return kept.length > 1 ? kept : content;
+}
+
+const wireBody = (platform: WirePlatform) => ({
+	_skapi_wire: platform === 'gemini' ? 'interactions' : 'responses',
+	// Neither keeps a copy of the conversation (xAI keeps one 30 days otherwise, Google 55).
+	store: false,
+});
+
+export async function callWirePlatformWithPublicMcp(
+	platform: WirePlatform,
+	prompt: string,
+	service: string,
+	owner: string,
+	messages?: OpenAIMessage[],
+	system?: string,
+	model?: string,
+	userId?: string,
+	extractContent?: ExtractDirective[],
+	fileUrls?: FileUrlDirective[],
+	mcpScope?: { anonymous?: boolean; publicProjectId?: string },
+	turn?: ChatTurnContext,
+) {
+	const endpoint = mcpEndpointFor(mcpScope?.anonymous, mcpScope?.publicProjectId, service);
+	const resolvedModel = model || DEFAULT_MODEL_BY_PLATFORM[platform];
+	const web = await resolveWebAccess(service);
+	const effortFields = chatEffortFields(platform, resolvedModel, await resolveAnswerMode(service));
+	const list: OpenAIMessage[] = messages && messages.length ? messages : [{ role: 'user', content: prompt }];
+	const lastIndex = list.length - 1;
+	const stream = chatStreamWiring(userId || service);
+
+	return forwardRequest({
+		secretName: platform,
+		queue: userId || service,
+		service,
+		owner,
+		...pollOpt(),
+		...stream.transport,
+		...(turn && turn.cref ? { cref: turn.cref } : {}),
+		url: platformApiUrl(platform),
+		method: 'POST',
+		headers: wireHeaders(platform),
+		data: {
+			...wireBody(platform),
+			model: resolvedModel,
+			max_output_tokens: getMaxOutputTokens(platform, resolvedModel),
+			...effortFields,
+			...stream.body,
+			...(extractContent && extractContent.length ? { _skapi_extract: extractContent } : {}),
+			...(fileUrls && fileUrls.length ? { _skapi_file_urls: fileUrls } : {}),
+			input: [
+				...(system ? [{ role: 'system', content: system }] : []),
+				// Pictures of the newest message only: older links may have expired.
+				...list.map((m, i) => ({
+					role: m.role,
+					content: i === lastIndex && m.role === 'user' ? wireContent(m.content, wireImageDetail(platform, false)) : m.content,
+				})),
+			],
+			tools: [
+				wireMcpTool(mcpChatUrl(endpoint.url, platform, resolvedModel), endpoint.token),
+				...webToolsForChat(platform, web, service),
+			],
+		},
+	});
+}
+
 export type AttachmentSaveInfo = {
-	platform: 'claude' | 'openai';
+	platform: AiPlatformName;
 	model?: string;
 	service: string;
 	/** The PUBLIC project ID (formatted token, skapi.project_id). Shown to the model; falls back to `service`. */
@@ -1412,7 +1539,9 @@ export async function notifyAgentSaveAttachment(info: AttachmentSaveInfo) {
 	// ignores the field for it.
 	const renderDetail = platform === 'openai'
 		? getRenderImageDetail(info.model || DEFAULT_OPENAI_MODEL)
-		: undefined;
+		: platform === 'gemini' || platform === 'grok'
+			? wireImageDetail(platform, true)
+			: undefined;
 	// `auto_continue` + `continue_text` hand the page loop to the WORKER: when its renderer
 	// reports pages left after this window, it builds the next pass from this template
 	// (substituting the window's 1-based start page for RENDER_FROM_TOKEN) and enqueues it
@@ -1423,6 +1552,8 @@ export async function notifyAgentSaveAttachment(info: AttachmentSaveInfo) {
 	// own resizing behaviour is a separate question this does not try to answer).
 	const visionProfile: VisionProfile = platform === 'openai'
 		? getVisionProfile(info.model || DEFAULT_OPENAI_MODEL)
+		: platform === 'gemini' || platform === 'grok'
+		? wireVisionProfile(platform)
 		: { detail: '', pagesPerWindow: RENDER_PAGES_PER_WINDOW, tile: 1 };
 	const skapiRender = visionFile && renderPlaceholder
 		? {
@@ -1532,7 +1663,9 @@ export async function notifyAgentSaveAttachment(info: AttachmentSaveInfo) {
 	const imageFile = singlePass && !parsedContent && !serverExtract ? indexingImageFile(attachment) : undefined;
 	const fileUrlDetail = imageFile && platform === 'openai'
 		? getOpenAIImageDetail(info.model || DEFAULT_OPENAI_MODEL)
-		: undefined;
+		: imageFile && (platform === 'gemini' || platform === 'grok')
+			? wireImageDetail(platform, true)
+			: undefined;
 	// ONE SHARED INDEX FOR IDENTICAL FILES (owner, 2026-11-26): on a run's FIRST pass only,
 	// and only while the project's switch is on, the entry asks the worker to link this file
 	// to an already indexed file with the same stored bytes instead of reading it (no AI
@@ -1651,6 +1784,41 @@ export async function notifyAgentSaveAttachment(info: AttachmentSaveInfo) {
 					// governs answers, not indexing. Kept exactly as it was.
 					...(OPENAI_WEB_SEARCH_ENABLED ? [openaiWebSearchTool()] : []),
 				],
+			},
+		}));
+	}
+
+	if (platform === 'gemini' || platform === 'grok') {
+		const wireModel = info.model || DEFAULT_MODEL_BY_PLATFORM[platform];
+		return tapDispatchFailure(forwardRequest({
+			secretName: platform,
+			queue: bgIndexingQueueName(info.userId, service),
+			service,
+			owner,
+			...pollOpt(),
+			...(info.cref ? { cref: info.cref } : {}),
+			...(statusPushEnabled() ? { notify: true } : {}),
+			url: platformApiUrl(platform),
+			method: 'POST',
+			headers: { ...wireHeaders(platform), ...groupHeader },
+			data: {
+				...wireBody(platform),
+				model: wireModel,
+				max_output_tokens: getMaxOutputTokens(platform, wireModel, 'indexing'),
+				// Without it Flash-Lite does not think at all and stops partway down a page
+				// (measured 2026-12-22: 10 of 36 rows; with it, all of them). Grok thinks hard by
+				// itself: on 'low' it saves the same rows in half the time and tokens.
+				reasoning: { effort: platform === 'gemini' ? 'medium' : 'low' },
+				...skapiExtract,
+				...skapiRender,
+				...skapiWindow,
+				...skapiFileUrls,
+				input: [
+					{ role: 'system', content: systemPrompt },
+					{ role: 'user', content: wireContent(userMessage, wireImageDetail(platform, true)) },
+				],
+				// No web search: a file is indexed from its own content.
+				tools: [wireMcpTool(mcpIndexingUrl(platform, wireModel), '$ACCESS_TOKEN')],
 			},
 		}));
 	}
@@ -1930,7 +2098,7 @@ export type IndexRunPatch = {
 	 *  but a chat is per (project, platform) — without this the Claude chat's
 	 *  runs surfaced as rows in the same project's ChatGPT chat, where their
 	 *  passes can never load and the queue probe can never see them. */
-	platform?: 'claude' | 'openai';
+	platform?: AiPlatformName;
 };
 
 /**
@@ -2035,7 +2203,7 @@ export function isBgIndexingQueue(queueName?: string): boolean {
 // state owned by the consumer — only the TYPE lives in the engine.
 export type BgTaskEntry = {
 	projectId: string;
-	platform: 'claude' | 'openai';
+	platform: AiPlatformName;
 	id: string;
 	filename: string;
 	storagePath?: string;
@@ -2121,7 +2289,7 @@ export const CHAT_HISTORY_PAGE_LIMIT = 500;
  */
 export async function getChatHistory(
 	params: {
-		service?: string; owner?: string; platform: 'claude' | 'openai'; queue?: string;
+		service?: string; owner?: string; platform: AiPlatformName; queue?: string;
 		status?: 'pending' | 'running' | 'resolved' | 'failed';
 		/** Exact-queue listing: without it the qid range is a PREFIX match, so
 		 *  queue "u1" also returns "u1-bg" rows. Requires the updated polling
@@ -2146,10 +2314,7 @@ export async function getChatHistory(
 	},
 	fetchOptions: Record<string, any>,
 ) {
-	const url =
-		params.platform === 'claude'
-			? ANTHROPIC_MESSAGES_API_URL
-			: OPENAI_RESPONSES_API_URL;
+	const url = platformApiUrl(params.platform);
 	const p = Object.assign(
 		{
 			url,
@@ -2178,7 +2343,7 @@ export async function getChatHistory(
  *  single-item path returns the item WITH bodies — how an expanded row fetches
  *  the passes a compact listing stubbed out). Mirrors the id the SDK builds:
  *  `[METHOD]url#service:` + the item's own `stamp:entropy` id. */
-export function buildHistoryItemFullId(platform: 'claude' | 'openai', service: string, itemId: string): string {
-	const url = platform === 'claude' ? ANTHROPIC_MESSAGES_API_URL : OPENAI_RESPONSES_API_URL;
+export function buildHistoryItemFullId(platform: AiPlatformName, service: string, itemId: string): string {
+	const url = platformApiUrl(platform);
 	return `[POST]${url.toLowerCase()}#${service}:${itemId}`;
 }

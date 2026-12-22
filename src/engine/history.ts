@@ -4,6 +4,7 @@
  * formatIndexingLabel callback) so the engine touches neither localStorage nor
  * view-specific display formatting. projectId is passed for link sanitization.
  */
+import { isResponsesPlatform, type AiPlatformName } from './platforms';
 import { extractClaudeText, extractOpenAIText, INDEXING_COMPLETE_MARKER, EMPTY_INDEXING_REPLY, getChatHistory, bgIndexingQueueName } from './requests';
 import { extractRetrievalNote } from './retrieval_memory';
 import { isErrorResponseBody, getErrorMessage, isRetriedFailure } from './errors';
@@ -122,7 +123,7 @@ export function probeBgQueue(
 	params: {
 		service: string;
 		owner: string;
-		platform: 'claude' | 'openai';
+		platform: AiPlatformName;
 		queue: string;
 		status: 'pending' | 'running';
 		limit: number;
@@ -175,7 +176,7 @@ export function probeBgQueue(
 export async function fetchLiveIndexingKeys(params: {
 	service: string;
 	owner: string;
-	platform: 'claude' | 'openai';
+	platform: AiPlatformName;
 	/** Same value the dispatch used - see bgIndexingQueueName. */
 	userId?: string;
 }, opts?: {
@@ -346,7 +347,7 @@ export async function getSplitChatHistory(
 	params: {
 		service: string;
 		owner: string;
-		platform: 'claude' | 'openai';
+		platform: AiPlatformName;
 		userId?: string;
 		/**
 		 * Scope the SURFACE fetch to this chat's own queue instead of "everything
@@ -403,7 +404,7 @@ async function _getSplitChatHistoryLocked(
 	params: {
 		service: string;
 		owner: string;
-		platform: 'claude' | 'openai';
+		platform: AiPlatformName;
 		userId?: string;
 		/**
 		 * Scope the SURFACE fetch to this chat's own queue instead of "everything
@@ -756,9 +757,9 @@ export type MapHistoryOptions = {
 	formatIndexingLabel: (name: string, mime?: string, size?: number | null, storagePath?: string, reindex?: boolean, continued?: boolean) => string;
 };
 
-export function mapHistoryListToMessages(list: any[], platform: 'claude' | 'openai', opts: MapHistoryOptions) {
+export function mapHistoryListToMessages(list: any[], platform: AiPlatformName, opts: MapHistoryOptions) {
 	var mapped: any[] = [], runningItemIds: string[] = [], streamPendingItemIds: string[] = [];
-	var extractAssistantText = platform === 'openai' ? extractOpenAIText : extractClaudeText;
+	var extractAssistantText = isResponsesPlatform(platform) ? extractOpenAIText : extractClaudeText;
 	// See the `isStreamPending` block below. Read ONCE per call rather than per
 	// item: it is a config lookup, and the answer cannot change mid-list.
 	var canRecoverStreams = streamRecoveryEnabled();

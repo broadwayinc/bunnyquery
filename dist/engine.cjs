@@ -1207,6 +1207,29 @@ Extracted content of attached office files (read inline below; do NOT fetch thei
   return { composed, composedForLlm, extractContent, fileUrls };
 }
 
+// src/engine/platforms.ts
+var AI_PLATFORMS = ["claude", "openai", "gemini", "grok"];
+var GEMINI_INTERACTIONS_API_URL = "https://generativelanguage.googleapis.com/v1beta/interactions";
+var GROK_RESPONSES_API_URL = "https://api.grok.com/v1/responses";
+var PLATFORM_API_URL = {
+  claude: "https://api.anthropic.com/v1/messages",
+  openai: "https://api.openai.com/v1/responses",
+  gemini: GEMINI_INTERACTIONS_API_URL,
+  grok: GROK_RESPONSES_API_URL
+};
+function isAiPlatform(value) {
+  return typeof value === "string" && AI_PLATFORMS.indexOf(value) !== -1;
+}
+function asAiPlatform(value) {
+  return isAiPlatform(value) ? value : "claude";
+}
+function isResponsesPlatform(value) {
+  return isAiPlatform(value) && value !== "claude";
+}
+function platformApiUrl(value) {
+  return PLATFORM_API_URL[asAiPlatform(value)];
+}
+
 // src/engine/prompts/chat_system_prompt.ts
 function buildChatSystemPrompt(params) {
   const { projectId, serviceName, serviceDescription, greeting, canUpload, client } = params;
@@ -1608,7 +1631,8 @@ function isAuthExpiredError(input) {
   }
   var hay = blobs.join(" | ").toLowerCase();
   if (!hay) return false;
-  return hay.indexOf("token has expired") !== -1 || hay.indexOf("token is expired") !== -1 || hay.indexOf("expired_token") !== -1 || hay.indexOf("invalid_token") !== -1 || hay.indexOf("unauthorized") !== -1 || hay.indexOf("not authorized") !== -1 || hay.indexOf("invalid_request") !== -1 && hay.indexOf("token") !== -1;
+  return hay.indexOf("token has expired") !== -1 || hay.indexOf("token is expired") !== -1 || hay.indexOf("expired_token") !== -1 || hay.indexOf("invalid_token") !== -1 || hay.indexOf("unauthorized") !== -1 || hay.indexOf("not authorized") !== -1 || // Grok, when our MCP server refuses the sign-in token it was given.
+  hay.indexOf("authentication failed for http") !== -1 || hay.indexOf("invalid_request") !== -1 && hay.indexOf("token") !== -1;
 }
 function isProviderApiKeyError(input) {
   var envErr = csrEnvelopeError(input);
@@ -1640,7 +1664,7 @@ function isProviderApiKeyError(input) {
   }
   var hay = blobs.join(" | ").toLowerCase();
   if (!hay) return false;
-  return hay.indexOf("authentication_error") !== -1 || hay.indexOf("invalid_api_key") !== -1 || hay.indexOf("invalid x-api-key") !== -1 || hay.indexOf("incorrect api key") !== -1 || hay.indexOf("invalid api key") !== -1 || hay.indexOf("no api key provided") !== -1;
+  return hay.indexOf("authentication_error") !== -1 || hay.indexOf("invalid_api_key") !== -1 || hay.indexOf("invalid x-api-key") !== -1 || hay.indexOf("incorrect api key") !== -1 || hay.indexOf("invalid api key") !== -1 || hay.indexOf("api key not valid") !== -1 || hay.indexOf("no api key provided") !== -1;
 }
 function isNotExistsError(err) {
   return !!err && typeof err === "object" && (err.code === "NOT_EXISTS" || !!err.body && err.body.code === "NOT_EXISTS");
@@ -1699,6 +1723,7 @@ var OPENAI_TOOL_ITEMS = {
 function detectProvider(type) {
   if (!type) return null;
   if (type.indexOf("response.") === 0) return "openai";
+  if (type.indexOf("interaction.") === 0 || type.indexOf("step.") === 0) return "gemini";
   if (CLAUDE_EVENTS[type]) return "claude";
   return null;
 }
@@ -1764,6 +1789,8 @@ function createSseParser() {
   var parts = /* @__PURE__ */ new Map();
   var reasoning = /* @__PURE__ */ new Map();
   var response = null;
+  var steps = /* @__PURE__ */ new Map();
+  var interaction = null;
   var textCache = null;
   var thinkingCache = null;
   function feed(text) {
@@ -1827,13 +1854,14 @@ function createSseParser() {
         malformedFrames++;
         return;
       }
-      var type = typeof ev.type === "string" && ev.type ? ev.type : frame.event;
+      var type = typeof ev.type === "string" && ev.type ? ev.type : typeof ev.event_type === "string" && ev.event_type ? ev.event_type : frame.event;
       if (!type) {
         malformedFrames++;
         return;
       }
       if (!provider) provider = detectProvider(type);
       if (provider === "openai") handleOpenAI(type, ev);
+      else if (provider === "gemini") handleGemini(type, ev);
       else if (provider === "claude") handleClaude(type, ev);
       else handleUnattributed(type, ev);
     } catch (e) {
@@ -2129,6 +2157,164 @@ function createSseParser() {
     }
     p.text = replace ? text : p.text + text;
   }
+  function geminiToolName(step) {
+    var name = str(step.name);
+    var server = str(step.server_name);
+    return server && name.indexOf(server + ":") === 0 ? name.slice(server.length + 1) : name;
+  }
+  function handleGemini(type, ev) {
+    if (type === "step.start") {
+      var step = Object.assign({}, ev.step);
+      var at = numberOr(ev.index, steps.size);
+      steps.set(at, step);
+      var t = str(step.type);
+      if (/_call$/.test(t)) {
+        var call = { index: at, name: geminiToolName(step) || (t === "url_context_call" ? "web_fetch" : t === "google_search_call" ? "web_search" : t), type: t };
+        if (step.server_name) call.serverName = step.server_name;
+        if (step.id) call.id = step.id;
+        if (step.arguments) call.input = step.arguments;
+        toolCalls.push(call);
+      } else if (/_result$/.test(t)) {
+        toolCalls.forEach(function(c) {
+          if (c.id && c.id === step.call_id) c.done = true;
+        });
+      } else {
+        toolCalls.forEach(function(c) {
+          c.done = true;
+        });
+      }
+      invalidate();
+      return;
+    }
+    if (type === "step.delta") {
+      var i = numberOr(ev.index, -1);
+      var d = ev.delta;
+      if (!d || typeof d !== "object") return;
+      var st = steps.get(i);
+      if (!st) {
+        st = { type: d.type === "text" ? "model_output" : d.type === "thought_summary" || d.type === "thought_signature" ? "thought" : d.type };
+        steps.set(i, st);
+      }
+      if (d.type === "text") {
+        st.text = str(st.text) + str(d.text);
+        if (Array.isArray(d.annotations)) st.annotations = (st.annotations || []).concat(d.annotations);
+      } else if (Array.isArray(d.annotations)) {
+        st.annotations = (st.annotations || []).concat(d.annotations);
+      } else if (d.type === "thought_summary") {
+        st.thinking = str(st.thinking) + str(d.content && d.content.text !== void 0 ? d.content.text : d.text);
+      } else if (d.type === "arguments_delta") {
+        st.json = str(st.json) + str(d.arguments !== void 0 ? d.arguments : d.delta);
+        var parsed = parseArgs(st.json);
+        if (parsed !== void 0) st.arguments = parsed;
+      } else if (d.type === st.type) {
+        Object.assign(st, d);
+      }
+      var dc = callAt(i);
+      if (dc && st.arguments) dc.input = st.arguments;
+      invalidate();
+      return;
+    }
+    if (type === "interaction.completed") {
+      interaction = ev.interaction && typeof ev.interaction === "object" ? ev.interaction : {};
+      terminalEvent = type;
+      var status = str(interaction.status);
+      stopReason = status === "incomplete" ? "max_output_tokens" : status || null;
+      if (status === "failed" || status === "cancelled") {
+        errored = true;
+        error = geminiBody();
+      }
+      return;
+    }
+    if (type === "error") {
+      takeError(ev && ev.error ? { type: "error", error: ev.error } : { type: "error", error: ev });
+    }
+  }
+  function orderedSteps() {
+    var idx = [];
+    steps.forEach(function(_v, k) {
+      idx.push(k);
+    });
+    return idx.sort(function(a, b) {
+      return a - b;
+    }).map(function(k) {
+      return steps.get(k);
+    });
+  }
+  function geminiBody() {
+    var output = [];
+    var calls = {};
+    orderedSteps().forEach(function(s) {
+      if (s.type === "mcp_server_tool_call") {
+        var item = {
+          type: "mcp_call",
+          id: s.id,
+          status: "completed",
+          server_label: str(s.server_name),
+          name: geminiToolName(s),
+          arguments: JSON.stringify(s.arguments || {}),
+          output: null,
+          error: null
+        };
+        if (s.id) calls[s.id] = item;
+        output.push(item);
+      } else if (s.type === "mcp_server_tool_result") {
+        var owner = calls[s.call_id];
+        if (!owner) return;
+        var res = s.result;
+        var text = res && typeof res === "object" ? res.result !== void 0 ? res.result : res.call_tool_result_json : res;
+        owner.output = typeof text === "string" ? text : text == null ? "" : JSON.stringify(text);
+        if (s.is_error || res && res.is_error) {
+          owner.error = owner.output || "The tool failed.";
+          owner.status = "failed";
+        }
+      } else if (s.type === "google_search_call" || s.type === "url_context_call") {
+        var a = s.arguments || {};
+        var many = function(v) {
+          return Array.isArray(v) ? v.join(", ") : v ? String(v) : "";
+        };
+        output.push({
+          type: "web_search_call",
+          id: s.id,
+          status: "completed",
+          action: s.type === "google_search_call" ? { type: "search", query: many(a.queries || a.query) } : { type: "open_page", url: many(a.urls || a.url) }
+        });
+      } else if (s.type === "model_output" && s.text) {
+        output.push({
+          type: "message",
+          role: "assistant",
+          status: "completed",
+          content: [{ type: "output_text", text: s.text, annotations: s.annotations || [] }]
+        });
+      }
+    });
+    var u = interaction.usage || {};
+    var given = numberOr(u.total_input_tokens, 0) + numberOr(u.total_tool_use_tokens, 0);
+    var thought = numberOr(u.total_thought_tokens, 0);
+    var produced = numberOr(u.total_output_tokens, 0) + thought;
+    var status = str(interaction.status);
+    var known = /^(completed|incomplete|failed|cancelled)$/.test(status);
+    var body = {
+      object: "response",
+      id: interaction.id,
+      model: interaction.model,
+      status: known ? status : "incomplete",
+      output,
+      usage: {
+        input_tokens: given,
+        input_tokens_details: { cached_tokens: numberOr(u.total_cached_tokens, 0) },
+        output_tokens: produced,
+        output_tokens_details: { reasoning_tokens: thought },
+        total_tokens: given + produced
+      },
+      error: null
+    };
+    if (body.status === "incomplete") body.incomplete_details = { reason: status === "incomplete" ? "max_output_tokens" : status || "unknown" };
+    if (status === "failed") {
+      var why = Array.isArray(interaction.errors) && interaction.errors[0];
+      body.error = { message: why && why.message || "The AI provider stopped before it could answer.", code: why && why.code };
+    }
+    return body;
+  }
   function invalidate() {
     textCache = null;
     thinkingCache = null;
@@ -2171,6 +2357,12 @@ function createSseParser() {
       out = orderedParts().map(function(p) {
         return p.text;
       }).join("\n");
+    } else if (provider === "gemini") {
+      out = orderedSteps().filter(function(s) {
+        return s.type === "model_output" && s.text;
+      }).map(function(s) {
+        return s.text;
+      }).join("\n");
     } else {
       out = joinClaudeText(claudeTextBlocks());
     }
@@ -2193,6 +2385,12 @@ function createSseParser() {
       out = rs.map(function(r) {
         return r.text;
       }).join("\n");
+    } else if (provider === "gemini") {
+      out = orderedSteps().filter(function(s) {
+        return s.thinking;
+      }).map(function(s) {
+        return s.thinking;
+      }).join("\n");
     } else {
       out = orderedBlocks().filter(function(b) {
         return b && b.type === "thinking";
@@ -2206,6 +2404,8 @@ function createSseParser() {
   function buildBody() {
     if (provider === "openai") {
       if (response) return response;
+    } else if (provider === "gemini") {
+      if (interaction) return geminiBody();
     } else if (blocks.size || message) {
       var base = message ? shallowClone(message) : { type: "message", role: "assistant" };
       base.content = orderedBlocks();
@@ -2907,7 +3107,7 @@ function formatRetrievalNote(note) {
 }
 
 // src/engine/budget.ts
-var CONTEXT_WINDOW_DEFAULT = { claude: 2e5, openai: 128e3 };
+var CONTEXT_WINDOW_DEFAULT = { claude: 2e5, openai: 128e3, gemini: 1e6, grok: 5e5 };
 var CONTEXT_WINDOW_BY_MODEL = {
   // claude, exact ids
   "claude-fable-5-1": 1e6,
@@ -2944,6 +3144,13 @@ var CONTEXT_WINDOW_BY_MODEL = {
   "gpt-4o": 128e3,
   "o1": 2e5,
   "o1-pro": 2e5,
+  // gemini, grok
+  "gemini-3.5-flash-lite": 1048576,
+  "gemini-4-hydrogen": 1048576,
+  "grok-4.3": 1e6,
+  "grok-4.5": 5e5,
+  "grok-4.6": 5e5,
+  "grok-4.7": 5e5,
   // family keys
   "claude-fable": 1e6,
   "claude-opus": 1e6,
@@ -2983,6 +3190,13 @@ var MAX_OUTPUT_BY_MODEL = {
   "gpt-4o": 4e3,
   "o1": 1e5,
   "o1-pro": 1e5,
+  // gemini, grok
+  "gemini-3.5-flash-lite": 65536,
+  "gemini-4-hydrogen": 65536,
+  "grok-4.3": 128e3,
+  "grok-4.5": 128e3,
+  "grok-4.6": 128e3,
+  "grok-4.7": 128e3,
   // family keys
   "claude-fable": 128e3,
   "claude-opus": 128e3,
@@ -3174,11 +3388,21 @@ var openaiWebSearchTool = () => ({
 var webToolsForChat = (platform, webAccess, service) => {
   if (webAccess !== true) return [];
   if (platform === "claude") return claudeWebSearchOff.has(service) ? [claudeWebFetchTool()] : [claudeWebSearchTool(), claudeWebFetchTool()];
+  if (platform === "grok") return [{ type: "web_search" }];
+  if (platform === "gemini") return [{ type: "google_search" }, { type: "url_context" }];
   return [openaiWebSearchTool()] ;
 };
 var MCP_NAME = "BunnyQuery";
 var DEFAULT_CLAUDE_MODEL = "claude-haiku-5-5";
 var DEFAULT_OPENAI_MODEL = "gpt-6-luna";
+var DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite";
+var DEFAULT_GROK_MODEL = "grok-4.6";
+var DEFAULT_MODEL_BY_PLATFORM = {
+  claude: DEFAULT_CLAUDE_MODEL,
+  openai: DEFAULT_OPENAI_MODEL,
+  gemini: DEFAULT_GEMINI_MODEL,
+  grok: DEFAULT_GROK_MODEL
+};
 var mcpUrl = () => chatEngineConfig().mcpBaseUrl;
 function withMcpParams(base, params) {
   if (!base) return base;
@@ -3190,8 +3414,9 @@ function withMcpParams(base, params) {
   return path + "?" + (existing ? existing + "&" : "") + pairs.join("&");
 }
 var mcpContextParam = (platform, model) => getModelContextWindow(platform, model);
-var mcpIndexingUrl = (platform = "openai", model) => withMcpParams(mcpUrl(), { profile: "index", ctx: mcpContextParam(platform, model) });
-var mcpChatUrl = (endpointUrl, platform, model) => withMcpParams(endpointUrl, { profile: "chat", ctx: mcpContextParam(platform, model) });
+var mcpSlowCallWait = (platform) => platform === "gemini" ? 6 : void 0;
+var mcpIndexingUrl = (platform = "openai", model) => withMcpParams(mcpUrl(), { profile: "index", ctx: mcpContextParam(platform, model), wait: mcpSlowCallWait(platform) });
+var mcpChatUrl = (endpointUrl, platform, model) => withMcpParams(endpointUrl, { profile: "chat", ctx: mcpContextParam(platform, model), wait: mcpSlowCallWait(platform) });
 function mcpEndpointFor(anonymous, publicProjectId, service) {
   if (!anonymous) return { url: mcpUrl(), token: "$ACCESS_TOKEN" };
   const project = publicProjectId || service;
@@ -3300,6 +3525,8 @@ function chatEffortFields(platform, model, mode) {
   const effort = mode ? ANSWER_MODE_EFFORT[mode] : null;
   if (!effort) return {};
   if (platform === "openai") return openAITakesReasoningEffort(model) ? { reasoning: { effort } } : {};
+  if (platform === "gemini") return { reasoning: { effort } };
+  if (platform === "grok") return { reasoning: { effort: effort === "high" && /^grok-4\.3(-|$)/.test(model || DEFAULT_GROK_MODEL) ? "medium" : effort } };
   return claudeTakesEffort(model) ? { output_config: { effort } } : {};
 }
 var variantIndexingOptions = (model) => {
@@ -3721,6 +3948,71 @@ async function callOpenAIWithPublicMcp(prompt, service, owner, messages, system,
     }
   });
 }
+var wireImageDetail = (platform, rendered) => platform === "gemini" && rendered ? "original" : "high";
+var wireVisionProfile = (platform) => platform === "gemini" ? { detail: "original", pagesPerWindow: SMALL_TIER_PAGES_PER_WINDOW, tile: 1 } : { detail: "high", pagesPerWindow: SMALL_TIER_PAGES_PER_WINDOW, tile: DOWNSAMPLED_TIER_TILE };
+var wireHeaders = (platform) => ({
+  "content-type": "application/json",
+  ...platform === "gemini" ? { "x-goog-api-key": "$CLIENT_SECRET" } : { Authorization: "Bearer $CLIENT_SECRET" }
+});
+var wireMcpTool = (serverUrl, token) => ({
+  type: "mcp",
+  server_label: MCP_NAME,
+  server_url: serverUrl,
+  ...token ? { headers: { Authorization: "Bearer " + token } } : {}
+});
+function wireContent(content, detail) {
+  const out = transformContentWithOpenAIImages(content, detail);
+  if (!Array.isArray(out)) return out;
+  const kept = out.filter((part) => part.type !== "input_image" || !/\.gif(?:\?|$)/i.test(String(part.image_url)));
+  return kept.length > 1 ? kept : content;
+}
+var wireBody = (platform) => ({
+  _skapi_wire: platform === "gemini" ? "interactions" : "responses",
+  // Neither keeps a copy of the conversation (xAI keeps one 30 days otherwise, Google 55).
+  store: false
+});
+async function callWirePlatformWithPublicMcp(platform, prompt, service, owner, messages, system, model, userId, extractContent, fileUrls, mcpScope, turn) {
+  const endpoint = mcpEndpointFor(mcpScope?.anonymous, mcpScope?.publicProjectId, service);
+  const resolvedModel = model || DEFAULT_MODEL_BY_PLATFORM[platform];
+  const web = await resolveWebAccess(service);
+  const effortFields = chatEffortFields(platform, resolvedModel, await resolveAnswerMode(service));
+  const list = messages && messages.length ? messages : [{ role: "user", content: prompt }];
+  const lastIndex = list.length - 1;
+  const stream = chatStreamWiring(userId || service);
+  return forwardRequest({
+    secretName: platform,
+    queue: userId || service,
+    service,
+    owner,
+    ...pollOpt(),
+    ...stream.transport,
+    ...turn && turn.cref ? { cref: turn.cref } : {},
+    url: platformApiUrl(platform),
+    method: "POST",
+    headers: wireHeaders(platform),
+    data: {
+      ...wireBody(platform),
+      model: resolvedModel,
+      max_output_tokens: getMaxOutputTokens(platform, resolvedModel),
+      ...effortFields,
+      ...stream.body,
+      ...extractContent && extractContent.length ? { _skapi_extract: extractContent } : {},
+      ...fileUrls && fileUrls.length ? { _skapi_file_urls: fileUrls } : {},
+      input: [
+        ...system ? [{ role: "system", content: system }] : [],
+        // Pictures of the newest message only: older links may have expired.
+        ...list.map((m, i) => ({
+          role: m.role,
+          content: i === lastIndex && m.role === "user" ? wireContent(m.content, wireImageDetail(platform, false)) : m.content
+        }))
+      ],
+      tools: [
+        wireMcpTool(mcpChatUrl(endpoint.url, platform, resolvedModel), endpoint.token),
+        ...webToolsForChat(platform, web, service)
+      ]
+    }
+  });
+}
 async function notifyAgentContinueIndexing(info) {
   return notifyAgentSaveAttachment({ ...info, continueIndexing: true });
 }
@@ -3754,8 +4046,8 @@ async function notifyAgentSaveAttachment(info) {
   const mediaKind = visionFile ? mediaFileKind(attachment.name) : null;
   const renderFrom = Math.max(0, info.renderFrom || 0);
   const renderPlaceholder = visionFile ? makeRenderPlaceholder(attachment.storagePath) : void 0;
-  const renderDetail = platform === "openai" ? getRenderImageDetail(info.model || DEFAULT_OPENAI_MODEL) : void 0;
-  const visionProfile = platform === "openai" ? getVisionProfile(info.model || DEFAULT_OPENAI_MODEL) : { pagesPerWindow: RENDER_PAGES_PER_WINDOW, tile: 1 };
+  const renderDetail = platform === "openai" ? getRenderImageDetail(info.model || DEFAULT_OPENAI_MODEL) : platform === "gemini" || platform === "grok" ? wireImageDetail(platform, true) : void 0;
+  const visionProfile = platform === "openai" ? getVisionProfile(info.model || DEFAULT_OPENAI_MODEL) : platform === "gemini" || platform === "grok" ? wireVisionProfile(platform) : { pagesPerWindow: RENDER_PAGES_PER_WINDOW, tile: 1 };
   const skapiRender = visionFile && renderPlaceholder ? {
     _skapi_render: [
       {
@@ -3813,7 +4105,7 @@ async function notifyAgentSaveAttachment(info) {
   } : {};
   const singlePass = !visionFile && !windowedRead && !pagedRead && !continuing;
   const imageFile = singlePass && !parsedContent && !serverExtract ? indexingImageFile(attachment) : void 0;
-  const fileUrlDetail = imageFile && platform === "openai" ? getOpenAIImageDetail(info.model || DEFAULT_OPENAI_MODEL) : void 0;
+  const fileUrlDetail = imageFile && platform === "openai" ? getOpenAIImageDetail(info.model || DEFAULT_OPENAI_MODEL) : imageFile && (platform === "gemini" || platform === "grok") ? wireImageDetail(platform, true) : void 0;
   const shareIdentical = !continuing && info.shareIdentical !== false && (info.shareIdentical === true || projectShareIdenticalFiles(service));
   const skapiFileUrls = attachment.url && attachment.storagePath ? {
     _skapi_file_urls: [{
@@ -3888,6 +4180,40 @@ async function notifyAgentSaveAttachment(info) {
           // governs answers, not indexing. Kept exactly as it was.
           ...[openaiWebSearchTool()] 
         ]
+      }
+    }));
+  }
+  if (platform === "gemini" || platform === "grok") {
+    const wireModel = info.model || DEFAULT_MODEL_BY_PLATFORM[platform];
+    return tapDispatchFailure(forwardRequest({
+      secretName: platform,
+      queue: bgIndexingQueueName(info.userId, service),
+      service,
+      owner,
+      ...pollOpt(),
+      ...info.cref ? { cref: info.cref } : {},
+      ...statusPushEnabled() ? { notify: true } : {},
+      url: platformApiUrl(platform),
+      method: "POST",
+      headers: { ...wireHeaders(platform), ...groupHeader },
+      data: {
+        ...wireBody(platform),
+        model: wireModel,
+        max_output_tokens: getMaxOutputTokens(platform, wireModel, "indexing"),
+        // Without it Flash-Lite does not think at all and stops partway down a page
+        // (measured 2026-12-22: 10 of 36 rows; with it, all of them). Grok thinks hard by
+        // itself: on 'low' it saves the same rows in half the time and tokens.
+        reasoning: { effort: platform === "gemini" ? "medium" : "low" },
+        ...skapiExtract,
+        ...skapiRender,
+        ...skapiWindow,
+        ...skapiFileUrls,
+        input: [
+          { role: "system", content: systemPrompt },
+          { role: "user", content: wireContent(userMessage, wireImageDetail(platform, true)) }
+        ],
+        // No web search: a file is indexed from its own content.
+        tools: [wireMcpTool(mcpIndexingUrl(platform, wireModel), "$ACCESS_TOKEN")]
       }
     }));
   }
@@ -4138,7 +4464,7 @@ var EMPTY_INDEXING_REPLY = "Finished reading this file.";
 var MAX_INDEXING_RESUME_PASSES = 6;
 var CHAT_HISTORY_PAGE_LIMIT = 500;
 async function getChatHistory(params, fetchOptions) {
-  const url = params.platform === "claude" ? ANTHROPIC_MESSAGES_API_URL : OPENAI_RESPONSES_API_URL;
+  const url = platformApiUrl(params.platform);
   const p = Object.assign(
     {
       url,
@@ -4162,7 +4488,7 @@ async function getChatHistory(params, fetchOptions) {
   );
 }
 function buildHistoryItemFullId(platform, service, itemId) {
-  const url = platform === "claude" ? ANTHROPIC_MESSAGES_API_URL : OPENAI_RESPONSES_API_URL;
+  const url = platformApiUrl(platform);
   return `[POST]${url.toLowerCase()}#${service}:${itemId}`;
 }
 
@@ -5670,7 +5996,7 @@ function previewLayoutBox(img) {
 // src/engine/ai_agent.ts
 function normalizePlatform(raw) {
   var p = (raw || "").trim().toLowerCase();
-  return p === "claude" || p === "openai" ? p : null;
+  return isAiPlatform(p) ? p : null;
 }
 function parseAiAgentValue(value) {
   var raw = (value || "").trim();
@@ -6229,7 +6555,7 @@ function isTurnSubmitting(msg) {
 }
 function mapHistoryListToMessages(list, platform, opts) {
   var mapped = [], runningItemIds = [], streamPendingItemIds = [];
-  var extractAssistantText = platform === "openai" ? extractOpenAIText : extractClaudeText;
+  var extractAssistantText = isResponsesPlatform(platform) ? extractOpenAIText : extractClaudeText;
   var canRecoverStreams = streamRecoveryEnabled();
   var filtered = filterListByClearHorizon(list, opts.clearedAt);
   filtered.slice().reverse().forEach(function(item) {
@@ -7335,7 +7661,7 @@ var _ChatSession = class _ChatSession {
     var self = this;
     var id = this.host.getIdentity();
     var queued = 0;
-    if (!id.projectId || id.platform !== "claude" && id.platform !== "openai") return Promise.resolve(0);
+    if (!id.projectId || !isAiPlatform(id.platform)) return Promise.resolve(0);
     var chain = Promise.resolve();
     (list || []).forEach(function(d) {
       if (!d || !d.storagePath) return;
@@ -7493,7 +7819,7 @@ var _ChatSession = class _ChatSession {
     var self = this;
     var id = this.host.getIdentity();
     var platform = id.platform;
-    if (!id.projectId || platform !== "claude" && platform !== "openai") return Promise.resolve();
+    if (!id.projectId || !isAiPlatform(platform)) return Promise.resolve();
     var askedKey = this.getHistoryCacheKey();
     if (this._liveIndexKey === askedKey && nowMs() - this._liveIndexAt < maxAgeMs) {
       return Promise.resolve();
@@ -7799,8 +8125,8 @@ var _ChatSession = class _ChatSession {
       projectId: ctx && ctx.projectId !== void 0 ? ctx.projectId : liveIdent && liveIdent.projectId,
       owner: ctx && ctx.owner !== void 0 ? ctx.owner : liveIdent && liveIdent.owner
     };
-    var platform = ctx && (ctx.platform === "claude" || ctx.platform === "openai") ? ctx.platform : liveIdent && liveIdent.platform;
-    if (!lookup || !itemId || !ident.projectId || platform !== "claude" && platform !== "openai") {
+    var platform = ctx && isAiPlatform(ctx.platform) ? ctx.platform : liveIdent && liveIdent.platform;
+    if (!lookup || !itemId || !ident.projectId || !isAiPlatform(platform)) {
       return base;
     }
     var settled = false;
@@ -7932,10 +8258,10 @@ var _ChatSession = class _ChatSession {
       console.warn("[chat-engine] live streaming is on but the dispatch reported no item id");
       return null;
     }
-    var pinnedPlatform = ctx && (ctx.platform === "claude" || ctx.platform === "openai") ? ctx.platform : void 0;
+    var pinnedPlatform = ctx && isAiPlatform(ctx.platform) ? ctx.platform : void 0;
     var ident = pinnedPlatform && ctx && ctx.projectId !== void 0 && ctx.owner !== void 0 && ctx.ownerKey !== void 0 ? null : this.host.getIdentity();
     var platform = pinnedPlatform || (ident ? ident.platform : void 0);
-    if (platform !== "claude" && platform !== "openai") return null;
+    if (!isAiPlatform(platform)) return null;
     var projectId = ctx && ctx.projectId !== void 0 ? ctx.projectId : ident ? ident.projectId : "";
     var owner = ctx && ctx.owner !== void 0 ? ctx.owner : ident ? ident.owner : "";
     var ownerKey = ctx && ctx.ownerKey !== void 0 ? ctx.ownerKey : this.getHistoryCacheKey();
@@ -8439,7 +8765,7 @@ var _ChatSession = class _ChatSession {
   recoverStreamedAnswer(itemId) {
     if (!itemId) return Promise.resolve();
     var id = this.host.getIdentity();
-    var platform = id && id.platform === "openai" ? "openai" : "claude";
+    var platform = asAiPlatform(id && id.platform);
     return this._readBackStreamedTurn(itemId, this.getHistoryCacheKey(), platform, id ? id.projectId : "", id ? id.owner : "", true);
   }
   _readBackStreamedTurn(itemId, ownerKey, platform, projectId, owner, manual) {
@@ -8455,7 +8781,7 @@ var _ChatSession = class _ChatSession {
     delete this._rec().failed[itemId];
     this._markRecoveryPhase(itemId, "active");
     var self = this;
-    var url = platform === "openai" ? OPENAI_RESPONSES_API_URL : ANTHROPIC_MESSAGES_API_URL;
+    var url = platformApiUrl(platform);
     var parser = createSseParser();
     var fed = false;
     return Promise.resolve(read(itemId, {
@@ -8522,7 +8848,7 @@ var _ChatSession = class _ChatSession {
     var text = "";
     var isErr = isErrorResponseBody(body);
     if (body != null && !isErr) {
-      text = ((platform === "openai" ? extractOpenAIText(body) : extractClaudeText(body)) || "").trim();
+      text = ((isResponsesPlatform(platform) ? extractOpenAIText(body) : extractClaudeText(body)) || "").trim();
     }
     if (!text && !isErr) {
       if (degraded) {
@@ -8723,7 +9049,7 @@ var _ChatSession = class _ChatSession {
     if (!lookup || !itemIds || !itemIds.length) return Promise.resolve();
     var id = this.host.getIdentity();
     var platform = id.platform;
-    if (!id.projectId || platform !== "claude" && platform !== "openai") return Promise.resolve();
+    if (!id.projectId || !isAiPlatform(platform)) return Promise.resolve();
     var chatKey = this.getHistoryCacheKey();
     if (!chatKey) return Promise.resolve();
     var jobs = itemIds.map(function(itemId) {
@@ -8733,7 +9059,7 @@ var _ChatSession = class _ChatSession {
       if (already || self._hydratingItems[inflightKey]) return Promise.resolve();
       self._hydratingItems[inflightKey] = true;
       return Promise.resolve(lookup(buildHistoryItemFullId(platform, id.projectId, itemId), id.projectId, id.owner)).then(function(body) {
-        var text = ((platform === "openai" ? extractOpenAIText(body) : extractClaudeText(body)) || "").trim();
+        var text = ((isResponsesPlatform(platform) ? extractOpenAIText(body) : extractClaudeText(body)) || "").trim();
         if (text.indexOf(INDEXING_COMPLETE_MARKER) !== -1) text = text.split(INDEXING_COMPLETE_MARKER).join("").trim();
         if (!self._hydratedBodies[chatKey]) self._hydratedBodies[chatKey] = {};
         self._hydratedBodies[chatKey][itemId] = text;
@@ -8873,10 +9199,10 @@ var _ChatSession = class _ChatSession {
     var state = init.state === "running" ? "running" : "queued";
     var cur = map[itemId];
     if (!cur) {
-      var plat = init.platform === "openai" ? "openai" : "claude";
-      if (init.platform !== "claude" && init.platform !== "openai") {
+      var plat = asAiPlatform(init.platform);
+      if (!isAiPlatform(init.platform)) {
         var live = this.host.getIdentity();
-        plat = live && live.platform === "openai" ? "openai" : "claude";
+        plat = asAiPlatform(live && live.platform);
       }
       map[itemId] = {
         ownerKey: init.ownerKey || "",
@@ -8944,10 +9270,10 @@ var _ChatSession = class _ChatSession {
       return live;
     };
     var ownerKey = c.ownerKey !== void 0 && c.ownerKey !== "" ? c.ownerKey : pin && pin.ownerKey ? pin.ownerKey : this.getHistoryCacheKey();
-    var platform = c.platform === "claude" || c.platform === "openai" ? c.platform : pin ? pin.platform : liveId.call(this).platform;
+    var platform = isAiPlatform(c.platform) ? c.platform : pin ? pin.platform : liveId.call(this).platform;
     var projectId = c.projectId !== void 0 ? c.projectId : pin && pin.projectId ? pin.projectId : liveId.call(this).projectId;
     var owner = c.owner !== void 0 ? c.owner : pin && pin.owner ? pin.owner : liveId.call(this).owner;
-    return { ownerKey: ownerKey || "", platform: platform === "openai" ? "openai" : "claude", projectId: projectId || "", owner: owner || "" };
+    return { ownerKey: ownerKey || "", platform: asAiPlatform(platform), projectId: projectId || "", owner: owner || "" };
   }
   /**
    * Apply how an item ended. The ONLY writer of a settled result; see the section note.
@@ -8985,7 +9311,7 @@ var _ChatSession = class _ChatSession {
   /** Hand a settled provider answer to the host (ChatHost.onProviderAnswer), whichever
    *  path read it. Optional, and never in the way of the settle. */
   _noteProviderAnswer(who, result) {
-    if (!who || !who.projectId || who.platform !== "claude" && who.platform !== "openai") return;
+    if (!who || !who.projectId || !isAiPlatform(who.platform)) return;
     var hook;
     try {
       hook = this.host && this.host.onProviderAnswer;
@@ -9060,7 +9386,7 @@ var _ChatSession = class _ChatSession {
     var isBg = !!(a && a.isBackgroundTask || u && u.isBackgroundTask);
     var isErr = isErrorResponseBody(result);
     var platform = who.platform;
-    var answer = isErr ? getErrorMessage(result) : ((platform === "openai" ? extractOpenAIText(result) : extractClaudeText(result)) || "").trim();
+    var answer = isErr ? getErrorMessage(result) : ((isResponsesPlatform(platform) ? extractOpenAIText(result) : extractClaudeText(result)) || "").trim();
     var reportedComplete = isBg && !isErr && !!answer && answer.indexOf(INDEXING_COMPLETE_MARKER) !== -1;
     var keyOf = a && a._ownerKey !== void 0 ? a._ownerKey : u && u._ownerKey !== void 0 ? u._ownerKey : void 0;
     var reply;
@@ -9338,7 +9664,7 @@ var _ChatSession = class _ChatSession {
   /** A provider body (or error) read as the reply it renders as. */
   _replyFromBody(body, platform) {
     if (isErrorResponseBody(body)) return { role: "assistant", content: getErrorMessage(body), isError: true };
-    var text = ((platform === "openai" ? extractOpenAIText(body) : extractClaudeText(body)) || "").trim();
+    var text = ((isResponsesPlatform(platform) ? extractOpenAIText(body) : extractClaudeText(body)) || "").trim();
     var reply = { role: "assistant", content: text || NO_TEXT_RESPONSE };
     var note = extractRetrievalNote(body, text);
     if (note) reply._retrieval = note;
@@ -9360,6 +9686,9 @@ var _ChatSession = class _ChatSession {
     var liveId = this.host.getIdentity();
     var mcpScope = { anonymous: liveId.anonymous, publicProjectId: liveId.publicProjectId };
     if (turn) turn.userId = liveId.anonymous ? "" : liveId.userId || "";
+    if (platform === "gemini" || platform === "grok") {
+      return callWirePlatformWithPublicMcp(platform, prompt, projectId, owner, messages, system, model, userId, extractContent, fileUrls, mcpScope, turn);
+    }
     return platform === "openai" ? callOpenAIWithPublicMcp(prompt, projectId, owner, messages, system, model, userId, extractContent, fileUrls, void 0, void 0, mcpScope, turn) : callClaudeWithPublicMcp(prompt, projectId, owner, messages, system, model, userId, extractContent, fileUrls, void 0, void 0, mcpScope, turn);
   }
   /**
@@ -9593,7 +9922,7 @@ var _ChatSession = class _ChatSession {
           placeholderLid: params.placeholderLid,
           projectId: params.projectId,
           owner: params.owner,
-          platform: params.aiPlatform === "openai" ? "openai" : "claude",
+          platform: asAiPlatform(params.aiPlatform),
           queue: params.userId || params.projectId,
           watermark,
           params
@@ -9765,7 +10094,7 @@ var _ChatSession = class _ChatSession {
     var self = this;
     var svcId = identity && identity.projectId;
     var platform = identity && identity.platform;
-    if (!svcId || platform !== "claude" && platform !== "openai") return Promise.resolve("skipped");
+    if (!svcId || !isAiPlatform(platform)) return Promise.resolve("skipped");
     var ident = { projectId: svcId, owner: identity.owner, platform, userId: identity.userId };
     var startedAt = nowMs();
     var deadline = startedAt + INDEXING_DRAIN_TIMEOUT_MS;
@@ -10171,7 +10500,7 @@ var _ChatSession = class _ChatSession {
     if (!msg || msg._cancelling) return;
     var serverId = msg._serverItemId;
     var platform = id.platform;
-    if (platform !== "claude" && platform !== "openai") return;
+    if (!isAiPlatform(platform)) return;
     if (!serverId || msg.isSendingToServer) {
       var lid = msg._localId;
       if (!lid) return;
@@ -10190,7 +10519,7 @@ var _ChatSession = class _ChatSession {
       msg = live;
       serverId = live._serverItemId;
     }
-    var url = platform === "claude" ? ANTHROPIC_MESSAGES_API_URL : OPENAI_RESPONSES_API_URL;
+    var url = platformApiUrl(platform);
     var queueBase = id.userId || id.projectId;
     var queue = msg.isBackgroundTask || msg._useBgQueue ? bgIndexingQueueName(queueBase) : queueBase;
     var at = this.state.messages[idx] && this.state.messages[idx]._serverItemId === serverId && this.state.messages[idx].role === msg.role ? idx : this.state.messages.findIndex(function(m) {
@@ -10344,7 +10673,7 @@ var _ChatSession = class _ChatSession {
     if (msg.role !== "assistant" || !msg.isPending || msg.isBackgroundTask) return;
     var id = this.host.getIdentity();
     var platform = id.platform;
-    if (platform !== "claude" && platform !== "openai") return;
+    if (!isAiPlatform(platform)) return;
     var serverId = msg._serverItemId;
     if (!serverId) {
       var lid = msg._localId;
@@ -10400,7 +10729,7 @@ var _ChatSession = class _ChatSession {
    */
   _sendReplyCancel(serverId, ctx, unmark) {
     var self = this;
-    var url = ctx.platform === "claude" ? ANTHROPIC_MESSAGES_API_URL : OPENAI_RESPONSES_API_URL;
+    var url = platformApiUrl(ctx.platform);
     Promise.resolve(this.host.cancelRequest({
       url,
       method: "POST",
@@ -10455,7 +10784,7 @@ var _ChatSession = class _ChatSession {
   /** Carry out a pre-ack cancel click now that the turn has its server id. */
   _cancelAfterAck(itemId, kind, ctx) {
     var self = this;
-    var platform = ctx.platform === "openai" ? "openai" : "claude";
+    var platform = asAiPlatform(ctx.platform);
     if (kind === "queued") {
       this._sendQueuedCancel(itemId, {
         platform,
@@ -10611,7 +10940,7 @@ var _ChatSession = class _ChatSession {
    */
   _sendQueuedCancel(serverId, ctx, unmark) {
     var self = this;
-    var url = ctx.platform === "claude" ? ANTHROPIC_MESSAGES_API_URL : OPENAI_RESPONSES_API_URL;
+    var url = platformApiUrl(ctx.platform);
     Promise.resolve(this.host.cancelRequest({
       url,
       method: "POST",
@@ -11160,7 +11489,7 @@ var _ChatSession = class _ChatSession {
     for (var i = 0; i < q.length; i++) {
       var e = q[i];
       if (!e || !e.id || !e.storagePath || !e.projectId || !e.identity) continue;
-      if (e.platform !== "claude" && e.platform !== "openai") continue;
+      if (!isAiPlatform(e.platform)) continue;
       if (this._chainEnded && this._chainEnded[e.id]) continue;
       if (this._isWorkerDrivenIndexing(e.filename, e.mime)) continue;
       var k = this._chainKey(e.projectId, e.storagePath);
@@ -11251,7 +11580,7 @@ var _ChatSession = class _ChatSession {
       } catch (e) {
         rec = null;
       }
-      var ok = !!rec && typeof rec.id === "string" && !!rec.projectId && !!rec.storagePath && !!rec.identity && (rec.platform === "claude" || rec.platform === "openai") && typeof rec.at === "number";
+      var ok = !!rec && typeof rec.id === "string" && !!rec.projectId && !!rec.storagePath && !!rec.identity && isAiPlatform(rec.platform) && typeof rec.at === "number";
       if (!ok || Date.now() - rec.at > CHAIN_STORE_TTL_MS) {
         try {
           ls.removeItem(keys[j]);
@@ -11601,7 +11930,7 @@ var _ChatSession = class _ChatSession {
     } catch (e) {
       ident = null;
     }
-    if (!ident || !ident.projectId || ident.platform !== "claude" && ident.platform !== "openai") return null;
+    if (!ident || !ident.projectId || !isAiPlatform(ident.platform)) return null;
     return ident;
   }
   /** What the watches give the chain to do (see _recWork). */
@@ -11860,7 +12189,7 @@ var _ChatSession = class _ChatSession {
     var read = resolveForwardRequestStream();
     if (!read) return;
     var self = this;
-    var url = item.platform === "openai" ? OPENAI_RESPONSES_API_URL : ANTHROPIC_MESSAGES_API_URL;
+    var url = platformApiUrl(item.platform);
     var source = {
       poll: function(o) {
         return read(itemId, {
@@ -12048,7 +12377,7 @@ var _ChatSession = class _ChatSession {
       } catch (e) {
         id = null;
       }
-      if (id && id.projectId && (id.platform === "claude" || id.platform === "openai")) {
+      if (id && id.projectId && isAiPlatform(id.platform)) {
         var key = this.getHistoryCacheKey();
         var q0 = id.userId || id.projectId;
         chats[chatId(key, q0)] = { key, projectId: id.projectId, owner: id.owner, platform: id.platform, queue: q0 };
@@ -12251,7 +12580,7 @@ var _ChatSession = class _ChatSession {
     } catch (e) {
       id = null;
     }
-    if (!id || !id.projectId || id.platform !== "claude" && id.platform !== "openai") return;
+    if (!id || !id.projectId || !isAiPlatform(id.platform)) return;
     var gap = statusPushLive() ? STATUS_PUSH_ADOPT_TICK_MS : ADOPT_TICK_MS;
     var due = req.isReturn || !!req.triggers.frame || nowMs() - this._recAdoptAt >= gap;
     var runs = this.openFileRuns(id.projectId).length > 0;
@@ -12736,7 +13065,7 @@ var _ChatSession = class _ChatSession {
     var fin = resolveForwardRequestFinalize();
     if (!fin || body == null) return;
     var self = this;
-    var url = who.platform === "openai" ? OPENAI_RESPONSES_API_URL : ANTHROPIC_MESSAGES_API_URL;
+    var url = platformApiUrl(who.platform);
     runSettleSideEffect(who.projectId, queueNameOf(who.queue), "fin:" + who.projectId + ":" + itemId, function() {
       return Promise.resolve(fin(itemId, body, { url, method: "POST", service: who.projectId, owner: who.owner, ifAbsent: true })).then(function(res) {
         if (res && res.finalized === false && res.reason === "exists") self._readStoredAnswer(itemId, who);
@@ -12834,7 +13163,7 @@ var _ChatSession = class _ChatSession {
   applyHistoryItemResolution(itemId, response, platform, ctx) {
     this.historyItemPolls.delete(itemId);
     var c = Object.assign({}, ctx || {});
-    if (c.platform !== "claude" && c.platform !== "openai") c.platform = platform;
+    if (!isAiPlatform(c.platform)) c.platform = platform;
     this.applyTerminal(itemId, response, c);
   }
   /** How a bg task maps onto a collapsed row: the row's own key (storage path
@@ -13092,7 +13421,7 @@ var _ChatSession = class _ChatSession {
     }
     var id = this.host.getIdentity();
     var platform = id.platform;
-    if (!id.projectId || platform !== "claude" && platform !== "openai") return false;
+    if (!id.projectId || !isAiPlatform(platform)) return false;
     var text = typeof item.request_text === "string" && item.request_text ? item.request_text : extractLastUserTextFromRequest(item.request_body);
     var ref = parseIndexingRequestText(text);
     if (!ref || !ref.name) return false;
@@ -13188,7 +13517,7 @@ var _ChatSession = class _ChatSession {
     var id = this.host.getIdentity();
     var platform = id.platform;
     if (!storagePath || typeof list !== "function" || typeof lookup !== "function") return Promise.resolve();
-    if (!id.projectId || platform !== "claude" && platform !== "openai") return Promise.resolve();
+    if (!id.projectId || !isAiPlatform(platform)) return Promise.resolve();
     if (!this.state.passPaging) this.state.passPaging = {};
     var paging = this.state.passPaging[storagePath];
     if (paging && (paging.loading || paging.done)) return Promise.resolve();
@@ -13272,7 +13601,7 @@ var _ChatSession = class _ChatSession {
           } else if (isErrorResponseBody(body)) {
             reply = { role: "assistant", content: getErrorMessage(body), isError: true, isBackgroundTask: true, _serverItemId: r.rid };
           } else {
-            var text = ((platform === "openai" ? extractOpenAIText(body) : extractClaudeText(body)) || "").trim();
+            var text = ((isResponsesPlatform(platform) ? extractOpenAIText(body) : extractClaudeText(body)) || "").trim();
             var complete = text.indexOf(INDEXING_COMPLETE_MARKER) !== -1;
             if (complete) text = text.split(INDEXING_COMPLETE_MARKER).join("").trim();
             reply = { role: "assistant", content: text || EMPTY_INDEXING_REPLY, isBackgroundTask: true, _serverItemId: r.rid };
@@ -13427,7 +13756,7 @@ var _ChatSession = class _ChatSession {
     if (typeof lookup !== "function") return;
     var id = this.host.getIdentity();
     var platform = id.platform;
-    if (!id.projectId || platform !== "claude" && platform !== "openai") return;
+    if (!id.projectId || !isAiPlatform(platform)) return;
     if (this.isPollingPaused() || !this.host.isViewMounted()) return;
     var svcId = id.projectId, owner = id.owner;
     var waiting = [];
@@ -13504,7 +13833,7 @@ var _ChatSession = class _ChatSession {
     if (this._adoptingWorkerPasses) return;
     var id = this.host.getIdentity();
     var platform = id.platform;
-    if (!id.projectId || platform !== "claude" && platform !== "openai") return;
+    if (!id.projectId || !isAiPlatform(platform)) return;
     if (this.isPollingPaused() || !this.host.isViewMounted()) return;
     var svcId = id.projectId, owner = id.owner;
     var queue = bgIndexingQueueName(id.userId, id.projectId);
@@ -13668,8 +13997,8 @@ var _ChatSession = class _ChatSession {
    *  cancelQueuedMessage, which drives one, has nothing to act on). */
   _cancelServerItem(serverId) {
     var id = this.host.getIdentity();
-    if (!serverId || id.platform !== "claude" && id.platform !== "openai") return;
-    var url = id.platform === "claude" ? ANTHROPIC_MESSAGES_API_URL : OPENAI_RESPONSES_API_URL;
+    if (!serverId || !isAiPlatform(id.platform)) return;
+    var url = platformApiUrl(id.platform);
     Promise.resolve(this.host.cancelRequest({
       url,
       method: "POST",
@@ -13982,7 +14311,7 @@ var _ChatSession = class _ChatSession {
         endOfClientChain();
         return;
       }
-      var answer = (platform === "openai" ? extractOpenAIText(response) : extractClaudeText(response)) || "";
+      var answer = (isResponsesPlatform(platform) ? extractOpenAIText(response) : extractClaudeText(response)) || "";
       if (answer.indexOf(INDEXING_COMPLETE_MARKER) !== -1) {
         this._mintDoneMarker(entry2);
         this._flipRunRecord(entry2, "done");
@@ -14016,7 +14345,7 @@ var _ChatSession = class _ChatSession {
    */
   _sendNextIndexingPass(entry2, id, pass, attempt) {
     var self = this;
-    var platform = id.platform === "openai" ? "openai" : "claude";
+    var platform = asAiPlatform(id.platform);
     var canLook = this._recNewMode() && crefSupported();
     var cref = canLook ? newClientRef() : void 0;
     var queue = bgIndexingQueueName(id.userId || id.projectId, id.projectId);
@@ -14991,6 +15320,7 @@ var _ChatSession = class _ChatSession {
 _ChatSession.RUN_PASS_PAGE = 10;
 var ChatSession = _ChatSession;
 
+exports.AI_PLATFORMS = AI_PLATFORMS;
 exports.ANSWER_MODES = ANSWER_MODES;
 exports.ANSWER_MODE_HINTS = ANSWER_MODE_HINTS;
 exports.ANSWER_MODE_LABELS = ANSWER_MODE_LABELS;
@@ -15011,6 +15341,9 @@ exports.DATA_TOOL_NAMES = DATA_TOOL_NAMES;
 exports.DEFAULT_ANSWER_MODE = DEFAULT_ANSWER_MODE;
 exports.DEFAULT_CLAUDE_MODEL = DEFAULT_CLAUDE_MODEL;
 exports.DEFAULT_CONTEXT_WINDOW = DEFAULT_CONTEXT_WINDOW;
+exports.DEFAULT_GEMINI_MODEL = DEFAULT_GEMINI_MODEL;
+exports.DEFAULT_GROK_MODEL = DEFAULT_GROK_MODEL;
+exports.DEFAULT_MODEL_BY_PLATFORM = DEFAULT_MODEL_BY_PLATFORM;
 exports.DEFAULT_OPENAI_MODEL = DEFAULT_OPENAI_MODEL;
 exports.DEFAULT_SHARE_IDENTICAL_FILES = DEFAULT_SHARE_IDENTICAL_FILES;
 exports.DEFAULT_SKIP_DUPLICATE_FILES = DEFAULT_SKIP_DUPLICATE_FILES;
@@ -15026,6 +15359,8 @@ exports.EXPIRED_LINK_REFRESH_EXPIRES_SECONDS = EXPIRED_LINK_REFRESH_EXPIRES_SECO
 exports.EXT_CONTENT_TYPES = EXT_CONTENT_TYPES;
 exports.FILE_GROUP_HEADER = FILE_GROUP_HEADER;
 exports.FOLDER_ACCESS_GROUPS_KEY = FOLDER_ACCESS_GROUPS_KEY;
+exports.GEMINI_INTERACTIONS_API_URL = GEMINI_INTERACTIONS_API_URL;
+exports.GROK_RESPONSES_API_URL = GROK_RESPONSES_API_URL;
 exports.HISTORY_BUDGET_RATIO = HISTORY_BUDGET_RATIO;
 exports.HISTORY_FILL_SLACK_PX = HISTORY_FILL_SLACK_PX;
 exports.HISTORY_TOKEN_BUDGET = HISTORY_TOKEN_BUDGET;
@@ -15099,6 +15434,7 @@ exports.answerModeFrom = answerModeFrom;
 exports.answerUsedNoDataTool = answerUsedNoDataTool;
 exports.applyEncodingDeclaration = applyEncodingDeclaration;
 exports.applyRetrievalNotes = applyRetrievalNotes;
+exports.asAiPlatform = asAiPlatform;
 exports.asksUploadAccessForPathFrom = asksUploadAccessForPathFrom;
 exports.asksUploadAccessFrom = asksUploadAccessFrom;
 exports.bgIndexingQueueName = bgIndexingQueueName;
@@ -15121,6 +15457,7 @@ exports.cachedProjectSettings = cachedProjectSettings;
 exports.callClaudeWithMcp = callClaudeWithMcp;
 exports.callClaudeWithPublicMcp = callClaudeWithPublicMcp;
 exports.callOpenAIWithPublicMcp = callOpenAIWithPublicMcp;
+exports.callWirePlatformWithPublicMcp = callWirePlatformWithPublicMcp;
 exports.canUploadAtAccessGroup = canUploadAtAccessGroup;
 exports.canonicalizePathForm = canonicalizePathForm;
 exports.chatActivityLine = chatActivityLine;
@@ -15202,6 +15539,7 @@ exports.indexGroupLinkedLabel = indexGroupLinkedLabel;
 exports.indexScopeKey = indexScopeKey;
 exports.indexingAccessGroup = indexingAccessGroup;
 exports.indexingAccessGroupLiteral = indexingAccessGroupLiteral;
+exports.isAiPlatform = isAiPlatform;
 exports.isAuthExpiredError = isAuthExpiredError;
 exports.isBgIndexingQueue = isBgIndexingQueue;
 exports.isCsrStatusEnvelope = isCsrStatusEnvelope;
@@ -15219,6 +15557,7 @@ exports.isOfficeFile = isOfficeFile;
 exports.isPagedReadFile = isPagedReadFile;
 exports.isPreviewableImagePath = isPreviewableImagePath;
 exports.isProviderApiKeyError = isProviderApiKeyError;
+exports.isResponsesPlatform = isResponsesPlatform;
 exports.isRetriedFailure = isRetriedFailure;
 exports.isRetrievalNote = isRetrievalNote;
 exports.isReturnTrigger = isReturnTrigger;
@@ -15278,6 +15617,7 @@ exports.parseLinkedReply = parseLinkedReply;
 exports.patchProjectSettings = patchProjectSettings;
 exports.peekImagePreviewUrl = peekImagePreviewUrl;
 exports.pendingLinkStart = pendingLinkStart;
+exports.platformApiUrl = platformApiUrl;
 exports.prepareDownloadText = prepareDownloadText;
 exports.presignExpiryEpochMs = presignExpiryEpochMs;
 exports.previewImageContentType = previewImageContentType;

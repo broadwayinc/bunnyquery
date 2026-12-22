@@ -17,9 +17,11 @@
  * measurement, attachment chips, and the auth/account shell. It drives the
  * session via the public methods and re-renders in host.notify().
  */
+import { isAiPlatform, asAiPlatform, isResponsesPlatform, platformApiUrl, type AiPlatformName } from './platforms';
 import {
 	callClaudeWithPublicMcp,
 	callOpenAIWithPublicMcp,
+	callWirePlatformWithPublicMcp,
 	notifyAgentSaveAttachment,
 	notifyAgentContinueIndexing,
 	INDEXING_COMPLETE_MARKER,
@@ -34,8 +36,6 @@ import {
 	bgIndexingQueueName,
 	isBgIndexingQueue,
 	buildHistoryItemFullId,
-	ANTHROPIC_MESSAGES_API_URL,
-	OPENAI_RESPONSES_API_URL,
 	upsertIndexRunRecordSafe,
 	rememberMcpListTools,
 	forgetMcpListToolsOnFailure,
@@ -212,7 +212,7 @@ export type OpenItem = {
 	ownerKey: string;
 	projectId: string;
 	owner: string;
-	platform: 'claude' | 'openai';
+	platform: AiPlatformName;
 	/** The server queue it runs on, when known. */
 	queue?: string;
 	kind: 'chat' | 'indexing';
@@ -299,7 +299,7 @@ type PendingSend = {
 	placeholderLid?: string;
 	projectId: string;
 	owner: string;
-	platform: 'claude' | 'openai';
+	platform: AiPlatformName;
 	/** The chat queue it went to. */
 	queue: string;
 	/** The newest row of this chat known before the POST: the listing reads after it. */
@@ -324,7 +324,7 @@ type PendingSend = {
  *  follow its current pass after a reload and send the passes after it. */
 type KeptChain = {
 	projectId: string;
-	platform: 'claude' | 'openai';
+	platform: AiPlatformName;
 	owner: string;
 	ownerKey?: string;
 	identity: ChatIdentity;
@@ -348,7 +348,7 @@ type FileRun = { projectId: string; storagePath: string; since: number; owner?: 
 export type IndexQueueIdentity = {
 	projectId: string;
 	owner: string;
-	platform: 'claude' | 'openai';
+	platform: AiPlatformName;
 	/** The user the queue is named after (the same value the dispatch used). */
 	userId?: string;
 };
@@ -821,7 +821,7 @@ type LiveStreamState = {
 	/** History cache key the turn belongs to. Painting is skipped while another
 	 *  chat is on screen; parsing and finalizing are not. */
 	ownerKey: string;
-	platform: 'claude' | 'openai';
+	platform: AiPlatformName;
 	projectId: string;
 	owner: string;
 	parser: SseParser;
@@ -1162,7 +1162,7 @@ export class ChatSession {
 		var self = this;
 		var id = this.host.getIdentity();
 		var queued = 0;
-		if (!id.projectId || (id.platform !== 'claude' && id.platform !== 'openai')) return Promise.resolve(0);
+		if (!id.projectId || !isAiPlatform(id.platform)) return Promise.resolve(0);
 		var chain: Promise<any> = Promise.resolve();
 		(list || []).forEach(function (d) {
 			if (!d || !d.storagePath) return;
@@ -1200,7 +1200,7 @@ export class ChatSession {
 					}).then(function () {
 						if (!url) { self.releaseIndexRun(storagePath); return; }
 						return self.trackIndexDispatch(notifyAgentSaveAttachment({
-							platform: id.platform as 'claude' | 'openai',
+							platform: id.platform as AiPlatformName,
 							model: id.model,
 							service: id.projectId,
 							publicProjectId: id.publicProjectId,
@@ -1213,7 +1213,7 @@ export class ChatSession {
 							if (ack && typeof ack.id === 'string') {
 								queued += 1;
 								self.bgTaskQueue.push({
-									projectId: id.projectId, platform: id.platform as 'claude' | 'openai', id: ack.id,
+									projectId: id.projectId, platform: id.platform as AiPlatformName, id: ack.id,
 									identity: Object.assign({}, id), owner: id.owner,
 									filename: name,
 									storagePath: storagePath,
@@ -1308,7 +1308,7 @@ export class ChatSession {
 		var self = this;
 		var id = this.host.getIdentity();
 		var platform = id.platform;
-		if (!id.projectId || (platform !== 'claude' && platform !== 'openai')) return Promise.resolve();
+		if (!id.projectId || !isAiPlatform(platform)) return Promise.resolve();
 		// The chat this query is FOR, snapshotted before the round trip. The record
 		// below is gated on it still being the chat on screen: the adopt ladder makes
 		// the same resolve-time identity check, and without it a project switch inside
@@ -1323,7 +1323,7 @@ export class ChatSession {
 		// ladder, or the db-files page's probe) is as good as a fresh one.
 		var ask = function (status: 'pending' | 'running') {
 			return Promise.resolve(probeBgQueue(
-				{ service: id.projectId, owner: id.owner, platform: platform as 'claude' | 'openai', queue: queue, status: status, limit: WORKER_PASS_ADOPT_LIMIT },
+				{ service: id.projectId, owner: id.owner, platform: platform as AiPlatformName, queue: queue, status: status, limit: WORKER_PASS_ADOPT_LIMIT },
 				{ maxAgeMs: BG_PROBE_TTL_MS },
 			)).then(function (entry) { return entry.result; }).catch(function () { return null; });
 		};
@@ -1691,9 +1691,9 @@ export class ChatSession {
 			projectId: ctx && ctx.projectId !== undefined ? ctx.projectId : (liveIdent && liveIdent.projectId),
 			owner: ctx && ctx.owner !== undefined ? ctx.owner : (liveIdent && liveIdent.owner),
 		};
-		var platform = ctx && (ctx.platform === 'claude' || ctx.platform === 'openai') ? ctx.platform : (liveIdent && liveIdent.platform);
+		var platform = ctx && isAiPlatform(ctx.platform) ? ctx.platform : (liveIdent && liveIdent.platform);
 		if (!lookup || !itemId || !ident.projectId
-			|| (platform !== 'claude' && platform !== 'openai')) {
+			|| !isAiPlatform(platform)) {
 			return base;
 		}
 
@@ -1717,7 +1717,7 @@ export class ChatSession {
 				settled = true; clearProbes(); reject(err);
 			});
 
-			var fullId = buildHistoryItemFullId(platform as 'claude' | 'openai', ident.projectId, itemId);
+			var fullId = buildHistoryItemFullId(platform as AiPlatformName, ident.projectId, itemId);
 			EARLY_PROBE_SCHEDULE_MS.forEach(function (delay) {
 				timers.push(setTimeout(function () {
 					if (settled) return;
@@ -1882,11 +1882,11 @@ export class ChatSession {
 		}
 		// Pinned values win over the live read, field by field: a caller may know the
 		// platform the turn was sent on without knowing which chat key it belongs to.
-		var pinnedPlatform = ctx && (ctx.platform === 'claude' || ctx.platform === 'openai') ? ctx.platform : undefined;
+		var pinnedPlatform = ctx && isAiPlatform(ctx.platform) ? ctx.platform : undefined;
 		var ident = (pinnedPlatform && ctx && ctx.projectId !== undefined && ctx.owner !== undefined && ctx.ownerKey !== undefined)
 			? null : this.host.getIdentity();
 		var platform = pinnedPlatform || (ident ? ident.platform : undefined);
-		if (platform !== 'claude' && platform !== 'openai') return null;
+		if (!isAiPlatform(platform)) return null;
 		var projectId = ctx && ctx.projectId !== undefined ? ctx.projectId : (ident ? ident.projectId : '');
 		var owner = ctx && ctx.owner !== undefined ? ctx.owner : (ident ? ident.owner : '');
 		var ownerKey = ctx && ctx.ownerKey !== undefined ? ctx.ownerKey : this.getHistoryCacheKey();
@@ -2230,7 +2230,7 @@ export class ChatSession {
 		// another tab stored first its answer is read back and shown (_finalizeAnswer).
 		var item = this._openMap()[st.id];
 		this._finalizeAnswer(st.id, st.finalBody, {
-			ownerKey: st.ownerKey, platform: st.platform as 'claude' | 'openai', projectId: st.projectId, owner: st.owner,
+			ownerKey: st.ownerKey, platform: st.platform as AiPlatformName, projectId: st.projectId, owner: st.owner,
 			queue: item ? item.queue : undefined,
 		});
 	}
@@ -2305,7 +2305,7 @@ export class ChatSession {
 		 *  still reachable), so without this the view cannot tell "not tried yet"
 		 *  from "tried and could not read it" and has to word them the same. */
 		failed: { [id: string]: true };
-		queue: Array<{ id: string; ownerKey: string; platform: 'claude' | 'openai'; projectId: string; owner: string }>;
+		queue: Array<{ id: string; ownerKey: string; platform: AiPlatformName; projectId: string; owner: string }>;
 		running: boolean;
 	};
 
@@ -2493,7 +2493,7 @@ export class ChatSession {
 	 * a recovery that lands after the user has moved on writes into that chat's
 	 * cache, never into whatever list is on screen by then.
 	 */
-	private _scheduleStreamRecovery(ownerKey: string, platform: 'claude' | 'openai', projectId: string, owner: string): void {
+	private _scheduleStreamRecovery(ownerKey: string, platform: AiPlatformName, projectId: string, owner: string): void {
 		if (!streamRecoveryEnabled()) return;
 		var rec = this._rec();
 		var wanted: string[] = [];
@@ -2538,7 +2538,7 @@ export class ChatSession {
 	 * is rendered and the loading flags are cleared - it must never hold up the
 	 * conversation it belongs to.
 	 */
-	scheduleStreamRecovery(ownerKey: string, platform: 'claude' | 'openai', projectId: string, owner: string): void {
+	scheduleStreamRecovery(ownerKey: string, platform: AiPlatformName, projectId: string, owner: string): void {
 		this._scheduleStreamRecovery(ownerKey, platform, projectId, owner);
 	}
 
@@ -2579,11 +2579,11 @@ export class ChatSession {
 	recoverStreamedAnswer(itemId: string): Promise<void> {
 		if (!itemId) return Promise.resolve();
 		var id = this.host.getIdentity();
-		var platform = id && id.platform === 'openai' ? 'openai' : 'claude';
-		return this._readBackStreamedTurn(itemId, this.getHistoryCacheKey(), platform as 'claude' | 'openai', id ? id.projectId : '', id ? id.owner : '', true);
+		var platform = asAiPlatform(id && id.platform);
+		return this._readBackStreamedTurn(itemId, this.getHistoryCacheKey(), platform as AiPlatformName, id ? id.projectId : '', id ? id.owner : '', true);
 	}
 
-	private _readBackStreamedTurn(itemId: string, ownerKey: string, platform: 'claude' | 'openai', projectId: string, owner: string, manual?: boolean): Promise<void> {
+	private _readBackStreamedTurn(itemId: string, ownerKey: string, platform: AiPlatformName, projectId: string, owner: string, manual?: boolean): Promise<void> {
 		var read = resolveForwardRequestStream();
 		if (!read || !itemId) return Promise.resolve();
 		// IN FLIGHT is the only refusal a user-driven retry accepts, and it is about
@@ -2607,7 +2607,7 @@ export class ChatSession {
 		delete this._rec().failed[itemId];
 		this._markRecoveryPhase(itemId, 'active');
 		var self = this;
-		var url = platform === 'openai' ? OPENAI_RESPONSES_API_URL : ANTHROPIC_MESSAGES_API_URL;
+		var url = platformApiUrl(platform);
 		// A parser of its own, fed from seq 0. Deliberately NOT registered in
 		// liveStreams: this turn is over, nothing will paint into it, and a live
 		// stream entry would make _beginLiveStream discard a genuinely live one that
@@ -2733,13 +2733,13 @@ export class ChatSession {
 	 * that came off the row is already stored).
 	 */
 	private _applyRecoveredAnswer(
-		itemId: string, ownerKey: string, platform: 'claude' | 'openai',
+		itemId: string, ownerKey: string, platform: AiPlatformName,
 		projectId: string, owner: string, body: any, store: boolean, degraded?: boolean,
 	): void {
 		var text = '';
 		var isErr = isErrorResponseBody(body);
 		if (body != null && !isErr) {
-			text = ((platform === 'openai' ? extractOpenAIText(body) : extractClaudeText(body)) || '').trim();
+			text = ((isResponsesPlatform(platform) ? extractOpenAIText(body) : extractClaudeText(body)) || '').trim();
 		}
 		if (!text && !isErr) {
 			if (degraded) {
@@ -2983,7 +2983,7 @@ export class ChatSession {
 		if (!lookup || !itemIds || !itemIds.length) return Promise.resolve();
 		var id = this.host.getIdentity();
 		var platform = id.platform;
-		if (!id.projectId || (platform !== 'claude' && platform !== 'openai')) return Promise.resolve();
+		if (!id.projectId || !isAiPlatform(platform)) return Promise.resolve();
 		var chatKey = this.getHistoryCacheKey();
 		if (!chatKey) return Promise.resolve();
 		var jobs = itemIds.map(function (itemId) {
@@ -2992,11 +2992,11 @@ export class ChatSession {
 			var inflightKey = chatKey + '|' + itemId;
 			if (already || self._hydratingItems[inflightKey]) return Promise.resolve();
 			self._hydratingItems[inflightKey] = true;
-			return Promise.resolve(lookup(buildHistoryItemFullId(platform as 'claude' | 'openai', id.projectId, itemId), id.projectId, id.owner)).then(function (body: any) {
+			return Promise.resolve(lookup(buildHistoryItemFullId(platform as AiPlatformName, id.projectId, itemId), id.projectId, id.owner)).then(function (body: any) {
 				// Chat may have switched while the lookup flew; the memo is
 				// per-chat so record under the key we started with, and only
 				// touch the live list if it is still that chat's.
-				var text = ((platform === 'openai' ? extractOpenAIText(body) : extractClaudeText(body)) || '').trim();
+				var text = ((isResponsesPlatform(platform) ? extractOpenAIText(body) : extractClaudeText(body)) || '').trim();
 				if (text.indexOf(INDEXING_COMPLETE_MARKER) !== -1) text = text.split(INDEXING_COMPLETE_MARKER).join('').trim();
 				if (!self._hydratedBodies[chatKey]) self._hydratedBodies[chatKey] = {};
 				self._hydratedBodies[chatKey][itemId] = text;
@@ -3207,16 +3207,16 @@ export class ChatSession {
 		var state: OpenItemState = init.state === 'running' ? 'running' : 'queued';
 		var cur = map[itemId];
 		if (!cur) {
-			var plat = init.platform === 'openai' ? 'openai' : 'claude';
-			if (init.platform !== 'claude' && init.platform !== 'openai') {
+			var plat = asAiPlatform(init.platform);
+			if (!isAiPlatform(init.platform)) {
 				var live = this.host.getIdentity();
-				plat = live && live.platform === 'openai' ? 'openai' : 'claude';
+				plat = asAiPlatform(live && live.platform);
 			}
 			map[itemId] = {
 				ownerKey: init.ownerKey || '',
 				projectId: init.projectId || '',
 				owner: init.owner || '',
-				platform: plat as 'claude' | 'openai',
+				platform: plat as AiPlatformName,
 				queue: init.queue,
 				kind: init.kind === 'indexing' ? 'indexing' : 'chat',
 				state: state,
@@ -3271,16 +3271,16 @@ export class ChatSession {
 	}
 
 	/** The identity a settle uses: the caller's, then the pinned one, then the live one. */
-	private _settleIdentity(itemId: string, ctx?: TerminalContext): { ownerKey: string; platform: 'claude' | 'openai'; projectId: string; owner: string } {
+	private _settleIdentity(itemId: string, ctx?: TerminalContext): { ownerKey: string; platform: AiPlatformName; projectId: string; owner: string } {
 		var c = ctx || {};
 		var pin = this._openMap()[itemId];
 		var live: any = null;
 		var liveId = function (this: ChatSession) { if (!live) live = this.host.getIdentity() || {}; return live; };
 		var ownerKey = c.ownerKey !== undefined && c.ownerKey !== '' ? c.ownerKey : (pin && pin.ownerKey ? pin.ownerKey : this.getHistoryCacheKey());
-		var platform: any = (c.platform === 'claude' || c.platform === 'openai') ? c.platform : (pin ? pin.platform : liveId.call(this).platform);
+		var platform: any = isAiPlatform(c.platform) ? c.platform : (pin ? pin.platform : liveId.call(this).platform);
 		var projectId = c.projectId !== undefined ? c.projectId : (pin && pin.projectId ? pin.projectId : liveId.call(this).projectId);
 		var owner = c.owner !== undefined ? c.owner : (pin && pin.owner ? pin.owner : liveId.call(this).owner);
-		return { ownerKey: ownerKey || '', platform: platform === 'openai' ? 'openai' : 'claude', projectId: projectId || '', owner: owner || '' };
+		return { ownerKey: ownerKey || '', platform: asAiPlatform(platform), projectId: projectId || '', owner: owner || '' };
 	}
 
 	/**
@@ -3321,8 +3321,8 @@ export class ChatSession {
 
 	/** Hand a settled provider answer to the host (ChatHost.onProviderAnswer), whichever
 	 *  path read it. Optional, and never in the way of the settle. */
-	private _noteProviderAnswer(who: { projectId: string; platform: 'claude' | 'openai' }, result: any): void {
-		if (!who || !who.projectId || (who.platform !== 'claude' && who.platform !== 'openai')) return;
+	private _noteProviderAnswer(who: { projectId: string; platform: AiPlatformName }, result: any): void {
+		if (!who || !who.projectId || !isAiPlatform(who.platform)) return;
 		var hook: any;
 		try { hook = this.host && (this.host as any).onProviderAnswer; } catch (e) { hook = undefined; }
 		if (typeof hook !== 'function') return;
@@ -3361,7 +3361,7 @@ export class ChatSession {
 	 * The shared core: settle the item with id `itemId` inside `list`, by id only.
 	 * Returns what happened and, for a reply to type out, where and from what.
 	 */
-	private _settleInList(list: ChatMessage[], itemId: string, result: any, who: { ownerKey: string; platform: 'claude' | 'openai'; projectId: string }, c: TerminalContext, mayType: boolean): { outcome: 'applied' | 'settled' | 'missing'; idx: number; isBg: boolean; typed: boolean; text: string; lid?: string; painted: string } {
+	private _settleInList(list: ChatMessage[], itemId: string, result: any, who: { ownerKey: string; platform: AiPlatformName; projectId: string }, c: TerminalContext, mayType: boolean): { outcome: 'applied' | 'settled' | 'missing'; idx: number; isBg: boolean; typed: boolean; text: string; lid?: string; painted: string } {
 		var none = { outcome: 'missing' as 'applied' | 'settled' | 'missing', idx: -1, isBg: false, typed: false, text: '', painted: '' };
 		var aIdx = -1, settledIdx = -1, uIdx = -1;
 		for (var i = 0; i < list.length; i++) {
@@ -3395,7 +3395,7 @@ export class ChatSession {
 		var isErr = isErrorResponseBody(result);
 		var platform = who.platform;
 		var answer = isErr ? getErrorMessage(result)
-			: ((platform === 'openai' ? extractOpenAIText(result) : extractClaudeText(result)) || '').trim();
+			: ((isResponsesPlatform(platform) ? extractOpenAIText(result) : extractClaudeText(result)) || '').trim();
 		// The completion marker is recorded as a fact and hidden from an INDEXING pass's
 		// summary only; an ordinary reply that mentions the token keeps its own words.
 		var reportedComplete = isBg && !isErr && !!answer && answer.indexOf(INDEXING_COMPLETE_MARKER) !== -1;
@@ -3449,7 +3449,7 @@ export class ChatSession {
 		return { outcome: 'applied', idx: idx, isBg: isBg, typed: typed, text: text, lid: lid, painted: painted };
 	}
 
-	private _applyTerminalOnScreen(itemId: string, result: any, who: { ownerKey: string; platform: 'claude' | 'openai'; projectId: string }, c: TerminalContext): 'applied' | 'settled' | 'missing' {
+	private _applyTerminalOnScreen(itemId: string, result: any, who: { ownerKey: string; platform: AiPlatformName; projectId: string }, c: TerminalContext): 'applied' | 'settled' | 'missing' {
 		var self = this;
 		var r = this._settleInList(this.state.messages, itemId, result, who, c, true);
 		if (r.outcome !== 'applied') return r.outcome;
@@ -3493,7 +3493,7 @@ export class ChatSession {
 
 	/** The same settle for a chat that is not on screen: made in its history cache,
 	 *  which is what the next visit renders. Never typed. */
-	private _applyTerminalToCache(itemId: string, result: any, who: { ownerKey: string; platform: 'claude' | 'openai'; projectId: string }, c: TerminalContext): 'applied' | 'settled' | 'missing' {
+	private _applyTerminalToCache(itemId: string, result: any, who: { ownerKey: string; platform: AiPlatformName; projectId: string }, c: TerminalContext): 'applied' | 'settled' | 'missing' {
 		var key = who.ownerKey;
 		var existing = key ? this.aiChatHistoryCache[key] : undefined;
 		if (!existing) return 'missing';
@@ -3530,7 +3530,7 @@ export class ChatSession {
 	 * store. A live stream that is still being fed settles it itself; otherwise the
 	 * chunks are read back by id, and the read's apply goes through the funnel.
 	 */
-	private _readBackSettledStream(itemId: string, who: { ownerKey: string; platform: 'claude' | 'openai'; projectId: string; owner: string }): void {
+	private _readBackSettledStream(itemId: string, who: { ownerKey: string; platform: AiPlatformName; projectId: string; owner: string }): void {
 		var st = this.liveStreams[itemId];
 		if (st && st.fed && !st.ended) return;
 		if (st) this._closeLiveStream(st, false);
@@ -3693,7 +3693,7 @@ export class ChatSession {
 	/** A provider body (or error) read as the reply it renders as. */
 	private _replyFromBody(body: any, platform: string): ChatMessage {
 		if (isErrorResponseBody(body)) return { role: 'assistant', content: getErrorMessage(body), isError: true };
-		var text = ((platform === 'openai' ? extractOpenAIText(body) : extractClaudeText(body)) || '').trim();
+		var text = ((isResponsesPlatform(platform) ? extractOpenAIText(body) : extractClaudeText(body)) || '').trim();
 		var reply: ChatMessage = { role: 'assistant', content: text || NO_TEXT_RESPONSE };
 		var note = extractRetrievalNote(body, text);
 		if (note) reply._retrieval = note;
@@ -3724,6 +3724,9 @@ export class ChatSession {
 		// The tool-listing key's user half comes from the same live read, because the
 		// listing belongs to whoever the MCP endpoint authenticates as on THIS send.
 		if (turn) turn.userId = liveId.anonymous ? '' : (liveId.userId || '');
+		if (platform === 'gemini' || platform === 'grok') {
+			return callWirePlatformWithPublicMcp(platform, prompt, projectId, owner, messages, system, model, userId, extractContent, fileUrls, mcpScope, turn);
+		}
 		return platform === 'openai'
 			? callOpenAIWithPublicMcp(prompt, projectId, owner, messages, system, model, userId, extractContent, fileUrls, undefined, undefined, mcpScope, turn)
 			: callClaudeWithPublicMcp(prompt, projectId, owner, messages, system, model, userId, extractContent, fileUrls, undefined, undefined, mcpScope, turn);
@@ -3966,7 +3969,7 @@ export class ChatSession {
 			if (turn && turn.cref && isTransportFailure(err) && !isNotExistsError(err) && reconcilerReadsEnabled()) {
 				self._recAddPendingSend({
 					cref: turn.cref, key: params.key, userLid: params.userLid, placeholderLid: params.placeholderLid,
-					projectId: params.projectId, owner: params.owner, platform: params.aiPlatform === 'openai' ? 'openai' : 'claude',
+					projectId: params.projectId, owner: params.owner, platform: asAiPlatform(params.aiPlatform),
 					queue: params.userId || params.projectId, watermark: watermark, params: params,
 				});
 				return { error: err, cref: turn.cref, pending: true };
@@ -4134,7 +4137,7 @@ export class ChatSession {
 		var self = this;
 		var svcId = identity && identity.projectId;
 		var platform = identity && identity.platform;
-		if (!svcId || (platform !== 'claude' && platform !== 'openai')) return Promise.resolve('skipped' as const);
+		if (!svcId || !isAiPlatform(platform)) return Promise.resolve('skipped' as const);
 		var ident: IndexQueueIdentity = { projectId: svcId, owner: identity.owner, platform: platform, userId: identity.userId };
 		var startedAt = nowMs();
 		var deadline = startedAt + INDEXING_DRAIN_TIMEOUT_MS;
@@ -4614,7 +4617,7 @@ export class ChatSession {
 		if (!msg || msg._cancelling) return;
 		var serverId = msg._serverItemId;
 		var platform = id.platform;
-		if (platform !== 'claude' && platform !== 'openai') return;
+		if (!isAiPlatform(platform)) return;
 		if (!serverId || msg.isSendingToServer) {
 			// No server id yet. The live bubble decides (the view may hold a copy from a
 			// moment before the ack): acked, it takes the path below; staged (its files
@@ -4632,7 +4635,7 @@ export class ChatSession {
 			msg = live;
 			serverId = live._serverItemId;
 		}
-		var url = platform === 'claude' ? ANTHROPIC_MESSAGES_API_URL : OPENAI_RESPONSES_API_URL;
+		var url = platformApiUrl(platform);
 		var queueBase = id.userId || id.projectId;
 		var queue = (msg.isBackgroundTask || msg._useBgQueue) ? bgIndexingQueueName(queueBase) : queueBase;
 		// `idx` is the index the VIEW rendered this bubble at, and the list can have
@@ -4798,7 +4801,7 @@ export class ChatSession {
 		if (msg.role !== 'assistant' || !msg.isPending || msg.isBackgroundTask) return;
 		var id = this.host.getIdentity();
 		var platform = id.platform;
-		if (platform !== 'claude' && platform !== 'openai') return;
+		if (!isAiPlatform(platform)) return;
 		var serverId = msg._serverItemId;
 		if (!serverId) {
 			// Before the ack. The view may have rendered a copy from a moment before the
@@ -4851,9 +4854,9 @@ export class ChatSession {
 	 * `unmark` runs when the row was not removed (it had already finished, so its answer
 	 * comes through the poll: errMsg undefined) or the cancel failed (errMsg set).
 	 */
-	private _sendReplyCancel(serverId: string, ctx: { platform: 'claude' | 'openai'; projectId: string; owner: string; queue: string; ownerKey?: string }, unmark: (errMsg?: string) => void): void {
+	private _sendReplyCancel(serverId: string, ctx: { platform: AiPlatformName; projectId: string; owner: string; queue: string; ownerKey?: string }, unmark: (errMsg?: string) => void): void {
 		var self = this;
-		var url = ctx.platform === 'claude' ? ANTHROPIC_MESSAGES_API_URL : OPENAI_RESPONSES_API_URL;
+		var url = platformApiUrl(ctx.platform);
 		Promise.resolve(this.host.cancelRequest({
 			url: url, method: 'POST', id: serverId, queue: ctx.queue, service: ctx.projectId, owner: ctx.owner,
 		})).then(function (result: any) {
@@ -4913,7 +4916,7 @@ export class ChatSession {
 	/** Carry out a pre-ack cancel click now that the turn has its server id. */
 	private _cancelAfterAck(itemId: string, kind: 'reply' | 'queued', ctx: { key: string; placeholderLid?: string; userLid?: string; platform: string; projectId: string; owner: string; queue: string }): void {
 		var self = this;
-		var platform: 'claude' | 'openai' = ctx.platform === 'openai' ? 'openai' : 'claude';
+		var platform: AiPlatformName = asAiPlatform(ctx.platform);
 		if (kind === 'queued') {
 			this._sendQueuedCancel(itemId, {
 				platform: platform, projectId: ctx.projectId, owner: ctx.owner, queue: ctx.queue, ownerKey: ctx.key,
@@ -5064,9 +5067,9 @@ export class ChatSession {
 	 * the next queued turn may run. Not removed (it had already started) or failed:
 	 * `unmark` shows why, as cancelQueuedMessage does, and the turn carries on.
 	 */
-	private _sendQueuedCancel(serverId: string, ctx: { platform: 'claude' | 'openai'; projectId: string; owner: string; queue: string; ownerKey?: string }, unmark: (errMsg: string) => void): void {
+	private _sendQueuedCancel(serverId: string, ctx: { platform: AiPlatformName; projectId: string; owner: string; queue: string; ownerKey?: string }, unmark: (errMsg: string) => void): void {
 		var self = this;
-		var url = ctx.platform === 'claude' ? ANTHROPIC_MESSAGES_API_URL : OPENAI_RESPONSES_API_URL;
+		var url = platformApiUrl(ctx.platform);
 		Promise.resolve(this.host.cancelRequest({
 			url: url, method: 'POST', id: serverId, queue: ctx.queue, service: ctx.projectId, owner: ctx.owner,
 		})).then(function (result: any) {
@@ -5767,7 +5770,7 @@ export class ChatSession {
 		for (var i = 0; i < q.length; i++) {
 			var e = q[i];
 			if (!e || !e.id || !e.storagePath || !e.projectId || !e.identity) continue;
-			if (e.platform !== 'claude' && e.platform !== 'openai') continue;
+			if (!isAiPlatform(e.platform)) continue;
 			// Its chain ended already (the entry leaves bgTaskQueue a moment later).
 			if (this._chainEnded && this._chainEnded[e.id]) continue;
 			if (this._isWorkerDrivenIndexing(e.filename, e.mime)) continue;
@@ -5844,7 +5847,7 @@ export class ChatSession {
 			var rec: KeptChain | null = null;
 			try { rec = JSON.parse(ls.getItem(keys[j]) || 'null'); } catch (e) { rec = null; }
 			var ok = !!rec && typeof rec.id === 'string' && !!rec.projectId && !!rec.storagePath && !!rec.identity
-				&& (rec.platform === 'claude' || rec.platform === 'openai') && typeof rec.at === 'number';
+				&& isAiPlatform(rec.platform) && typeof rec.at === 'number';
 			if (!ok || Date.now() - rec!.at > CHAIN_STORE_TTL_MS) {
 				try { ls.removeItem(keys[j]); } catch (e) { /* ignore */ }
 				continue;
@@ -6188,7 +6191,7 @@ export class ChatSession {
 	private _iqIdentity(w: IndexQueueWatch): IndexQueueIdentity | null {
 		var ident: IndexQueueIdentity | null = null;
 		try { ident = w.opts.identity(); } catch (e) { ident = null; }
-		if (!ident || !ident.projectId || (ident.platform !== 'claude' && ident.platform !== 'openai')) return null;
+		if (!ident || !ident.projectId || !isAiPlatform(ident.platform)) return null;
 		return ident;
 	}
 
@@ -6444,7 +6447,7 @@ export class ChatSession {
 		var read = resolveForwardRequestStream();
 		if (!read) return;
 		var self = this;
-		var url = item.platform === 'openai' ? OPENAI_RESPONSES_API_URL : ANTHROPIC_MESSAGES_API_URL;
+		var url = platformApiUrl(item.platform);
 		var source = {
 			poll: function (o: any) {
 				return read!(itemId, {
@@ -6623,13 +6626,13 @@ export class ChatSession {
 		// background queue, and listing only the main queue for it would never show its
 		// row, so it would say "Not sent. Retry?" while it was queued all along (and a
 		// Retry would send it twice).
-		type Chat = { key: string; projectId: string; owner: string; platform: 'claude' | 'openai'; queue: string };
+		type Chat = { key: string; projectId: string; owner: string; platform: AiPlatformName; queue: string };
 		var chats: { [k: string]: Chat } = {};
 		var chatId = function (key: string, queue: string) { return key + '\u0000' + queue; };
 		if (req.isReturn && this._viewMounted()) {
 			var id: ChatIdentity | null = null;
 			try { id = this.host.getIdentity(); } catch (e) { id = null; }
-			if (id && id.projectId && (id.platform === 'claude' || id.platform === 'openai')) {
+			if (id && id.projectId && isAiPlatform(id.platform)) {
 				var key = this.getHistoryCacheKey();
 				var q0 = id.userId || id.projectId;
 				chats[chatId(key, q0)] = { key: key, projectId: id.projectId, owner: id.owner, platform: id.platform, queue: q0 };
@@ -6663,7 +6666,7 @@ export class ChatSession {
 		})).then(function () { });
 	}
 
-	private _recApplyDiscovery(c: { key: string; projectId: string; owner: string; platform: 'claude' | 'openai'; queue: string }, res: any, mine: PendingSend[], known?: string, after?: string): void {
+	private _recApplyDiscovery(c: { key: string; projectId: string; owner: string; platform: AiPlatformName; queue: string }, res: any, mine: PendingSend[], known?: string, after?: string): void {
 		var list: any[] = res && Array.isArray(res.list) ? res.list : [];
 		var complete = !res || res.endOfList !== false;
 		// The listing reads newest first and keeps only rows past `after`, so a page can
@@ -6809,7 +6812,7 @@ export class ChatSession {
 		if (!this._viewMounted() || this.isPollingPaused()) return;
 		var id: ChatIdentity | null = null;
 		try { id = this.host.getIdentity(); } catch (e) { id = null; }
-		if (!id || !id.projectId || (id.platform !== 'claude' && id.platform !== 'openai')) return;
+		if (!id || !id.projectId || !isAiPlatform(id.platform)) return;
 		var gap = statusPushLive() ? STATUS_PUSH_ADOPT_TICK_MS : ADOPT_TICK_MS;
 		var due = req.isReturn || !!req.triggers.frame || nowMs() - this._recAdoptAt >= gap;
 		var runs = this.openFileRuns(id.projectId).length > 0;
@@ -7280,11 +7283,11 @@ export class ChatSession {
 	 * in the tab that holds the settle lock. When another tab stored one first ("exists"),
 	 * the stored one is read back and shown instead.
 	 */
-	private _finalizeAnswer(itemId: string, body: any, who: { ownerKey: string; platform: 'claude' | 'openai'; projectId: string; owner: string; queue?: string }): void {
+	private _finalizeAnswer(itemId: string, body: any, who: { ownerKey: string; platform: AiPlatformName; projectId: string; owner: string; queue?: string }): void {
 		var fin = resolveForwardRequestFinalize();
 		if (!fin || body == null) return;
 		var self = this;
-		var url = who.platform === 'openai' ? OPENAI_RESPONSES_API_URL : ANTHROPIC_MESSAGES_API_URL;
+		var url = platformApiUrl(who.platform);
 		runSettleSideEffect(who.projectId, queueNameOf(who.queue), 'fin:' + who.projectId + ':' + itemId, function () {
 			return Promise.resolve(fin(itemId, body, { url: url, method: 'POST', service: who.projectId, owner: who.owner, ifAbsent: true }))
 				.then(function (res: any) {
@@ -7300,7 +7303,7 @@ export class ChatSession {
 	}
 
 	/** Another tab stored this turn's answer first: show the stored one. */
-	private _readStoredAnswer(itemId: string, who: { ownerKey: string; platform: 'claude' | 'openai'; projectId: string; owner: string }): void {
+	private _readStoredAnswer(itemId: string, who: { ownerKey: string; platform: AiPlatformName; projectId: string; owner: string }): void {
 		var read = resolveForwardRequestRead();
 		if (!read) return;
 		var self = this;
@@ -7431,7 +7434,7 @@ export class ChatSession {
 	applyHistoryItemResolution(itemId: string, response: any, platform: string, ctx?: TerminalContext): void {
 		this.historyItemPolls.delete(itemId);
 		var c: TerminalContext = Object.assign({}, ctx || {});
-		if (c.platform !== 'claude' && c.platform !== 'openai') c.platform = platform;
+		if (!isAiPlatform(c.platform)) c.platform = platform;
 		this.applyTerminal(itemId, response, c);
 	}
 
@@ -7759,7 +7762,7 @@ export class ChatSession {
 		}
 		var id = this.host.getIdentity();
 		var platform = id.platform;
-		if (!id.projectId || (platform !== 'claude' && platform !== 'openai')) return false;
+		if (!id.projectId || !isAiPlatform(platform)) return false;
 		var text = typeof item.request_text === 'string' && item.request_text
 			? item.request_text
 			: extractLastUserTextFromRequest(item.request_body);
@@ -7865,7 +7868,7 @@ export class ChatSession {
 		var id = this.host.getIdentity();
 		var platform = id.platform;
 		if (!storagePath || typeof list !== 'function' || typeof lookup !== 'function') return Promise.resolve();
-		if (!id.projectId || (platform !== 'claude' && platform !== 'openai')) return Promise.resolve();
+		if (!id.projectId || !isAiPlatform(platform)) return Promise.resolve();
 		if (!this.state.passPaging) this.state.passPaging = {};
 		var paging = this.state.passPaging[storagePath];
 		if (paging && (paging.loading || paging.done)) return Promise.resolve();
@@ -7911,7 +7914,7 @@ export class ChatSession {
 				next++;
 			}
 			return Promise.all(page.map(function (rid) {
-				return Promise.resolve(lookup!(buildHistoryItemFullId(platform as 'claude' | 'openai', svcId, rid), svcId, owner))
+				return Promise.resolve(lookup!(buildHistoryItemFullId(platform as AiPlatformName, svcId, rid), svcId, owner))
 					.then(function (body: any) { return { rid: rid, body: body, err: null as any }; },
 						function (err: any) { return { rid: rid, body: null, err: err }; });
 			})).then(function (got) {
@@ -7954,7 +7957,7 @@ export class ChatSession {
 					} else if (isErrorResponseBody(body)) {
 						reply = { role: 'assistant', content: getErrorMessage(body), isError: true, isBackgroundTask: true, _serverItemId: r.rid };
 					} else {
-						var text = ((platform === 'openai' ? extractOpenAIText(body) : extractClaudeText(body)) || '').trim();
+						var text = ((isResponsesPlatform(platform) ? extractOpenAIText(body) : extractClaudeText(body)) || '').trim();
 						var complete = text.indexOf(INDEXING_COMPLETE_MARKER) !== -1;
 						if (complete) text = text.split(INDEXING_COMPLETE_MARKER).join('').trim();
 						reply = { role: 'assistant', content: text || EMPTY_INDEXING_REPLY, isBackgroundTask: true, _serverItemId: r.rid };
@@ -8063,7 +8066,7 @@ export class ChatSession {
 		return p ? { saved: p.saved, total: p.total } : null;
 	}
 
-	private _noteLiveLook(svcId: string, platform: 'claude' | 'openai', results: any[]): void {
+	private _noteLiveLook(svcId: string, platform: AiPlatformName, results: any[]): void {
 		var ids: { [id: string]: true } = {};
 		var complete = true;
 		for (var r = 0; r < results.length; r++) {
@@ -8115,7 +8118,7 @@ export class ChatSession {
 		if (typeof lookup !== 'function') return;
 		var id = this.host.getIdentity();
 		var platform = id.platform;
-		if (!id.projectId || (platform !== 'claude' && platform !== 'openai')) return;
+		if (!id.projectId || !isAiPlatform(platform)) return;
 		if (this.isPollingPaused() || !this.host.isViewMounted()) return;
 		var svcId = id.projectId, owner = id.owner;
 		var waiting: BgTaskEntry[] = [];
@@ -8127,7 +8130,7 @@ export class ChatSession {
 		var queue = bgIndexingQueueName(id.userId, svcId);
 		var ask = function (status: 'resolved' | 'failed') {
 			return Promise.resolve(getChatHistory(
-				{ service: svcId, owner: owner, platform: platform as 'claude' | 'openai', queue: queue, status: status, queue_exact: true, compact: true },
+				{ service: svcId, owner: owner, platform: platform as AiPlatformName, queue: queue, status: status, queue_exact: true, compact: true },
 				{ limit: WORKER_PASS_ADOPT_LIMIT, fetchMore: false },
 			)).then(function (res: any) { return res && Array.isArray(res.list) ? res.list : []; })
 				.catch(function () { return []; });
@@ -8153,14 +8156,14 @@ export class ChatSession {
 				var leftQueue = !row2 && lookUsable && !look!.ids[entry.id]
 					&& typeof entry.adoptedAt === 'number' && entry.adoptedAt < look!.at;
 				if (!row2 && !leftQueue) continue;
-				self._settleListedEntry(entry, platform as 'claude' | 'openai', lookup,
+				self._settleListedEntry(entry, platform as AiPlatformName, lookup,
 					row2 && typeof row2.executed === 'number' && row2.executed > 0 ? row2.executed : undefined);
 			}
 		}, function () { self._listingLookInflight = false; });
 	}
 
 	/** One by-id read of a by-listing pass, then the shared settle. */
-	private _settleListedEntry(entry: BgTaskEntry, platform: 'claude' | 'openai', lookup: (fullId: string, service: string, owner: string) => Promise<any>, executedAt: number | undefined): void {
+	private _settleListedEntry(entry: BgTaskEntry, platform: AiPlatformName, lookup: (fullId: string, service: string, owner: string) => Promise<any>, executedAt: number | undefined): void {
 		var self = this;
 		// The owner pinned on the entry; the live one only for an entry pushed without it.
 		var owner = entry.owner !== undefined ? entry.owner
@@ -8190,7 +8193,7 @@ export class ChatSession {
 		if (this._adoptingWorkerPasses) return;
 		var id = this.host.getIdentity();
 		var platform = id.platform;
-		if (!id.projectId || (platform !== 'claude' && platform !== 'openai')) return;
+		if (!id.projectId || !isAiPlatform(platform)) return;
 		if (this.isPollingPaused() || !this.host.isViewMounted()) return;
 		var svcId = id.projectId, owner = id.owner;
 		var queue = bgIndexingQueueName(id.userId, id.projectId);
@@ -8200,7 +8203,7 @@ export class ChatSession {
 		// db-files page's badge probe) from re-asking seconds later.
 		var ask = function (status: 'pending' | 'running') {
 			return Promise.resolve(probeBgQueue(
-				{ service: svcId, owner: owner, platform: platform as 'claude' | 'openai', queue: queue, status: status, limit: WORKER_PASS_ADOPT_LIMIT },
+				{ service: svcId, owner: owner, platform: platform as AiPlatformName, queue: queue, status: status, limit: WORKER_PASS_ADOPT_LIMIT },
 				{ maxAgeMs: 0 },
 			)).then(function (entry) { return entry.result; }).catch(function () { return null; });
 		};
@@ -8221,7 +8224,7 @@ export class ChatSession {
 			// answered, which reads as finished. Not knowing is the honest state.
 			if (results[0] !== null && results[1] !== null) {
 				self._recordLiveIndexKeys(results);
-				self._noteLiveLook(svcId, platform as 'claude' | 'openai', results);
+				self._noteLiveLook(svcId, platform as AiPlatformName, results);
 				// A file the queue still works on keeps being looked at until it leaves the
 				// queue, even when this page tracks none of its passes (a reload, or a run
 				// started elsewhere): its row is drawn from the look, and a look nobody
@@ -8247,7 +8250,7 @@ export class ChatSession {
 				return x < y ? -1 : x > y ? 1 : 0;
 			});
 			for (var fi = 0; fi < found.length; fi++) {
-				if (self._adoptWorkerIndexingItem(found[fi], svcId, platform as 'claude' | 'openai')) adoptedIds.push(found[fi].id);
+				if (self._adoptWorkerIndexingItem(found[fi], svcId, platform as AiPlatformName)) adoptedIds.push(found[fi].id);
 			}
 			if (adoptedIds.length) {
 				self.drainBgTaskQueue();
@@ -8361,7 +8364,7 @@ export class ChatSession {
 
 	/** One live bg-queue item -> a BgTaskEntry, if it is an indexing pass this
 	 *  client is not already tracking. Returns whether it was adopted. */
-	private _adoptWorkerIndexingItem(item: any, svcId: string, platform: 'claude' | 'openai'): boolean {
+	private _adoptWorkerIndexingItem(item: any, svcId: string, platform: AiPlatformName): boolean {
 		if (!item || typeof item.id !== 'string' || !item.id) return false;
 		if (item.status !== 'pending' && item.status !== 'running') return false;
 		if (typeof item.poll !== 'function') return false;
@@ -8437,8 +8440,8 @@ export class ChatSession {
 	 *  cancelQueuedMessage, which drives one, has nothing to act on). */
 	private _cancelServerItem(serverId: string): void {
 		var id = this.host.getIdentity();
-		if (!serverId || (id.platform !== 'claude' && id.platform !== 'openai')) return;
-		var url = id.platform === 'claude' ? ANTHROPIC_MESSAGES_API_URL : OPENAI_RESPONSES_API_URL;
+		if (!serverId || !isAiPlatform(id.platform)) return;
+		var url = platformApiUrl(id.platform);
 		Promise.resolve(this.host.cancelRequest({
 			url: url, method: 'POST', id: serverId,
 			queue: bgIndexingQueueName(id.userId, id.projectId),
@@ -8637,7 +8640,7 @@ export class ChatSession {
 	 * resume/chain follow-up, the failure bubble and run record, and the queue entry's removal.
 	 * A stopped poll (isPollStopped) leaves the bubble and the entry as they were.
 	 */
-	private _settleBgOutcome(entry: BgTaskEntry, plat: 'claude' | 'openai', outcome: Promise<any>, getExecutedAt: () => number | undefined): Promise<void> {
+	private _settleBgOutcome(entry: BgTaskEntry, plat: AiPlatformName, outcome: Promise<any>, getExecutedAt: () => number | undefined): Promise<void> {
 		var self = this;
 		var capturedId = entry.id, capturedPlat = plat;
 		var capturedEntry = entry;
@@ -8889,7 +8892,7 @@ export class ChatSession {
 				this._flipRunRecord(entry, 'error', this._runErrorText(response));
 				endOfClientChain(); return;
 			}
-			var answer = (platform === 'openai' ? extractOpenAIText(response) : extractClaudeText(response)) || '';
+			var answer = (isResponsesPlatform(platform) ? extractOpenAIText(response) : extractClaudeText(response)) || '';
 			if (answer.indexOf(INDEXING_COMPLETE_MARKER) !== -1) {
 				// Client-driven chain, and the model's reply carried the
 				// completion token — the same signal the worker requires before
@@ -8941,7 +8944,7 @@ export class ChatSession {
 	 */
 	private _sendNextIndexingPass(entry: BgTaskEntry, id: ChatIdentity, pass: number, attempt: number): void {
 		var self = this;
-		var platform: 'claude' | 'openai' = id.platform === 'openai' ? 'openai' : 'claude';
+		var platform: AiPlatformName = asAiPlatform(id.platform);
 		var canLook = this._recNewMode() && crefSupported();
 		var cref = canLook ? newClientRef() : undefined;
 		var queue = bgIndexingQueueName(id.userId || id.projectId, id.projectId);
@@ -9057,7 +9060,7 @@ export class ChatSession {
 		// A first page replaces the messages, and with them any steps loaded into rows.
 		if (!fetchMore) this.state.passPaging = {};
 		this.host.notify(); // surface "Fetching history..." while it loads
-		var platform = id.platform as 'claude' | 'openai';
+		var platform = id.platform as AiPlatformName;
 		var projectId = id.projectId, owner = id.owner;
 		var options: any = { fetchMore: fetchMore };
 		if (fetchMore && this.state.historyStartKeyHistory.length) options.startKeyHistory = this.state.historyStartKeyHistory.slice();
@@ -9999,7 +10002,7 @@ export class ChatSession {
 					// Tracked so a chat waiting on awaitIndexingDrained cannot be sent
 					// in the window between this call and the queue accepting it.
 					return self.trackIndexDispatch(notifyAgentSaveAttachment({
-						platform: id.platform as 'claude' | 'openai',
+						platform: id.platform as AiPlatformName,
 						model: id.model,
 						service: id.projectId,
 						publicProjectId: id.publicProjectId,
@@ -10016,7 +10019,7 @@ export class ChatSession {
 					}).then(function (ack: any) {
 						if (ack && typeof ack.id === 'string') {
 							self.bgTaskQueue.push({
-								projectId: id.projectId, platform: id.platform as 'claude' | 'openai', id: ack.id,
+								projectId: id.projectId, platform: id.platform as AiPlatformName, id: ack.id,
 								identity: Object.assign({}, id), owner: id.owner,
 								filename: member.file.name,
 								storagePath: member.storagePath,

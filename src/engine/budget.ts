@@ -10,7 +10,7 @@ import {
 	type RetrievalNote,
 } from './retrieval_memory';
 
-export var CONTEXT_WINDOW_DEFAULT: Record<string, number> = { claude: 200000, openai: 128000 };
+export var CONTEXT_WINDOW_DEFAULT: Record<string, number> = { claude: 200000, openai: 128000, gemini: 1000000, grok: 500000 };
 // Exact model ids first, then family keys (see getModelContextWindow: a suffixed
 // id falls back to its family rather than to the platform default). Claude
 // figures come from Anthropic's published model table; `max_input_tokens` from
@@ -40,6 +40,8 @@ export var CONTEXT_WINDOW_BY_MODEL: Record<string, number> = {
 	'gpt-5.5': 1000000, 'gpt-5.4': 1050000,
 	'gpt-5.4-mini': 400000, 'gpt-5.4-nano': 400000,
 	'gpt-4.1': 1040000, 'gpt-4o': 128000, 'o1': 200000, 'o1-pro': 200000,
+	// gemini, grok
+	'gemini-3.5-flash-lite': 1048576, 'gemini-4-hydrogen': 1048576, 'grok-4.3': 1000000, 'grok-4.5': 500000, 'grok-4.6': 500000, 'grok-4.7': 500000,
 	// family keys
 	'claude-fable': 1000000, 'claude-opus': 1000000, 'claude-sonnet': 1000000,
 	'claude-haiku': 200000, 'gpt-6.1': 1050000, 'gpt-6': 1050000, 'gpt-5.6': 1050000, 'gpt-5': 128000,
@@ -85,6 +87,8 @@ export var MAX_OUTPUT_BY_MODEL: Record<string, number> = {
 	'gpt-5.5': 128000, 'gpt-5.4': 128000,
 	'gpt-5.4-mini': 128000, 'gpt-5.4-nano': 128000,
 	'gpt-4.1': 16000, 'gpt-4o': 4000, 'o1': 100000, 'o1-pro': 100000,
+	// gemini, grok
+	'gemini-3.5-flash-lite': 65536, 'gemini-4-hydrogen': 65536, 'grok-4.3': 128000, 'grok-4.5': 128000, 'grok-4.6': 128000, 'grok-4.7': 128000,
 	// family keys
 	'claude-fable': 128000, 'claude-opus': 128000, 'claude-sonnet': 64000,
 	'claude-haiku': 64000, 'gpt-6.1': 128000, 'gpt-6': 128000, 'gpt-5.6': 128000, 'gpt-5': 128000,
