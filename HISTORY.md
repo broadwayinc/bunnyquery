@@ -5,8 +5,8 @@ Changes to the widget (`bunnyquery.js` / `bunnyquery.css`) and the chat engine
 
 A few notes on how to read this:
 
-- **Published vs built.** The source tree is at **1.26.1**. The latest version on npm
-  when this was written is 1.25.3. Versions that never reached npm on their own: 1.6.1, 1.6.3 and 1.6.4 (their changes shipped inside 1.6.2
+- **Published vs built.** The source tree is at **1.27.0**. The latest version on npm
+  when this was written is 1.26.1. Versions that never reached npm on their own: 1.6.1, 1.6.3 and 1.6.4 (their changes shipped inside 1.6.2
   and 1.7.0) and the source bumps 1.8.7, 1.9.2, 1.9.12, 1.12.0, 1.14.0-beta.0 and
   1.15.0-beta.0. Two numbers were skipped outright and exist nowhere: 1.10.9 and 1.15.3.
 - **Gap between 1.8.0 and 1.10.0.** Versions 1.8.1 to 1.9.12 shipped without
@@ -25,7 +25,7 @@ A few notes on how to read this:
 
 ---
 
-## Next (not released, branch `brand-refresh`)
+## 1.27.0 (2026-12-23)
 
 - **New look, the same one as the bunnyquery.com chat.** Messages are in a reading font (IBM Plex Sans, or the
   system's sans serif when the page does not load it) at 15 to 16px, in one column of up to 800px. The composer is one
@@ -34,9 +34,9 @@ A few notes on how to read this:
   lighter pink.
 - **Starter questions.** An empty chat offers three questions to begin with; a click asks one. New `init()` option
   `starterQuestions`: an array of your own, or `false` for none.
-- **For pages with their own CSS.** Class names are the same. `--bq-sans` is new: set it on `.bq-agent` to use another
-  font for messages. `.bq-input-wrap` now draws the composer's border, not `.bq-input`, and Send is placed over that
-  box's corner.
+- **For pages with their own CSS.** Class names are the same and your rules keep winning: `.bq-input` still draws the
+  composer's border and fill, Send follows the row's padding and its own height, and a font set on `.bq-agent` (or a
+  replaced `--bq-mono`) is used for the messages too. `--bq-sans` is new: set it to choose the messages' font alone.
 - **A project is called a bucket** in everything the chat says: its greeting, notices and progress lines, and the
   assistant is told to use the word too. Options, methods and ids keep their names.
 - **An indexed file stays at its place in the conversation.** A file whose start time was not recorded was shown under

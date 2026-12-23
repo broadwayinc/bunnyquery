@@ -16,11 +16,16 @@
    (dialogs; replies have no box), --bq-field the text boxes. */
 .bq-agent,
 .bq-modal-root {
-    --bq-mono: "IBM Plex Mono", "SFMono-Regular", Consolas, "Liberation Mono", Menlo, monospace;
+    /* The two fonts. `-base` are the widget's own, never to be set by a page: a value that
+       differs from its base, or a font on .bq-agent itself, is the page's choice and is
+       used for the messages too (honourPageFonts in index.js). */
+    --bq-mono-base: "IBM Plex Mono", "SFMono-Regular", Consolas, "Liberation Mono", Menlo, monospace;
+    --bq-mono: var(--bq-mono-base);
     color-scheme: light;
     /* sentences: messages, hints, the composer. A page without IBM Plex Sans gets the
        system's own sans serif. */
-    --bq-sans: "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    --bq-sans-base: "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    --bq-sans: var(--bq-sans-base);
     --bq-ink: #111113;
     --bq-paper: #ffffff;
     --bq-bubble: #ffffff;
@@ -878,40 +883,34 @@
    authored ONCE in @skapi/chat-engine/styles/chat.css and concatenated onto
    this file by the build (scripts/build-css.mjs). Only the widget-specific
    container bits stay here. */
-.bq-empty-greeting .bq-bubble { color: var(--bq-muted); }
+:where(.bq-empty-greeting:not(:last-child)) .bq-bubble { color: var(--bq-muted); }
 
 /* ---- composer / input row ------------------------------------------------*/
 /* One box, as on the dashboard (agent.vue): the text, and under it the clip on the left
-   and Send on the right. Send is a sibling of the box in the markup, so it is laid over
-   the box's corner. */
+   and Send on the right. The TEXT BOX draws that box, border and fill, as it always has, and
+   keeps room for the buttons in its bottom padding: a page's own CSS for `.bq-input` styles
+   the whole of it. The box and Send share one grid cell, so Send stays in the box's corner
+   whatever padding a page gives the row. */
 .bq-input-row {
     --chat-control-height: 2.5rem;
-    --composer-bottom: 1.25rem;
-    position: relative;
-    display: flex;
+    /* the strip the buttons stand in; a page's taller Send makes it taller (autoGrowInput) */
+    --bq-tools-height: calc(max(var(--chat-control-height), var(--bq-send-height, 0px)) + 0.6rem);
+    display: grid;
+    grid-template: "chips" auto "box" auto / minmax(0, 1fr);
     flex-shrink: 0;
-    flex-wrap: wrap;
-    gap: 0.5rem;
-    padding: 0.5rem var(--bq-side) var(--composer-bottom);
+    padding: 0.5rem var(--bq-side) 1.25rem;
     background: var(--bq-paper);
 }
 .bq-input-wrap {
+    grid-area: box;
     position: relative;
-    flex: 1 1 100%;
     display: flex;
     min-width: 0;
-    padding-bottom: calc(var(--chat-control-height) + 0.6rem);
-    border: 1px solid var(--bq-input-line);
-    border-radius: 8px;
-    background: var(--bq-field);
-    transition: border-color 0.15s;
 }
-.bq-input-wrap:focus-within { border-color: var(--bq-ink); }
-.bq-input-wrap:has(.bq-input:focus-visible) { outline: 3px solid color-mix(in srgb, var(--bq-main) 18%, transparent); }
 .bq-attach-btn {
     position: absolute;
-    bottom: 0.4rem;
-    left: 0.4rem;
+    bottom: calc(0.4rem + 1px);
+    left: calc(0.4rem + 1px);
     display: inline-flex;
     align-items: center;
     justify-content: center;
@@ -922,7 +921,7 @@
     background: transparent;
     color: var(--bq-muted);
     cursor: pointer;
-    z-index: 1;
+    z-index: 2;
 }
 .bq-attach-btn:hover:not(:disabled) { color: var(--bq-main);transform: none; }
 .bq-attach-btn:disabled { opacity: 0.5; cursor: not-allowed; }
@@ -930,27 +929,47 @@
 .bq-input {
     flex: 1;
     min-width: 0;
-    min-height: var(--chat-control-height);
-    max-height: 12rem;
+    min-height: calc(2.6rem + var(--bq-tools-height) + 2px);
+    max-height: calc(12rem + var(--bq-tools-height) + 2px);
     box-sizing: border-box;
     overflow-y: hidden; /* autoGrowInput switches to auto only at the max-height cap */
     resize: none;
-    border: 0;
+    border: 1px solid var(--bq-input-line);
     border-radius: 8px;
-    background: transparent;
+    background: var(--bq-field);
     color: var(--bq-ink);
-    padding: 0.85rem 1rem 0.25rem;
+    padding: 0.85rem 1rem calc(0.275rem + var(--bq-tools-height));
     font-family: var(--bq-sans);
     font-size: 1rem;
     line-height: 1.5;
+    transition: border-color 0.15s;
 }
 .bq-input::placeholder { color: var(--bq-placeholder); }
-.bq-input:focus { outline: none; }
+.bq-input:focus { outline: none; border-color: var(--bq-ink); }
+.bq-input:focus-visible { outline: 3px solid color-mix(in srgb, var(--bq-main) 18%, transparent); }
 .bq-input:disabled { opacity: 0.5; cursor: default; }
-.bq-input-row > .btn {
+/* A text longer than the box scrolls, and would run on behind the buttons: a strip of the
+   box's own fill (autoGrowInput reads fill, border and corner) ends it above them. */
+.bq-input-wrap.is-scrolling::after {
+    content: "";
     position: absolute;
-    right: calc(var(--bq-side) + 0.45rem);
-    bottom: calc(var(--composer-bottom) + 0.45rem);
+    /* inside the box's border, whatever a page made it */
+    left: var(--bq-input-edge, 1px);
+    right: var(--bq-input-edge, 1px);
+    bottom: var(--bq-input-edge, 1px);
+    height: var(--bq-tools-height);
+    border-radius: 0 0 var(--bq-input-corner, 7px) var(--bq-input-corner, 7px);
+    background: var(--bq-input-fill, var(--bq-field));
+    pointer-events: none;
+    z-index: 1;
+}
+.bq-input-row .btn {
+    grid-area: box;
+    align-self: end;
+    justify-self: end;
+    position: relative;
+    z-index: 2;
+    margin: 0 0.45rem 0.45rem 0;
     min-width: 4.75rem;
     min-height: 0;
     height: var(--chat-control-height);
@@ -958,7 +977,8 @@
 
 /* ---- attachment chips ----------------------------------------------------*/
 .bq-attachments {
-    flex-basis: 100%;
+    grid-area: chips;
+    margin-bottom: 0.5rem;
     display: flex;
     flex-wrap: wrap;
     gap: 0.4rem;
@@ -1232,13 +1252,13 @@
 @media (max-width: 600px) {
     .bq-meta { --bq-side: 0.75rem; }
     /* One row in the box: the clip, the text and Send side by side. */
-    .bq-input-row { --composer-bottom: 0.75rem; --chat-control-height: 2.4rem; }
-    .bq-input-wrap { padding-bottom: 0; }
-    .bq-input { min-height: 3.2rem; padding: 0.85rem 5rem 0.75rem 2.75rem; }
+    .bq-input-row { --chat-control-height: 2.4rem; padding-bottom: 0.75rem; }
+    .bq-input { min-height: calc(3.2rem + 2px); max-height: calc(12rem + 2px); padding: 0.85rem 5rem 0.75rem 2.75rem; }
+    .bq-input-wrap.is-scrolling::after { display: none; }
     /* Attach button hidden (frozen DB): reclaim the reserved left gutter. */
     .bq-input.bq-input--noattach { padding-left: 1rem; }
     .bq-input::placeholder { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-    .bq-input-row > .btn { right: calc(var(--bq-side) + 0.4rem); bottom: calc(var(--composer-bottom) + 0.4rem); min-width: 0; padding: 0 0.85rem; }
+    .bq-input-row .btn { margin: 0 0.4rem 0.4rem 0; min-width: 0; padding: 0 0.85rem; }
     .bq-page { padding: 2rem 1.25rem; }
     .bq-section-title { min-height: 3.25rem; padding: 0.4rem 0.75rem; }
     .bq-messages { padding-top: 1rem; }

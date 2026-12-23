@@ -632,6 +632,7 @@ import {
         if (!S.root) return;
         S.view = viewName;
         clear(S.root);
+        honourPageFonts(S.root);
         var node = builder();
         if (node) S.root.appendChild(node);
     }
@@ -4384,6 +4385,24 @@ import {
     /* ---- DOM rendering --------------------------------------------------- */
     function chatEnabled() { return S.aiPlatform !== "none"; }
 
+    /** A page that chose its own font for the widget keeps it for the messages and the text
+     *  boxes too. They have a font of their own (--bq-sans) since 1.27; before that a font set
+     *  on .bq-agent, or a replaced --bq-mono, reached everything. A page that sets --bq-sans
+     *  has said what it wants, and is left alone. */
+    function honourPageFonts(el) {
+        try {
+            var cs = window.getComputedStyle(el);
+            var norm = function (v) { return String(v || "").replace(/["'\s]/g, "").toLowerCase(); };
+            var get = function (n) { return cs.getPropertyValue(n); };
+            el.style.removeProperty("--bq-sans");
+            var base = norm(get("--bq-mono-base"));
+            if (!base || norm(get("--bq-sans")) !== norm(get("--bq-sans-base"))) return;
+            var font = norm(cs.fontFamily) !== norm(get("--bq-mono")) ? cs.fontFamily
+                : norm(get("--bq-mono")) !== base ? get("--bq-mono") : "";
+            if (font) el.style.setProperty("--bq-sans", font);
+        } catch (e) { /* the widget's own fonts */ }
+    }
+
     function autoGrowInput(el) {
         if (!el) return;
         // The composer growing SHRINKS the message box (.bq-messages is flex:1 with
@@ -4401,20 +4420,33 @@ import {
         // message box taller, drops its maxScrollTop and clamps a pinned reader down
         // - on every keystroke, including the ones whose net height is unchanged.
         var prevH = el.offsetHeight;
+        // Room for the buttons under the text: as tall as Send, whatever height a page gives it.
+        var row = CS.composerEl;
+        if (row && CS.sendBtnEl && CS.sendBtnEl.offsetHeight) {
+            row.style.setProperty("--bq-send-height", CS.sendBtnEl.offsetHeight + "px");
+        }
         el.style.height = "auto";
         // scrollHeight covers content+padding but NOT the border under
         // box-sizing:border-box, so add the border or the last line overflows
         // by the border width and a scrollbar appears.
         var cs = window.getComputedStyle(el);
         var border = (parseFloat(cs.borderTopWidth) || 0) + (parseFloat(cs.borderBottomWidth) || 0);
-        var max = 192; // 12rem at the widget's 16px root
+        var max = parseFloat(cs.maxHeight) || 192; // the stylesheet's cap (widget.css .bq-input)
         var h = el.scrollHeight + border;
-        if (h > max) {
-            el.style.height = max + "px";
-            el.style.overflowY = "auto";
-        } else {
-            el.style.height = h + "px";
-            el.style.overflowY = "hidden";
+        var scrolls = h > max;
+        el.style.height = (scrolls ? max : h) + "px";
+        el.style.overflowY = scrolls ? "auto" : "hidden";
+        // The strip that ends a scrolling text above the buttons, in the box's own fill,
+        // which may be the page's (widget.css .is-scrolling).
+        var wrap = el.parentNode;
+        if (wrap && wrap.classList) {
+            wrap.classList.toggle("is-scrolling", scrolls);
+            if (scrolls) {
+                var edge = parseFloat(cs.borderBottomWidth) || 0;
+                wrap.style.setProperty("--bq-input-fill", cs.backgroundColor);
+                wrap.style.setProperty("--bq-input-edge", edge + "px");
+                wrap.style.setProperty("--bq-input-corner", Math.max(0, (parseFloat(cs.borderBottomLeftRadius) || 0) - edge) + "px");
+            }
         }
         var nextH = el.offsetHeight;   // forces the final layout before we measure
         if (CS.stickToBottom) chatScrollAnchor.pinBottom();
@@ -6077,6 +6109,7 @@ import {
         root.appendChild(backdrop);
         root.appendChild(builder(close));
         document.body.appendChild(root);
+        honourPageFonts(root);
         return { root: root, close: close };
     }
 

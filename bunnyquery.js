@@ -14963,7 +14963,7 @@ Project description: """${serviceDescription}"""`;
   (function() {
     var MCP_PROD = "https://mcp.skapi.com";
     var MCP_DEV = "https://mcp-dev.broadwayinc.computer";
-    var BQ_VERSION = "1.26.1" ;
+    var BQ_VERSION = "1.27.0" ;
     var ATTACHMENT_URL_EXPIRES_SECONDS = 600;
     var GOOGLE_AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth";
     var GOOGLE_TOKEN_URL = "https://oauth2.googleapis.com/token";
@@ -15297,6 +15297,7 @@ Project description: """${serviceDescription}"""`;
       if (!S.root) return;
       S.view = viewName;
       clear(S.root);
+      honourPageFonts(S.root);
       var node = builder();
       if (node) S.root.appendChild(node);
     }
@@ -18799,20 +18800,47 @@ Project description: """${serviceDescription}"""`;
     function chatEnabled() {
       return S.aiPlatform !== "none";
     }
+    function honourPageFonts(el) {
+      try {
+        var cs = window.getComputedStyle(el);
+        var norm = function(v) {
+          return String(v || "").replace(/["'\s]/g, "").toLowerCase();
+        };
+        var get = function(n) {
+          return cs.getPropertyValue(n);
+        };
+        el.style.removeProperty("--bq-sans");
+        var base = norm(get("--bq-mono-base"));
+        if (!base || norm(get("--bq-sans")) !== norm(get("--bq-sans-base"))) return;
+        var font = norm(cs.fontFamily) !== norm(get("--bq-mono")) ? cs.fontFamily : norm(get("--bq-mono")) !== base ? get("--bq-mono") : "";
+        if (font) el.style.setProperty("--bq-sans", font);
+      } catch (e) {
+      }
+    }
     function autoGrowInput(el) {
       if (!el) return;
       var prevH = el.offsetHeight;
+      var row = CS.composerEl;
+      if (row && CS.sendBtnEl && CS.sendBtnEl.offsetHeight) {
+        row.style.setProperty("--bq-send-height", CS.sendBtnEl.offsetHeight + "px");
+      }
       el.style.height = "auto";
       var cs = window.getComputedStyle(el);
       var border = (parseFloat(cs.borderTopWidth) || 0) + (parseFloat(cs.borderBottomWidth) || 0);
-      var max = 192;
+      var max = parseFloat(cs.maxHeight) || 192;
       var h2 = el.scrollHeight + border;
-      if (h2 > max) {
-        el.style.height = max + "px";
-        el.style.overflowY = "auto";
-      } else {
-        el.style.height = h2 + "px";
-        el.style.overflowY = "hidden";
+      var scrolls = h2 > max;
+      el.style.height = (scrolls ? max : h2) + "px";
+      el.style.overflowY = scrolls ? "auto" : "hidden";
+      var wrap = el.parentNode;
+      if (wrap && wrap.classList) {
+        wrap.classList.toggle("is-scrolling", scrolls);
+        if (scrolls) {
+          var edge = parseFloat(cs.borderBottomWidth) || 0;
+          wrap.style.setProperty("--bq-input-fill", cs.backgroundColor);
+          wrap.style.setProperty("--bq-input-edge", edge + "px");
+          wrap.style.setProperty("--bq-input-corner", Math.max(0, (parseFloat(cs.borderBottomLeftRadius) || 0) - edge) + "px");
+        }
       }
       var nextH = el.offsetHeight;
       if (CS.stickToBottom) chatScrollAnchor.pinBottom();
@@ -20007,6 +20035,7 @@ Project description: """${serviceDescription}"""`;
       root.appendChild(backdrop);
       root.appendChild(builder(close));
       document.body.appendChild(root);
+      honourPageFonts(root);
       return { root, close };
     }
     var overwriteState = { resolver: null, sticky: null, handle: null, applyToAll: false };

@@ -565,9 +565,14 @@ Until the visitor picks a mode, the widget follows their OS colour mode (or the
 Settings is saved to `localStorage`, so a returning user keeps their choice.
 
 The default colours are the bunnyquery.com dashboard chat's: in dark mode the
-widget is a near-black card (`--bq-paper` `#161618`), dialogs sit one step
-lighter (`--bq-bubble` `#1f1f23`) and text boxes are recessed (`--bq-field`
-`#101012`, edged with `--bq-input-line`).
+widget is a charcoal card (`--bq-paper` `#1b1b21`), dialogs sit one step
+lighter (`--bq-bubble` `#26262e`) and text boxes are recessed (`--bq-field`
+`#15151a`, edged with `--bq-input-line`).
+
+Messages are in a reading font and the rest in a code font. A font set on `.bq-agent`
+is used for both; `--bq-sans` sets the messages' font alone, `--bq-mono` the code
+font. The widget loads no fonts itself: without IBM Plex Sans and IBM Plex Mono on
+the page it uses the system's own.
 
 Replies have no box: they are plain text on the card. The elements and classes
 are still there (`.bq-message.is-assistant > .bq-bubble`), and the rule that

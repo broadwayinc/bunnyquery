@@ -1,6 +1,6 @@
 {
   "name": "bunnyquery",
-  "version": "1.26.1",
+  "version": "1.27.0",
   "description": "Embeddable BunnyQuery AI chat widget + its framework-agnostic chat engine",
   "main": "bunnyquery.js",
   "exports": {
@@ -32,7 +32,7 @@
   "scripts": {
     "build": "tsup && node scripts/build-css.mjs",
     "build:css": "node scripts/build-css.mjs",
-    "dev": "npx bns port=3333"
+    "dev": "npx bns port=5173"
   },
   "dependencies": {
     "basic-node-server": "^1.1.1"

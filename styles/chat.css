@@ -84,7 +84,8 @@
     align-items: center;
     justify-content: center;
 }
-.bq-message.bq-empty-greeting:last-child .bq-bubble {
+/* (in :where(), so a page's own `.bq-bubble` or `.bq-empty-greeting .bq-bubble` wins) */
+:where(.bq-message.bq-empty-greeting:last-child) .bq-bubble {
     max-width: 34rem;
     padding: 1rem 0 2rem;
     color: var(--bq-ink);
@@ -129,7 +130,7 @@
 .bq-message.bq-empty-greeting .bq-starter:hover { border-color: var(--bq-main); }
 .bq-starter-arrow { flex: none; color: var(--bq-main); }
 .bq-message.bq-empty-greeting:last-child .bq-starters { margin-top: 0; padding-bottom: 1.5rem; }
-.bq-message.bq-empty-greeting:last-child .bq-bubble strong { color: var(--bq-main); }
+:where(.bq-message.bq-empty-greeting:last-child) .bq-bubble strong { color: var(--bq-main); }
 
 /* A face above each reply, only where one was asked for: BunnyQuery.init's
    `bubbleFace`, or --bq-bubble-face set in a page's own CSS. `content` reads the
