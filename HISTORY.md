@@ -5,7 +5,7 @@ Changes to the widget (`bunnyquery.js` / `bunnyquery.css`) and the chat engine
 
 A few notes on how to read this:
 
-- **Published vs built.** The source tree is at **1.26.0**. The latest version on npm
+- **Published vs built.** The source tree is at **1.26.1**. The latest version on npm
   when this was written is 1.25.3. Versions that never reached npm on their own: 1.6.1, 1.6.3 and 1.6.4 (their changes shipped inside 1.6.2
   and 1.7.0) and the source bumps 1.8.7, 1.9.2, 1.9.12, 1.12.0, 1.14.0-beta.0 and
   1.15.0-beta.0. Two numbers were skipped outright and exist nowhere: 1.10.9 and 1.15.3.
@@ -24,6 +24,12 @@ A few notes on how to read this:
   and the dashboard's `bunnyquery` dependency is bumped.
 
 ---
+
+## 1.26.1 (2026-12-23)
+
+- **An error stays an error when the chat is opened again.** When the AI provider failed after it had started to answer (overloaded, rate limit), the error showed once, and from then on the chat showed "This answer was not saved with the conversation." with a "Load answer" button. The error is now stored with the conversation and shown as it was.
+- **Claude's own reason is shown.** A Claude turn that failed before its first word read as "No text response received from AI provider."; it now shows the error Claude gave.
+- **Every unfinished answer on a page is read back.** The chat used to read back two per load and leave the rest under the same note. An answer that was cut short by an error is still never stored, so the part that arrived is kept.
 
 ## 1.26.0 (2026-12-22)
 

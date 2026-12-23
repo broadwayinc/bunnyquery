@@ -502,20 +502,6 @@ var EMPTY_PROVIDER_BODY: any = { content: [], output: [] };
 const LIVE_PENDING_LINK_WINDOW = 512;
 
 /**
- * How many unfinalized streamed turns ONE history load reads back out of the chunk
- * store on its own.
- *
- * Each read drains a whole turn's chunks, so this is a real request budget, not a
- * render one. Two, newest first, because that is the shape the case actually has:
- * a turn is left unfinalized by the tab going away mid-answer, and a user does that
- * to the turn they were watching, not to twenty of them. A page holding more keeps
- * the rest marked and picks them up on the next load (each recovery finalizes what
- * it read, so the backlog strictly shrinks), or the host offers them on demand
- * through recoverStreamedAnswer().
- */
-const STREAM_RECOVERY_PER_LOAD = 2;
-
-/**
  * The prefix of a still-arriving answer that is safe to render as markdown.
  *
  * Four cuts, each taking the earliest position that could still change meaning:
@@ -700,6 +686,11 @@ export function typewriterResumeIndex(
  *   are, which is what they are for: the turn stays re-readable through
  *   forwardRequestStream and a later load recovers it in full.
  *
+ *   A turn the provider ended with an ERROR before writing a word is kept: the error
+ *   is all it holds, so storing it loses nothing, and left unstored it was read back
+ *   on every visit and shown as an answer "not saved with the conversation". One
+ *   that wrote part of an answer first is still never kept.
+ *
  *   `unframed` is the one exception to needing a terminal event, and it is not a
  *   loophole: bytes that were never SSE carry no events at all and none is ever
  *   coming, so there it IS the row's status that says the response finished - which
@@ -713,10 +704,28 @@ export function mayKeepStreamedAnswer(snap: any, rowStatus?: string | null): boo
 	// alone has no row to consult. A status that IS present must be the resolved one.
 	if (rowStatus !== undefined && rowStatus !== null && rowStatus !== '' && rowStatus !== 'resolved') return false;
 	if (!snap || typeof snap !== 'object') return false;
-	if (snap.errored) return false;
+	if (snap.errored) return !!snap.complete && !hasStreamedText(snap);
 	if (snap.answerComplete) return true;
 	if (snap.unframed) return true;
 	return false;
+}
+
+function hasStreamedText(snap: any): boolean {
+	return typeof snap.text === 'string' && !!snap.text.trim();
+}
+
+/**
+ * The body of a stream that has ended. The parser's own, except for a turn the provider
+ * ended with an error before writing anything: there the parser can hand back a message
+ * with no text (Claude names the message before it fails), which reads as an empty
+ * answer and hides the reason. The error is that turn's result.
+ */
+export function endedStreamBody(parser: SseParser): any {
+	var body = parser.finalBody();
+	var snap = parser.snapshot();
+	if (!snap.errored || hasStreamedText(snap) || isErrorResponseBody(body)) return body;
+	if (isErrorResponseBody(snap.error)) return snap.error;
+	return { type: 'error', error: { type: 'api_error', message: 'The AI provider stopped before it could answer.' } };
 }
 
 /**
@@ -736,13 +745,11 @@ export function mayKeepStreamedAnswer(snap: any, rowStatus?: string | null): boo
  *   'failed'   the last read failed. Draw the failure and an ask-again control.
  *   'idle'     marked, and nothing is fetching it. Draw an ask-for-it control.
  *
- * THE FAILURE THIS EXISTS TO STOP. Recovery is capped at STREAM_RECOVERY_PER_LOAD
- * per history load, so on a page holding several unfinalized turns the third and
- * later ones are marked and queued for nobody; a failed read likewise leaves the
- * marker on deliberately (it is the only thing keeping the answer reachable) with
- * no attempt behind it. Both used to take the same branch as a live pending turn,
- * so those bubbles spun forever with nothing driving them and no way for the
- * reader to resolve them - while the answer sat in the chunk table the whole time,
+ * THE FAILURE THIS EXISTS TO STOP. A read that was stopped, or that failed, leaves
+ * the marker on deliberately (it is the only thing keeping the answer reachable)
+ * with no attempt behind it. That used to take the same branch as a live pending
+ * turn, so such a bubble spun forever with nothing driving it and no way for the
+ * reader to resolve it - while the answer sat in the chunk table the whole time,
  * one recoverStreamedAnswer() call away.
  *
  * A bubble with no `_serverItemId` returns '' on purpose: there is no id to hand
@@ -2075,7 +2082,7 @@ export class ChatSession {
 			st.ended = true;
 			if (finished && st.fed) {
 				st.parser.end();
-				st.finalBody = st.parser.finalBody();
+				st.finalBody = endedStreamBody(st.parser);
 			}
 		}
 		if (this.liveStreams[st.id] === st) delete this.liveStreams[st.id];
@@ -2135,6 +2142,7 @@ export class ChatSession {
 		// same reason - so it leaves the same note and gets the same marker back.
 		if (!this._mayFinalize(st)) this._rec().incomplete[st.id] = true;
 		if (st.finalBody == null) return response;
+		this._noteReadOutcome(st.id, st.finalBody);
 		// An INCOMPLETE parse is still the best answer there is right now - it is what
 		// the reader has been watching arrive - so it is handed downstream and shown.
 		// What it is not is FINISHED, and the difference has to outlive this call:
@@ -2203,7 +2211,8 @@ export class ChatSession {
 	 *     an `error` frame is one of these however terminal it looks: the frame ends
 	 *     the stream, so `complete` is true, while the text is only what arrived
 	 *     before the error. That is why the gate reads answerComplete.
-	 *   - a FAILED turn. Its chunks hold the part of the answer that did arrive,
+	 *   - a FAILED turn that wrote part of an answer (one that wrote nothing keeps its
+	 *     error, see mayKeepStreamedAnswer). Its chunks hold the part of the answer that did arrive,
 	 *     which is the only copy of that text there is, and the two ways to release
 	 *     them both cost something real: storing the partial makes a truncated answer
 	 *     the turn's permanent history AND masks the failure on read (csr-poll hands
@@ -2279,9 +2288,8 @@ export class ChatSession {
 	//   * it is SERIAL. One replay at a time, so a page holding five of them spends
 	//     one connection, not five, and the newest turn (the one the reader is
 	//     looking at) is filled first.
-	//   * it is CAPPED per load (STREAM_RECOVERY_PER_LOAD), newest first. Older ones
-	//     keep their marker and are recovered on a later load, or on demand through
-	//     the public recoverStreamedAnswer().
+	//   * it reads EVERY such turn of the page, newest first. It used to stop after two
+	//     and leave the rest under a "not saved" note the reader had to press.
 	//   * it is ONCE PER ROW, ever: a successful recovery FINALIZES what it read, so
 	//     the row gains a stored body and the next load sees an ordinary turn. Even
 	//     when finalizing is impossible (no hook, a failed call), the id is
@@ -2305,6 +2313,11 @@ export class ChatSession {
 		 *  still reachable), so without this the view cannot tell "not tried yet"
 		 *  from "tried and could not read it" and has to word them the same. */
 		failed: { [id: string]: true };
+		/** What a finished read of a row found when it was not an answer: the provider's
+		 *  error text, or '' for a turn that holds nothing. The row itself still reads as
+		 *  "answer unknown" until something is stored on it, so a page fetched again
+		 *  takes this session's finding (_adoptLocalAnswers). */
+		found: { [id: string]: string };
 		queue: Array<{ id: string; ownerKey: string; platform: AiPlatformName; projectId: string; owner: string }>;
 		running: boolean;
 	};
@@ -2318,8 +2331,14 @@ export class ChatSession {
 	 *  the method that reaches for it throws, turning a test of the settle into a
 	 *  crash about bookkeeping. */
 	private _rec() {
-		if (!this._streamRecovery) this._streamRecovery = { incomplete: {}, attempted: {}, inflight: {}, failed: {}, queue: [], running: false };
+		if (!this._streamRecovery) this._streamRecovery = { incomplete: {}, attempted: {}, inflight: {}, failed: {}, found: {}, queue: [], running: false };
 		return this._streamRecovery;
+	}
+
+	/** Remember a turn that ended in the provider's error (see _streamRecovery.found). */
+	private _noteReadOutcome(itemId: string, body: any): void {
+		if (isErrorResponseBody(body)) this._rec().found[itemId] = getErrorMessage(body);
+		else delete this._rec().found[itemId];
 	}
 
 	/**
@@ -2395,6 +2414,17 @@ export class ChatSession {
 			if ((inc as any)._streamPending) pendingIncoming.push(inc);
 			if (!id) continue;
 			var local = locals[id];
+			var found = this._rec().found[id];
+			// Read to its end already in this session. It failed: show why. It holds
+			// nothing: no bubble, as the read itself left it, unless one is on screen.
+			if ((inc as any)._streamPending && found) {
+				inc.content = found; inc.isError = true; inc._streamPending = false;
+				continue;
+			}
+			if ((inc as any)._streamPending && found === '' && !(local && local.content)) {
+				mapped.splice(k, 1); k--;
+				continue;
+			}
 			if ((inc as any)._streamPending) {
 				if (!local) continue;
 				if (!adoptLocalAnswerIntoPage(inc, local)) continue;
@@ -2508,15 +2538,12 @@ export class ChatSession {
 			if (this.liveStreams[id]) continue;
 			if (rec.queue.some(function (e) { return e.id === id; })) continue;
 			wanted.push(id);
-			if (wanted.length >= STREAM_RECOVERY_PER_LOAD) break;
 		}
 		if (!wanted.length) return;
 		for (var w = 0; w < wanted.length; w++) {
 			rec.queue.push({ id: wanted[w], ownerKey: ownerKey, platform: platform, projectId: projectId, owner: owner });
-			// Marked as the queue is built, NOT as each read starts. Everything above
-			// the cap is committed from this moment and its bubble may honestly spin;
-			// everything the cap left behind is marked and has nobody, and its bubble
-			// must say so rather than spin on a promise this scheduler never made.
+			// Marked as the queue is built, NOT as each read starts: every queued turn is
+			// committed to be read from this moment, so its bubble may honestly spin.
 			this._markRecoveryPhase(wanted[w], 'active');
 		}
 		this._drainStreamRecovery();
@@ -2652,7 +2679,7 @@ export class ChatSession {
 				body = res;
 			} else if (fed) {
 				parser.end();
-				body = parser.finalBody();
+				body = endedStreamBody(parser);
 			}
 			var snap = parser.snapshot();
 			// A body that came off the ROW is already stored, so re-storing it would be
@@ -2738,6 +2765,7 @@ export class ChatSession {
 	): void {
 		var text = '';
 		var isErr = isErrorResponseBody(body);
+		if (!degraded) this._noteReadOutcome(itemId, body);
 		if (body != null && !isErr) {
 			text = ((isResponsesPlatform(platform) ? extractOpenAIText(body) : extractClaudeText(body)) || '').trim();
 		}
@@ -2752,6 +2780,7 @@ export class ChatSession {
 			// Nothing there. Either the row never streamed after all, or its chunks are
 			// genuinely empty. Drop the marker and let the bubble go, which leaves the
 			// list looking exactly as it did before any of this existed.
+			this._rec().found[itemId] = '';
 			this._clearStreamPendingMark(itemId, ownerKey, true);
 			// A "Thinking..." bubble the funnel routed here (a streamed settle that read
 			// nothing) has no marker to drop: the turn answered nothing, so say so.
@@ -2774,7 +2803,7 @@ export class ChatSession {
 		// _adoptLocalAnswers carry it forward as the turn's answer, and leave nothing
 		// to go back for the missing part.
 		if (!degraded) delete this._rec().incomplete[itemId];
-		if (!store || body == null || isErr) return;
+		if (!store || body == null) return;
 		// if_absent and the settle lock, as for a live settle (_finalizeAnswer).
 		this._finalizeAnswer(itemId, body, { ownerKey: ownerKey, platform: platform, projectId: projectId, owner: owner });
 	}
@@ -7194,7 +7223,7 @@ export class ChatSession {
 	 *  whole and keepable, with if_absent so a complete answer another tab stored wins. */
 	private _recApplyStreamed(id: string, item: OpenItem, ch: { parser: SseParser; cursor: number }, env: any, whole: boolean): void {
 		ch.parser.end();
-		var body = ch.parser.finalBody();
+		var body = endedStreamBody(ch.parser);
 		var snap = ch.parser.snapshot();
 		if (this._recChunks) delete this._recChunks[id];
 		this._noteRespondedAt(id, { id: id, status: 'resolved', in_queue: false, responded: env && env.responded });

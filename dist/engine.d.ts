@@ -3371,10 +3371,9 @@ interface ChatMessage {
      *
      * `_streamPending` says the answer is elsewhere; it does NOT say somebody is on
      * their way to fetch it, and the two are different states that used to render
-     * identically. Recovery is capped per history load (STREAM_RECOVERY_PER_LOAD),
-     * so the third and later marked turns on a page are marked and nobody is reading
-     * them; a read that FAILED leaves the marker on with the attempt forgotten, which
-     * is also nobody. Both drew the same loader as a live turn, so a bubble could
+     * identically. A read that was STOPPED or that FAILED leaves the marker on with
+     * the attempt forgotten, so nobody is reading that turn any more. It drew the
+     * same loader as a live turn, so a bubble could
      * spin for the rest of the session with nothing behind it - the one thing a
      * spinner must never do, because it is a promise that something is coming.
      *
@@ -5333,6 +5332,11 @@ declare function typewriterResumeIndex(painted: string, fullText: string, region
  *   are, which is what they are for: the turn stays re-readable through
  *   forwardRequestStream and a later load recovers it in full.
  *
+ *   A turn the provider ended with an ERROR before writing a word is kept: the error
+ *   is all it holds, so storing it loses nothing, and left unstored it was read back
+ *   on every visit and shown as an answer "not saved with the conversation". One
+ *   that wrote part of an answer first is still never kept.
+ *
  *   `unframed` is the one exception to needing a terminal event, and it is not a
  *   loophole: bytes that were never SSE carry no events at all and none is ever
  *   coming, so there it IS the row's status that says the response finished - which
@@ -5359,13 +5363,11 @@ declare function mayKeepStreamedAnswer(snap: any, rowStatus?: string | null): bo
  *   'failed'   the last read failed. Draw the failure and an ask-again control.
  *   'idle'     marked, and nothing is fetching it. Draw an ask-for-it control.
  *
- * THE FAILURE THIS EXISTS TO STOP. Recovery is capped at STREAM_RECOVERY_PER_LOAD
- * per history load, so on a page holding several unfinalized turns the third and
- * later ones are marked and queued for nobody; a failed read likewise leaves the
- * marker on deliberately (it is the only thing keeping the answer reachable) with
- * no attempt behind it. Both used to take the same branch as a live pending turn,
- * so those bubbles spun forever with nothing driving them and no way for the
- * reader to resolve them - while the answer sat in the chunk table the whole time,
+ * THE FAILURE THIS EXISTS TO STOP. A read that was stopped, or that failed, leaves
+ * the marker on deliberately (it is the only thing keeping the answer reachable)
+ * with no attempt behind it. That used to take the same branch as a live pending
+ * turn, so such a bubble spun forever with nothing driving it and no way for the
+ * reader to resolve it - while the answer sat in the chunk table the whole time,
  * one recoverStreamedAnswer() call away.
  *
  * A bubble with no `_serverItemId` returns '' on purpose: there is no id to hand
@@ -5871,7 +5873,8 @@ declare class ChatSession {
      *     an `error` frame is one of these however terminal it looks: the frame ends
      *     the stream, so `complete` is true, while the text is only what arrived
      *     before the error. That is why the gate reads answerComplete.
-     *   - a FAILED turn. Its chunks hold the part of the answer that did arrive,
+     *   - a FAILED turn that wrote part of an answer (one that wrote nothing keeps its
+     *     error, see mayKeepStreamedAnswer). Its chunks hold the part of the answer that did arrive,
      *     which is the only copy of that text there is, and the two ways to release
      *     them both cost something real: storing the partial makes a truncated answer
      *     the turn's permanent history AND masks the failure on read (csr-poll hands
@@ -5902,6 +5905,8 @@ declare class ChatSession {
      *  the method that reaches for it throws, turning a test of the settle into a
      *  crash about bookkeeping. */
     private _rec;
+    /** Remember a turn that ended in the provider's error (see _streamRecovery.found). */
+    private _noteReadOutcome;
     /**
      * Put this session's fetching state onto the turn's bubble, so a view can tell a
      * loader that means something from one that means nothing.

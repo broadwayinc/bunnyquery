@@ -207,10 +207,9 @@ export interface ChatMessage {
 	 *
 	 * `_streamPending` says the answer is elsewhere; it does NOT say somebody is on
 	 * their way to fetch it, and the two are different states that used to render
-	 * identically. Recovery is capped per history load (STREAM_RECOVERY_PER_LOAD),
-	 * so the third and later marked turns on a page are marked and nobody is reading
-	 * them; a read that FAILED leaves the marker on with the attempt forgotten, which
-	 * is also nobody. Both drew the same loader as a live turn, so a bubble could
+	 * identically. A read that was STOPPED or that FAILED leaves the marker on with
+	 * the attempt forgotten, so nobody is reading that turn any more. It drew the
+	 * same loader as a live turn, so a bubble could
 	 * spin for the rest of the session with nothing behind it - the one thing a
 	 * spinner must never do, because it is a promise that something is coming.
 	 *

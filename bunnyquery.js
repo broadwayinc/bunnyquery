@@ -6813,7 +6813,6 @@ Project description: """${serviceDescription}"""`;
   }
   var NO_TEXT_RESPONSE = "No text response received from AI provider.";
   var EMPTY_PROVIDER_BODY = { content: [], output: [] };
-  var STREAM_RECOVERY_PER_LOAD = 2;
   function liveSafePrefix(text) {
     if (!text) return "";
     var cut = text.length;
@@ -6889,10 +6888,20 @@ Project description: """${serviceDescription}"""`;
   function mayKeepStreamedAnswer(snap, rowStatus) {
     if (rowStatus !== void 0 && rowStatus !== null && rowStatus !== "" && rowStatus !== "resolved") return false;
     if (!snap || typeof snap !== "object") return false;
-    if (snap.errored) return false;
+    if (snap.errored) return !!snap.complete && !hasStreamedText(snap);
     if (snap.answerComplete) return true;
     if (snap.unframed) return true;
     return false;
+  }
+  function hasStreamedText(snap) {
+    return typeof snap.text === "string" && !!snap.text.trim();
+  }
+  function endedStreamBody(parser) {
+    var body = parser.finalBody();
+    var snap = parser.snapshot();
+    if (!snap.errored || hasStreamedText(snap) || isErrorResponseBody(body)) return body;
+    if (isErrorResponseBody(snap.error)) return snap.error;
+    return { type: "error", error: { type: "api_error", message: "The AI provider stopped before it could answer." } };
   }
   function streamRecoveryPhase(msg) {
     if (!msg || !msg._streamPending || msg.content || !msg._serverItemId) return "";
@@ -7995,7 +8004,7 @@ Project description: """${serviceDescription}"""`;
         st.ended = true;
         if (finished && st.fed) {
           st.parser.end();
-          st.finalBody = st.parser.finalBody();
+          st.finalBody = endedStreamBody(st.parser);
         }
       }
       if (this.liveStreams[st.id] === st) delete this.liveStreams[st.id];
@@ -8026,6 +8035,7 @@ Project description: """${serviceDescription}"""`;
       if (response.status !== "resolved") return response;
       if (!this._mayFinalize(st)) this._rec().incomplete[st.id] = true;
       if (st.finalBody == null) return response;
+      this._noteReadOutcome(st.id, st.finalBody);
       this._finalizeStreamedTurn(st);
       return st.finalBody;
     }
@@ -8082,7 +8092,8 @@ Project description: """${serviceDescription}"""`;
      *     an `error` frame is one of these however terminal it looks: the frame ends
      *     the stream, so `complete` is true, while the text is only what arrived
      *     before the error. That is why the gate reads answerComplete.
-     *   - a FAILED turn. Its chunks hold the part of the answer that did arrive,
+     *   - a FAILED turn that wrote part of an answer (one that wrote nothing keeps its
+     *     error, see mayKeepStreamedAnswer). Its chunks hold the part of the answer that did arrive,
      *     which is the only copy of that text there is, and the two ways to release
      *     them both cost something real: storing the partial makes a truncated answer
      *     the turn's permanent history AND masks the failure on read (csr-poll hands
@@ -8130,8 +8141,13 @@ Project description: """${serviceDescription}"""`;
      *  the method that reaches for it throws, turning a test of the settle into a
      *  crash about bookkeeping. */
     _rec() {
-      if (!this._streamRecovery) this._streamRecovery = { incomplete: {}, attempted: {}, inflight: {}, failed: {}, queue: [], running: false };
+      if (!this._streamRecovery) this._streamRecovery = { incomplete: {}, attempted: {}, inflight: {}, failed: {}, found: {}, queue: [], running: false };
       return this._streamRecovery;
+    }
+    /** Remember a turn that ended in the provider's error (see _streamRecovery.found). */
+    _noteReadOutcome(itemId, body) {
+      if (isErrorResponseBody(body)) this._rec().found[itemId] = getErrorMessage(body);
+      else delete this._rec().found[itemId];
     }
     /**
      * Put this session's fetching state onto the turn's bubble, so a view can tell a
@@ -8204,6 +8220,18 @@ Project description: """${serviceDescription}"""`;
         if (inc._streamPending) pendingIncoming.push(inc);
         if (!id) continue;
         var local = locals[id];
+        var found = this._rec().found[id];
+        if (inc._streamPending && found) {
+          inc.content = found;
+          inc.isError = true;
+          inc._streamPending = false;
+          continue;
+        }
+        if (inc._streamPending && found === "" && !(local && local.content)) {
+          mapped.splice(k, 1);
+          k--;
+          continue;
+        }
         if (inc._streamPending) {
           if (!local) continue;
           if (!adoptLocalAnswerIntoPage(inc, local)) continue;
@@ -8301,7 +8329,6 @@ Project description: """${serviceDescription}"""`;
           return e.id === id;
         })) continue;
         wanted.push(id);
-        if (wanted.length >= STREAM_RECOVERY_PER_LOAD) break;
       }
       if (!wanted.length) return;
       for (var w = 0; w < wanted.length; w++) {
@@ -8407,7 +8434,7 @@ Project description: """${serviceDescription}"""`;
           body = res;
         } else if (fed) {
           parser.end();
-          body = parser.finalBody();
+          body = endedStreamBody(parser);
         }
         var snap = parser.snapshot();
         var fromRow = !!(res && !envelope);
@@ -8446,6 +8473,7 @@ Project description: """${serviceDescription}"""`;
     _applyRecoveredAnswer(itemId, ownerKey, platform, projectId, owner, body, store, degraded) {
       var text = "";
       var isErr = isErrorResponseBody(body);
+      if (!degraded) this._noteReadOutcome(itemId, body);
       if (body != null && !isErr) {
         text = ((isResponsesPlatform(platform) ? extractOpenAIText(body) : extractClaudeText(body)) || "").trim();
       }
@@ -8453,6 +8481,7 @@ Project description: """${serviceDescription}"""`;
         if (degraded) {
           return;
         }
+        this._rec().found[itemId] = "";
         this._clearStreamPendingMark(itemId, ownerKey, true);
         if (this._hasWaitingBubble(itemId, ownerKey)) {
           this.applyTerminal(itemId, EMPTY_PROVIDER_BODY, { ownerKey, platform, projectId, owner, instant: true });
@@ -8461,7 +8490,7 @@ Project description: """${serviceDescription}"""`;
       }
       this.applyTerminal(itemId, body, { ownerKey, platform, projectId, owner, instant: true, correction: true });
       if (!degraded) delete this._rec().incomplete[itemId];
-      if (!store || body == null || isErr) return;
+      if (!store || body == null) return;
       this._finalizeAnswer(itemId, body, { ownerKey, platform, projectId, owner });
     }
     /**
@@ -12579,7 +12608,7 @@ Project description: """${serviceDescription}"""`;
      *  whole and keepable, with if_absent so a complete answer another tab stored wins. */
     _recApplyStreamed(id, item, ch, env, whole) {
       ch.parser.end();
-      var body = ch.parser.finalBody();
+      var body = endedStreamBody(ch.parser);
       var snap = ch.parser.snapshot();
       if (this._recChunks) delete this._recChunks[id];
       this._noteRespondedAt(id, { id, status: "resolved", in_queue: false, responded: env && env.responded });
@@ -14923,7 +14952,7 @@ Project description: """${serviceDescription}"""`;
   (function() {
     var MCP_PROD = "https://mcp.skapi.com";
     var MCP_DEV = "https://mcp-dev.broadwayinc.computer";
-    var BQ_VERSION = "1.26.0" ;
+    var BQ_VERSION = "1.26.1" ;
     var ATTACHMENT_URL_EXPIRES_SECONDS = 600;
     var GOOGLE_AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth";
     var GOOGLE_TOKEN_URL = "https://oauth2.googleapis.com/token";
