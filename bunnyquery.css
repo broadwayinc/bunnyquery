@@ -1352,51 +1352,43 @@
     border-radius: 10px 10px 2px 10px;
 }
 
-/* The opening line while there is nothing else yet: a welcome in the middle of the
-   conversation instead of one small line on top of an empty screen. The first message
-   puts it back at the top as an ordinary line. */
+/* The opening line while there is nothing else yet: at the bottom, right above the text box,
+   at the size of a reply, with the starter questions as a plain list under it. The first
+   message puts it back at the top as an ordinary line. */
+.bq-message.bq-empty-greeting { flex-direction: column; }
 .bq-message.bq-empty-greeting:last-child {
     min-height: 100%;
     margin-bottom: 0;
-    align-items: center;
-    justify-content: center;
+    justify-content: flex-end;
 }
 /* (in :where(), so a page's own `.bq-bubble` or `.bq-empty-greeting .bq-bubble` wins) */
 :where(.bq-message.bq-empty-greeting:last-child) .bq-bubble {
-    max-width: 34rem;
-    padding: 1rem 0 2rem;
+    padding: 0 0 0.75rem;
     color: var(--bq-ink);
-    font-family: var(--bq-mono);
-    font-size: 1.15rem;
-    font-weight: 500;
-    line-height: 1.7;
-    letter-spacing: -0.02em;
-    text-align: center;
-    text-wrap: balance;
+    overflow-wrap: anywhere;
 }
+/* the built-in line, which names the bucket; a Chat Intro can be long, so it stays regular */
+:where(.bq-message.bq-empty-greeting:last-child) .bq-bubble:has(> strong) { font-weight: 600; }
 /* Starter questions under it (agent.vue, the widget's buildStartersEl). */
-.bq-message.bq-empty-greeting { flex-direction: column; }
-.bq-starters {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr));
-    gap: 0.75rem;
-    width: 100%;
-    margin-top: 1rem;
-}
+.bq-starters { width: 100%; }
 .bq-message.bq-empty-greeting .bq-starter {
     display: flex;
-    align-items: flex-start;
-    justify-content: space-between;
-    gap: 0.75rem;
+    align-items: baseline;
+    justify-content: flex-start;
+    gap: 0.6rem;
+    width: 100%;
+    height: auto;
     min-height: 0;
-    padding: 0.85rem 1rem;
-    border: 1px solid var(--bq-line);
-    border-radius: 8px;
+    margin: 0;
+    padding: 0.65rem 0;
+    border: none;
+    border-top: 1px solid var(--bq-line);
+    border-radius: 0;
     background: transparent;
     box-shadow: none;
     color: var(--bq-ink);
     font-family: var(--bq-sans, inherit);
-    font-size: 0.92rem;
+    font-size: 0.95rem;
     font-weight: 400;
     line-height: 1.45;
     letter-spacing: 0;
@@ -1404,10 +1396,8 @@
     white-space: normal;
     cursor: pointer;
 }
-.bq-message.bq-empty-greeting .bq-starter:hover { border-color: var(--bq-main); }
-.bq-starter-arrow { flex: none; color: var(--bq-main); }
-.bq-message.bq-empty-greeting:last-child .bq-starters { margin-top: 0; padding-bottom: 1.5rem; }
-:where(.bq-message.bq-empty-greeting:last-child) .bq-bubble strong { color: var(--bq-main); }
+.bq-message.bq-empty-greeting .bq-starter:hover { color: var(--bq-main); transform: none; }
+.bq-starter-arrow { order: -1; flex: none; color: var(--bq-main); }
 
 /* A face above each reply, only where one was asked for: BunnyQuery.init's
    `bubbleFace`, or --bq-bubble-face set in a page's own CSS. `content` reads the

@@ -1622,8 +1622,7 @@ type ChatGreetingParams = {
     projectName?: string;
     /**
      * The project's own opening line, from the `chat_greeting` key of its
-     * bq::settings record. When set it REPLACES the built-in sentence outright,
-     * including the canUpload variants below: the owner wrote the words, so the
+     * bq::settings record. When set it REPLACES the built-in sentence outright: the owner wrote the words, so the
      * client does not append instructions they chose not to give.
      *
      * It is returned as `lead` with an empty `name`/`tail`, so both clients draw
@@ -1632,12 +1631,6 @@ type ChatGreetingParams = {
      * project named can type the name.
      */
     custom?: string;
-    /**
-     * Whether this session can attach files at all. False for an anonymous
-     * widget visitor and for a frozen database seen by a non-admin: telling
-     * those users to upload is a dead end, so they get the ask-first line.
-     */
-    canUpload?: boolean;
 };
 type ChatGreetingParts = {
     /** Text before the project name. */

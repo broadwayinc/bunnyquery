@@ -5528,8 +5528,8 @@ function buildChatGreeting(params) {
   const custom = typeof params.custom === "string" ? params.custom.trim() : "";
   if (custom) return { lead: custom, name: "", tail: "", text: custom };
   const name = params.projectName ? '"' + params.projectName + '"' : "";
-  const lead = params.canUpload === false ? "Hi! Ask me anything about the data in your bucket" : "Hi! Start by attaching the files related to your bucket";
-  const tail = params.canUpload === false ? "." : ", or pasting plain text into the chat. Once they are indexed, ask me anything about that data.";
+  const lead = "Ask anything about" + (name ? "" : " your bucket");
+  const tail = "";
   return { lead, name, tail, text: lead + (name ? " " + name : "") + tail };
 }
 function chatStarterQuestions() {

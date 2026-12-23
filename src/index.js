@@ -5450,17 +5450,11 @@ import {
     }
 
     /** The opening line, from the engine so agent.vue cannot say something else.
-     *  It leads with the UPLOAD, not with "ask me anything": a project with no
-     *  indexed files has nothing to answer from, and inviting questions first
-     *  reads as a promise the box cannot keep. When the user cannot upload at
-     *  all (anonymous session, or a frozen database for a non-admin, both
-     *  uploadsFrozenForUser) that instruction would be a dead end, so those
-     *  sessions get the ask-first line instead. buildSystemPrompt sends this
+     *  buildSystemPrompt sends this
      *  same text to the model, which never sees the bubble itself. */
     function greetingParts() {
         return buildChatGreeting({
             projectName: S.serviceName,
-            canUpload: !uploadsFrozenForUser(),
             // A project can replace the sentence entirely from its settings page.
             // A SYNC cache read, so it is '' until the settings fetch settles --
             // refreshGreetingEl below is what picks it up when it lands.

@@ -5156,8 +5156,8 @@ Project description: """${serviceDescription}"""`;
     const custom = typeof params.custom === "string" ? params.custom.trim() : "";
     if (custom) return { lead: custom, name: "", tail: "", text: custom };
     const name = params.projectName ? '"' + params.projectName + '"' : "";
-    const lead = params.canUpload === false ? "Hi! Ask me anything about the data in your bucket" : "Hi! Start by attaching the files related to your bucket";
-    const tail = params.canUpload === false ? "." : ", or pasting plain text into the chat. Once they are indexed, ask me anything about that data.";
+    const lead = "Ask anything about" + (name ? "" : " your bucket");
+    const tail = "";
     return { lead, name, tail, text: lead + (name ? " " + name : "") + tail };
   }
   function chatStarterQuestions() {
@@ -14963,7 +14963,7 @@ Project description: """${serviceDescription}"""`;
   (function() {
     var MCP_PROD = "https://mcp.skapi.com";
     var MCP_DEV = "https://mcp-dev.broadwayinc.computer";
-    var BQ_VERSION = "1.27.0" ;
+    var BQ_VERSION = "1.27.1" ;
     var ATTACHMENT_URL_EXPIRES_SECONDS = 600;
     var GOOGLE_AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth";
     var GOOGLE_TOKEN_URL = "https://oauth2.googleapis.com/token";
@@ -19566,7 +19566,6 @@ Project description: """${serviceDescription}"""`;
     function greetingParts() {
       return buildChatGreeting({
         projectName: S.serviceName,
-        canUpload: !uploadsFrozenForUser(),
         // A project can replace the sentence entirely from its settings page.
         // A SYNC cache read, so it is '' until the settings fetch settles --
         // refreshGreetingEl below is what picks it up when it lands.
