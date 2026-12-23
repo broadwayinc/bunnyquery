@@ -2048,13 +2048,15 @@
     white-space: normal;
     overflow: visible;
     text-overflow: clip;
-    vertical-align: top;
-    margin: 0.25em 0;
+    vertical-align: bottom;
+    margin: 0;
 }
 /* Qualified with .bq-md because `.bq-md img` below already sets max-width and
    would otherwise out-specify a bare .bq-img-preview. */
 .bq-md img.bq-img-preview {
     display: block;
+    margin: 0;
+    vertical-align: bottom;
     /* Bounded on BOTH axes so a 12000px panorama and a 40x9000 sliver each land
        inside the bubble; width/height auto keep the aspect ratio. The bubble cap
        differs per client, so the preview carries its own. */

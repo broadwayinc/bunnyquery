@@ -41,6 +41,7 @@ A few notes on how to read this:
   assistant is told to use the word too. Options, methods and ids keep their names.
 - **An indexed file stays at its place in the conversation.** A file whose start time was not recorded was shown under
   every later question; it is now placed by when its indexing ended.
+- An image preview in an answer has no margin and sits on the bottom of its line.
 - Links inside an answer sit on their line again, and the scrollbar follows dark mode.
 
 ---
