@@ -1258,11 +1258,17 @@ export function buildChatDisplayList(
 				linked: st === 'done' && rec.linked && rec.alias_of
 					? { original: rec.alias_of, ms: typeof rec.link_ms === 'number' ? rec.link_ms : undefined } : undefined,
 			};
-			// A record with no `started` cannot be placed in the conversation.
-			// Infinity sorts it to the END (nearest the newest turns) instead of
-			// above every message the user has ever sent — the row is about
-			// something recent, not about the beginning of time.
-			stubList.push({ started: typeof rec.started === 'number' ? rec.started : Infinity, group: sg });
+			// A record with no `started` is one the server created at the run's END,
+			// because the record of its start was gone (upsertIndexRunRecord in the
+			// MCP): it goes where it ended. Sorted last instead, a file indexed
+			// yesterday sat under every question asked since. With neither time it
+			// cannot be placed, and Infinity sorts it to the END (nearest the newest
+			// turns) instead of above every message the user has ever sent.
+			stubList.push({
+				started: typeof rec.started === 'number' ? rec.started
+					: typeof rec.finished === 'number' ? rec.finished : Infinity,
+				group: sg,
+			});
 		}
 	}
 

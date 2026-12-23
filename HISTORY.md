@@ -39,6 +39,8 @@ A few notes on how to read this:
   box's corner.
 - **A project is called a bucket** in everything the chat says: its greeting, notices and progress lines, and the
   assistant is told to use the word too. Options, methods and ids keep their names.
+- **An indexed file stays at its place in the conversation.** A file whose start time was not recorded was shown under
+  every later question; it is now placed by when its indexing ended.
 - Links inside an answer sit on their line again, and the scrollbar follows dark mode.
 
 ---

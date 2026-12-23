@@ -5354,7 +5354,10 @@ function buildChatDisplayList(messages, opts) {
         durationMs: st === "done" ? runRecordDurationMs(rec) : void 0,
         linked: st === "done" && rec.linked && rec.alias_of ? { original: rec.alias_of, ms: typeof rec.link_ms === "number" ? rec.link_ms : void 0 } : void 0
       };
-      stubList.push({ started: typeof rec.started === "number" ? rec.started : Infinity, group: sg });
+      stubList.push({
+        started: typeof rec.started === "number" ? rec.started : typeof rec.finished === "number" ? rec.finished : Infinity,
+        group: sg
+      });
     }
   }
   var suppressAnchor = {};
