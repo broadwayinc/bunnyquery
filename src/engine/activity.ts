@@ -167,12 +167,12 @@ function toolLines(tool: string, i: any, lang: Lang): string[] {
 			return ko ? [
 				q ? (f ? f + '에서 "' + q + '" 찾는 중' : '파일에서 "' + q + '" 찾는 중') : '파일에서 찾는 중',
 				'모든 페이지를 확인하는 중',
-				'아직 찾는 중, 큰 프로젝트는 조금 더 걸려요',
+				'아직 찾는 중, 큰 버킷은 조금 더 걸려요',
 				'계속 찾는 중, 기다려 주셔서 감사해요',
 			] : [
 				q ? (f ? 'Searching ' + f + ' for "' + q + '"' : 'Searching your files for "' + q + '"') : 'Searching your files',
 				'Checking every page',
-				'Still searching, big projects take a bit longer',
+				'Still searching, big buckets take a bit longer',
 				'Still searching, thanks for waiting',
 			];
 		case 'readFileContent':
@@ -214,7 +214,7 @@ function toolLines(tool: string, i: any, lang: Lang): string[] {
 		case 'getTemporaryUrl': return ko ? [f ? f + ' 링크를 만드는 중' : '링크를 만드는 중', T.ko.still] : [f ? 'Getting a link to ' + f : 'Getting a link', T.en.still];
 		case 'getToolResponsePage': return ko ? ['결과의 다음 부분을 읽는 중', T.ko.still] : ['Reading the next part of the results', T.en.still];
 		case 'correctSearchLink': return ko ? ['페이지 링크를 확인하는 중', T.ko.still] : ['Checking the page link', T.en.still];
-		case 'getProjectInfos': return ko ? ['프로젝트 정보를 확인하는 중', T.ko.still] : ['Checking the project details', T.en.still];
+		case 'getProjectInfos': return ko ? ['버킷 정보를 확인하는 중', T.ko.still] : ['Checking the bucket details', T.en.still];
 		case 'getProfile': return ko ? ['계정 정보를 확인하는 중', T.ko.still] : ['Checking your account', T.en.still];
 		case 'web_search':
 		case 'web_search_call':

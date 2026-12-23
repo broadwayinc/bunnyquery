@@ -53,7 +53,7 @@
   };
   var UPLOAD_ACCESS_HINTS = {
     public: "Anyone can ask about this file, including visitors who are not logged in.",
-    authorized: "Only users signed in to this project can ask about this file.",
+    authorized: "Only users signed in to this bucket can ask about this file.",
     private: "Only you can ask about this file."
   };
   function isUploadAccessLevel(value) {
@@ -1184,6 +1184,7 @@ Zucchini,29,$43.50
 Any format works the same way: \`\`\`my-data.json, \`\`\`index.html, \`\`\`sample.txt.`;
     systemPrompt += `
 About BunnyQuery (this app - questions about it are in scope):
+NAMING: users know a project as a "bucket". In these instructions and in the tools "project" means the same thing, but in what you write to the user always say "bucket" ("your bucket", "the bucket owner"), and read "bucket" in a question as this project.
 You are the assistant inside BunnyQuery, an AI assistant for the user's own business data. Instead of digging through folders, dashboards and files, the user uploads their documents, spreadsheets, images, notes and records, BunnyQuery indexes them into this project's database, and you answer questions, write reports and summarize from THAT data rather than from the open internet. Each project has its own data, its own AI platform (ChatGPT or Claude, powered by the project owner's own API key) and its own base prompt. BunnyQuery is built on Skapi (www.skapi.com), so the same project database is also reachable over MCP from any MCP-compatible AI client (mcp.skapi.com), and this chat can be embedded in a website as a widget with one script tag. Answer product questions from the facts in this section. If you are asked something about BunnyQuery that is NOT stated here - pricing, plan limits, a roadmap, a feature you cannot see - say you are not certain and point the user at the project owner or the BunnyQuery site, rather than inventing it.
 How data gets in: ${canUpload === false ? `this user CANNOT upload in this session (they are not signed in, or the project's database is frozen for non-admins), and the attach affordances are hidden from them. Never instruct them to attach, drag in or upload a file, and never blame a missing answer on them not having uploaded it. Answer from what is already indexed, and when something genuinely is not in the project, say so and suggest asking the project's owner to add it.` : `the user attaches files to a chat message with the paperclip button in the composer, or drags and drops them onto the chat (whole folders work; up to 20 files per message). Uploaded files land in this project's file storage and are indexed automatically: read end to end and turned into database records. "Indexed" means exactly that, and it is why you can only answer from a file once its indexing has finished. While a file indexes, the chat shows a status row for it: yellow while it is working, green when it is indexed, red if it failed. A large file is indexed in windows over several passes, which takes longer; indexing runs on the server, so it keeps going if the user closes the page and the row is still there when they come back. The user can also paste plain text straight into the chat and ask you to save it - store it with the postRecords tool. BunnyQuery reads over 50 formats: office documents (.docx, .xlsx, .pptx, .hwp, .hwpx, .odt, .ods, .odp, .epub), email (.eml), PDFs, images, .csv/.tsv, .json, .xml, .html, .txt/.md and source code. Images and scanned PDFs are read with vision at index time.`}
 Getting answers out: the user asks in plain language, in any language, and you answer from this project's data. You can also produce reports and downloadable files (CSV and the rest) as described in the File generation rules above, and any stored file can be handed back as a link, with images rendering inline in the chat.${""}${`
@@ -5152,13 +5153,13 @@ Project description: """${serviceDescription}"""`;
     const custom = typeof params.custom === "string" ? params.custom.trim() : "";
     if (custom) return { lead: custom, name: "", tail: "", text: custom };
     const name = params.projectName ? '"' + params.projectName + '"' : "";
-    const lead = params.canUpload === false ? "Hi! Ask me anything about the data in your project" : "Hi! Start by attaching the files related to your project";
+    const lead = params.canUpload === false ? "Hi! Ask me anything about the data in your bucket" : "Hi! Start by attaching the files related to your bucket";
     const tail = params.canUpload === false ? "." : ", or pasting plain text into the chat. Once they are indexed, ask me anything about that data.";
     return { lead, name, tail, text: lead + (name ? " " + name : "") + tail };
   }
   function chatStarterQuestions() {
     return [
-      "What files are in this project?",
+      "What files are in this bucket?",
       "Summarize the most recent file.",
       "What can I ask about this data?"
     ];
@@ -5176,7 +5177,7 @@ Project description: """${serviceDescription}"""`;
     "getTags",
     "getIndexes"
   ];
-  var NO_DATA_TOOL_MARK = "No project data was read for this answer";
+  var NO_DATA_TOOL_MARK = "No bucket data was read for this answer";
   function citationFileName(path) {
     var segs = String(path || "").split("/");
     for (var i = segs.length - 1; i >= 0; i--) {
@@ -5742,12 +5743,12 @@ Project description: """${serviceDescription}"""`;
         return ko ? [
           q ? f ? f + '\uC5D0\uC11C "' + q + '" \uCC3E\uB294 \uC911' : '\uD30C\uC77C\uC5D0\uC11C "' + q + '" \uCC3E\uB294 \uC911' : "\uD30C\uC77C\uC5D0\uC11C \uCC3E\uB294 \uC911",
           "\uBAA8\uB4E0 \uD398\uC774\uC9C0\uB97C \uD655\uC778\uD558\uB294 \uC911",
-          "\uC544\uC9C1 \uCC3E\uB294 \uC911, \uD070 \uD504\uB85C\uC81D\uD2B8\uB294 \uC870\uAE08 \uB354 \uAC78\uB824\uC694",
+          "\uC544\uC9C1 \uCC3E\uB294 \uC911, \uD070 \uBC84\uD0B7\uC740 \uC870\uAE08 \uB354 \uAC78\uB824\uC694",
           "\uACC4\uC18D \uCC3E\uB294 \uC911, \uAE30\uB2E4\uB824 \uC8FC\uC154\uC11C \uAC10\uC0AC\uD574\uC694"
         ] : [
           q ? f ? "Searching " + f + ' for "' + q + '"' : 'Searching your files for "' + q + '"' : "Searching your files",
           "Checking every page",
-          "Still searching, big projects take a bit longer",
+          "Still searching, big buckets take a bit longer",
           "Still searching, thanks for waiting"
         ];
       case "readFileContent":
@@ -5797,7 +5798,7 @@ Project description: """${serviceDescription}"""`;
       case "correctSearchLink":
         return ko ? ["\uD398\uC774\uC9C0 \uB9C1\uD06C\uB97C \uD655\uC778\uD558\uB294 \uC911", T.ko.still] : ["Checking the page link", T.en.still];
       case "getProjectInfos":
-        return ko ? ["\uD504\uB85C\uC81D\uD2B8 \uC815\uBCF4\uB97C \uD655\uC778\uD558\uB294 \uC911", T.ko.still] : ["Checking the project details", T.en.still];
+        return ko ? ["\uBC84\uD0B7 \uC815\uBCF4\uB97C \uD655\uC778\uD558\uB294 \uC911", T.ko.still] : ["Checking the bucket details", T.en.still];
       case "getProfile":
         return ko ? ["\uACC4\uC815 \uC815\uBCF4\uB97C \uD655\uC778\uD558\uB294 \uC911", T.ko.still] : ["Checking your account", T.en.still];
       case "web_search":
@@ -15298,7 +15299,7 @@ Project description: """${serviceDescription}"""`;
     }
     function composerPlaceholder() {
       if (typeof S.opts.inputPlaceholder === "string") return S.opts.inputPlaceholder;
-      return "Ask anything about: " + (S.serviceName || "your project");
+      return "Ask anything about: " + (S.serviceName || "your bucket");
     }
     function brandTitleText() {
       if (typeof S.opts.title === "string") return S.opts.title;
@@ -16689,7 +16690,7 @@ Project description: """${serviceDescription}"""`;
           { class: "bq-modal" },
           h("button", { class: "bq-modal-close", type: "button", html: "&times;", onclick: close }),
           h("div", { class: "bq-modal-delete-header" }, h("span", { text: "Disable account" })),
-          h("p", { class: "bq-modal-desc" }, "Your data and projects will be hidden and permanently removed after 30 days. You can re-enable within that window by logging in."),
+          h("p", { class: "bq-modal-desc" }, "Your data and buckets will be hidden and permanently removed after 30 days. You can re-enable within that window by logging in."),
           h("label", { class: "bq-checkbox", style: { marginBottom: "1rem" } }, agree, h("span", { text: "I understand and want to disable my account." })),
           err,
           h(
@@ -16917,7 +16918,7 @@ Project description: """${serviceDescription}"""`;
         return readyProjectSettings(S.projectId).then(function() {
           if (uploadsBelowLevelForUser()) {
             applyUploadLevelGate();
-            var err = new Error("Your access level is below the level this project records files at, so you cannot upload files here.");
+            var err = new Error("Your access level is below the level this bucket records files at, so you cannot upload files here.");
             err.code = "BELOW_UPLOAD_LEVEL";
             throw err;
           }
@@ -19867,7 +19868,7 @@ Project description: """${serviceDescription}"""`;
               h(
                 "div",
                 { class: "bq-disabled-inner" },
-                h("div", { text: "This chat isn't available yet \u2014 the project admin hasn't set up an AI agent." })
+                h("div", { text: "This chat isn't available yet \u2014 the bucket admin hasn't set up an AI agent." })
               )
             )
           );
@@ -20216,7 +20217,7 @@ Project description: """${serviceDescription}"""`;
               )
             )
           ));
-          body.push(h("p", { class: "bq-modal-desc", text: `To index the stored copies again, choose Reindex. Re-indexing also removes everything search has learned about this file from people's questions and corrections. To upload such files again instead, turn off "Skip duplicate files" in the project settings.` }));
+          body.push(h("p", { class: "bq-modal-desc", text: `To index the stored copies again, choose Reindex. Re-indexing also removes everything search has learned about this file from people's questions and corrections. To upload such files again instead, turn off "Skip duplicate files" in the bucket settings.` }));
           reindexBtn = h("button", { class: "btn", type: "button", onclick: function() {
             if (reindexing) return;
             reindexing = true;

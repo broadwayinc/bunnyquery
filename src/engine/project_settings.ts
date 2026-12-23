@@ -92,7 +92,7 @@ export const UPLOAD_ACCESS_LABELS: Record<NamedUploadAccessGroup, string> = {
 
 export const UPLOAD_ACCESS_HINTS: Record<NamedUploadAccessGroup, string> = {
 	public: 'Anyone can ask about this file, including visitors who are not logged in.',
-	authorized: 'Only users signed in to this project can ask about this file.',
+	authorized: 'Only users signed in to this bucket can ask about this file.',
 	private: 'Only you can ask about this file.',
 };
 
@@ -121,7 +121,7 @@ export function uploadAccessLabel(group: UploadAccessGroup | null | undefined): 
 export function uploadAccessHint(group: UploadAccessGroup | null | undefined): string {
 	if (typeof group === 'number') {
 		return group >= MAX_UPLOAD_ACCESS_LEVEL
-			? 'Only the project owner and admins (access level 99) can ask about this file.'
+			? 'Only the bucket owner and admins (access level 99) can ask about this file.'
 			: `Only users with access level ${group} or higher can ask about this file.`;
 	}
 	return UPLOAD_ACCESS_HINTS[(group || DEFAULT_UPLOAD_ACCESS_GROUP) as NamedUploadAccessGroup] || UPLOAD_ACCESS_HINTS.authorized;

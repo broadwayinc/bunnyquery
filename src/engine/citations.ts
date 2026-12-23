@@ -43,7 +43,7 @@ export var DATA_TOOL_NAMES = [
 ];
 
 /** The mark's text, single-sourced so the two clients cannot word it differently. */
-export var NO_DATA_TOOL_MARK = 'No project data was read for this answer';
+export var NO_DATA_TOOL_MARK = 'No bucket data was read for this answer';
 
 /** The file name of a storage path: its last non-empty segment. */
 export function citationFileName(path: string): string {

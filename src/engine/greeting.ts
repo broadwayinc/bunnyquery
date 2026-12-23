@@ -58,8 +58,8 @@ export function buildChatGreeting(params: ChatGreetingParams): ChatGreetingParts
 	// canUpload is opt-out: a caller that does not know defaults to the
 	// upload-first line, which is the right lead for every ordinary session.
 	const lead = params.canUpload === false
-		? 'Hi! Ask me anything about the data in your project'
-		: 'Hi! Start by attaching the files related to your project';
+		? 'Hi! Ask me anything about the data in your bucket'
+		: 'Hi! Start by attaching the files related to your bucket';
 	const tail = params.canUpload === false
 		? '.'
 		: ', or pasting plain text into the chat. Once they are indexed, ask me anything about that data.';
@@ -73,7 +73,7 @@ export function buildChatGreeting(params: ChatGreetingParams): ChatGreetingParts
  */
 export function chatStarterQuestions(): string[] {
 	return [
-		'What files are in this project?',
+		'What files are in this bucket?',
 		'Summarize the most recent file.',
 		'What can I ask about this data?',
 	];

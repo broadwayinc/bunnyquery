@@ -650,7 +650,7 @@ import {
      *  including with "" for no placeholder at all. */
     function composerPlaceholder() {
         if (typeof S.opts.inputPlaceholder === "string") return S.opts.inputPlaceholder;
-        return "Ask anything about: " + (S.serviceName || "your project");
+        return "Ask anything about: " + (S.serviceName || "your bucket");
     }
     function brandTitleText() {
         if (typeof S.opts.title === "string") return S.opts.title;
@@ -1907,7 +1907,7 @@ import {
             return h("div", { class: "bq-modal" },
                 h("button", { class: "bq-modal-close", type: "button", html: "&times;", onclick: close }),
                 h("div", { class: "bq-modal-delete-header" }, h("span", { text: "Disable account" })),
-                h("p", { class: "bq-modal-desc" }, "Your data and projects will be hidden and permanently removed after 30 days. You can re-enable within that window by logging in."),
+                h("p", { class: "bq-modal-desc" }, "Your data and buckets will be hidden and permanently removed after 30 days. You can re-enable within that window by logging in."),
                 h("label", { class: "bq-checkbox", style: { marginBottom: "1rem" } }, agree, h("span", { text: "I understand and want to disable my account." })),
                 err,
                 h("div", { class: "bq-modal-btns" },
@@ -2119,7 +2119,7 @@ import {
             return readyProjectSettings(S.projectId).then(function () {
                 if (uploadsBelowLevelForUser()) {
                     applyUploadLevelGate();
-                    var err = new Error("Your access level is below the level this project records files at, so you cannot upload files here.");
+                    var err = new Error("Your access level is below the level this bucket records files at, so you cannot upload files here.");
                     err.code = "BELOW_UPLOAD_LEVEL";
                     throw err;
                 }
@@ -5904,7 +5904,7 @@ import {
                 chatArea = h("div", { class: "bq-chat" },
                     h("div", { class: "bq-disabled-overlay" },
                         h("div", { class: "bq-disabled-inner" },
-                            h("div", { text: "This chat isn't available yet — the project admin hasn't set up an AI agent." }))));
+                            h("div", { text: "This chat isn't available yet — the bucket admin hasn't set up an AI agent." }))));
                 return h("div", { class: "bq-meta" }, header, chatArea);
             }
 
@@ -6289,7 +6289,7 @@ import {
                         h("p", { class: "bq-upload-error-heading", text: "already uploaded (same name and size)" }),
                         h("ul", { class: "bq-upload-error-files" },
                             duplicates.map(function (d) { return h("li", { text: d.label, translate: "no" }); })))));
-                body.push(h("p", { class: "bq-modal-desc", text: "To index the stored copies again, choose Reindex. Re-indexing also removes everything search has learned about this file from people's questions and corrections. To upload such files again instead, turn off \"Skip duplicate files\" in the project settings." }));
+                body.push(h("p", { class: "bq-modal-desc", text: "To index the stored copies again, choose Reindex. Re-indexing also removes everything search has learned about this file from people's questions and corrections. To upload such files again instead, turn off \"Skip duplicate files\" in the bucket settings." }));
                 reindexBtn = h("button", { class: "btn", type: "button", onclick: function () {
                     if (reindexing) return;
                     reindexing = true;

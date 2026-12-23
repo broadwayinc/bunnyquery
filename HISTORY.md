@@ -37,6 +37,8 @@ A few notes on how to read this:
 - **For pages with their own CSS.** Class names are the same. `--bq-sans` is new: set it on `.bq-agent` to use another
   font for messages. `.bq-input-wrap` now draws the composer's border, not `.bq-input`, and Send is placed over that
   box's corner.
+- **A project is called a bucket** in everything the chat says: its greeting, notices and progress lines, and the
+  assistant is told to use the word too. Options, methods and ids keep their names.
 - Links inside an answer sit on their line again, and the scrollbar follows dark mode.
 
 ---
