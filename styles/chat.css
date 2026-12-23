@@ -19,25 +19,29 @@
  * Token contract (the consumer must define these): --bq-paper, --bq-line,
  * --bq-muted, --bq-main, --bq-success-bg, --bq-success-border, --bq-danger,
  * --bq-danger-bg, --bq-warning, --bq-warning-bg, --bq-warning-border,
- * --bq-code-bg, --bq-code-fg.
+ * --bq-code-bg, --bq-code-fg. Optional: --bq-sans, the reading font of the
+ * messages (set it to a font of your own, or to `inherit`); --bq-mono, code.
  */
 
 /* ---- messages + bubbles --------------------------------------------------*/
-.bq-message { display: flex; margin-bottom: 0.9rem; }
+.bq-message { display: flex; margin-bottom: 1.5rem; }
 .bq-message.is-user { justify-content: flex-end; }
 .bq-message.is-assistant { justify-content: flex-start; }
 
 .bq-bubble {
     max-width: 100%;
-    padding: 0.55rem 0.7rem;
+    padding: 0.7rem 1rem;
     border: 1px solid var(--bq-line);
+    border-radius: 10px;
     white-space: pre-wrap;
-    line-height: 1.45;
-    font-size: 0.83rem;
+    /* sentences: the reading font. Names, tables of figures and controls round the
+       conversation stay in the code font of the page they are on. */
+    font-family: var(--bq-sans, inherit);
+    line-height: 1.6;
+    font-size: 0.95rem;
+    letter-spacing: 0;
     background: var(--bq-paper);
-    /* the house hard shadow (same as buttons/cards); themed so the edge
-       stays visible on a dark paper (fallback = the light value) */
-    box-shadow: 2px 2px var(--bq-shadow, rgba(0, 0, 0, 0.12));
+    box-shadow: none;
 }
 .bq-bubble span { word-break: break-word; }
 /* An ordinary reply is plain text on the conversation: no box around it. The
@@ -50,9 +54,10 @@
     padding: 0;
     border: 0;
     box-shadow: none;
+    border-radius: 0;
     background: transparent;
-    font-size: 0.86rem;
-    line-height: 1.6;
+    font-size: 0.97rem;
+    line-height: 1.7;
 }
 /* A user's message is its tint alone, no grey edge. Transparent and not removed, so the
    size stays; in :where() like the rule above, so a page's own border wins, and the
@@ -62,8 +67,36 @@
    admin bridges it to --bq-pink-bg. */
 .bq-message.is-user .bq-bubble {
     background: var(--bq-main-bg);
-    box-shadow: none;
 }
+/* The corner nearest the user is the pointed one, and a long question never runs the
+   whole width. */
+:where(.bq-message.is-user:not(.bq-index-pass)) .bq-bubble {
+    max-width: 85%;
+    border-radius: 10px 10px 2px 10px;
+}
+
+/* The opening line while there is nothing else yet: a welcome in the middle of the
+   conversation instead of one small line on top of an empty screen. The first message
+   puts it back at the top as an ordinary line. */
+.bq-message.bq-empty-greeting:last-child {
+    min-height: 100%;
+    margin-bottom: 0;
+    align-items: center;
+    justify-content: center;
+}
+.bq-message.bq-empty-greeting:last-child .bq-bubble {
+    max-width: 34rem;
+    padding: 1rem 0 2rem;
+    color: var(--bq-ink);
+    font-family: var(--bq-mono);
+    font-size: 1.15rem;
+    font-weight: 500;
+    line-height: 1.7;
+    letter-spacing: -0.02em;
+    text-align: center;
+    text-wrap: balance;
+}
+.bq-message.bq-empty-greeting:last-child .bq-bubble strong { color: var(--bq-main); }
 
 /* A face above each reply, only where one was asked for: BunnyQuery.init's
    `bubbleFace`, or --bq-bubble-face set in a page's own CSS. `content` reads the
@@ -97,7 +130,7 @@
     align-items: center;
     column-gap: 0.6rem;
     color: var(--bq-muted);
-    font-size: 0.8rem;
+    font-size: 0.92rem;
 }
 :where(.bq-message.is-assistant:not(.is-error, .is-cancelled, .bq-index-pass)) .bq-bubble:has(> .bq-loader)::before {
     grid-column: 1 / -1;
@@ -173,14 +206,14 @@
 .bq-pending-note {
     display: block;
     margin-top: 0.35rem;
-    font-size: 0.7rem;
+    font-size: 0.78rem;
     color: var(--bq-warning);
     font-style: italic;
 }
 .bq-cancel-error {
     display: block;
     margin-top: 0.3rem;
-    font-size: 0.68rem;
+    font-size: 0.78rem;
     color: var(--bq-danger);
     font-style: italic;
     clear: both;
@@ -194,7 +227,7 @@
    reads as an error: nothing on screen is wrong, it is only not being refreshed
    right now. */
 .bq-chat-status {
-    font-size: 0.7rem;
+    font-size: 0.78rem;
     font-style: italic;
     line-height: 1.3;
     text-align: center;
@@ -204,29 +237,33 @@
 /* Under an answer that read something: one chip per cited file (and page, in
    the label only). The chips are the ordinary stored-file link chips
    (.bq-link-button, emitted by renderInlineLinkHtml), so they inherit the
-   expired / refreshing / unavailable states and the hover rule; this only lays
-   them out as a row under a hairline. Absent entirely when there is nothing to
+   expired / refreshing / unavailable states and the hover rule; this lays them
+   out as a row of small tinted tags. Absent entirely when there is nothing to
    cite, so a plain bubble is laid out exactly as before. */
 .bq-citations {
     display: flex;
     flex-wrap: wrap;
     align-items: baseline;
-    gap: 0.25rem 0.6rem;
-    margin-top: 0.45rem;
-    padding-top: 0.35rem;
-    border-top: 1px solid var(--bq-line);
-    font-size: 0.72rem;
-    line-height: 1.35;
+    gap: 0.4rem;
+    margin-top: 0.9rem;
+    font-size: 0.78rem;
+    line-height: 1.4;
     white-space: normal;
     clear: both;
 }
-.bq-citations .bq-link-button { max-width: 16rem; }
+.bq-citations .bq-link-button {
+    max-width: min(100%, 20rem);
+    padding: 0.2rem 0.55rem;
+    border-radius: 4px;
+    background: var(--bq-main-bg);
+}
+.bq-citations .bq-link-button.is-unavailable { background: rgba(127, 127, 127, 0.1); }
 /* The answer used no data tool: a small muted line, never a colour that reads
    as an error (the answer may still be right; what it was not is READ). */
 .bq-no-source-note {
     display: block;
-    margin-top: 0.35rem;
-    font-size: 0.68rem;
+    margin-top: 0.5rem;
+    font-size: 0.78rem;
     font-style: italic;
     color: var(--bq-muted);
     clear: both;
@@ -242,7 +279,7 @@
     background: transparent;
     color: var(--bq-muted);
     font: inherit;
-    font-size: 0.68rem;
+    font-size: 0.78rem;
     line-height: 1.3;
     text-align: left;
     cursor: pointer;
@@ -256,11 +293,11 @@
    assistant turn). Muted and small so it never competes with the message. */
 .bq-msg-time {
     display: block;
-    margin-top: 0.25rem;
-    font-size: 0.62rem;
-    line-height: 1;
+    margin-top: 0.4rem;
+    font-size: 0.72rem;
+    line-height: 1.2;
     color: var(--bq-muted);
-    opacity: 0.7;
+    opacity: 0.8;
     clear: both;
 }
 .bq-message.is-user .bq-msg-time { text-align: right; }
@@ -330,7 +367,7 @@
    chatboxes (this file is bunnyquery/styles/chat.css, which agent.vue imports). */
 .bq-stream-recover-note {
     display: block;
-    font-size: 0.72rem;
+    font-size: 0.85rem;
     color: var(--bq-muted);
     font-style: italic;
 }
@@ -343,11 +380,11 @@
     border: 1px solid var(--bq-line);
     background: transparent;
     color: inherit;
-    font-size: 0.72rem;
+    font-size: 0.78rem;
     line-height: 1.3;
     cursor: pointer;
     box-shadow: none;
-    border-radius: 0;
+    border-radius: 4px;
 }
 .bq-stream-recover-btn:hover { background: rgba(127, 127, 127, 0.12); }
 .bq-bubble.is-stream-failed .bq-stream-recover-btn { border-color: var(--bq-warning-border); color: var(--bq-warning); }
@@ -362,6 +399,7 @@
     display: block;
     margin-bottom: 0.5rem;
     border: 1px solid var(--bq-line);
+    border-radius: 8px;
     background: rgba(127, 127, 127, 0.05);
 }
 /* Three states, three colours, and the row is readable at a glance without
@@ -382,9 +420,9 @@
     align-items: center;
     gap: 0.5rem;
     width: 100%;
-    padding: 0.45rem 0.6rem;
+    padding: 0.55rem 0.8rem;
     border: 0;
-    border-radius: 0;
+    border-radius: 7px;
     box-shadow: none;
     background: transparent;
     color: var(--bq-muted);
@@ -506,7 +544,7 @@
     padding: 0.1rem 0.4rem;
     min-height: 0;
     border: 1px solid currentColor;
-    border-radius: 0;
+    border-radius: 4px;
     background: transparent;
     color: inherit;
     font: inherit;
@@ -514,7 +552,7 @@
     line-height: 1.3;
     letter-spacing: 0.02em;
     cursor: pointer;
-    box-shadow: 2px 2px rgba(0, 0, 0, 0.12);
+    box-shadow: none;
     opacity: 0.8;
 }
 .bq-index-cancel:hover:not(.is-disabled) { background: var(--bq-warning-bg); color: var(--bq-warning); opacity: 1; }
@@ -538,12 +576,10 @@
     padding-left: 0.7rem;
     border-left: 2px solid var(--bq-line);
 }
-.bq-message.bq-index-pass .bq-bubble { font-size: 0.78rem; }
-/* Passes inside a collapsed indexing row keep the pre-swap, flat look: no
-   hard shadow, requests on plain paper, responses in the success tint. The
+.bq-message.bq-index-pass .bq-bubble { font-size: 0.85rem; padding: 0.55rem 0.8rem; }
+/* Passes inside a collapsed indexing row: requests on plain paper, responses in the success tint. The
    state tints stay on top of this — error/cancelled danger and the queued
    warning are excluded here so those rules keep winning. */
-.bq-message.bq-index-pass .bq-bubble { box-shadow: none; }
 .bq-message.bq-index-pass.is-user:not(.is-cancelled):not(.is-pending-older) .bq-bubble {
     background: var(--bq-paper);
 }
@@ -554,7 +590,9 @@
 /* Close the run: the next ordinary message needs its normal breathing room.
    NOT scoped to .bq-message: the trailing loader below is a run member too, and
    requiring .bq-message would silently drop the gap whenever it is the last one. */
-.bq-index-pass + :not(.bq-index-pass) { margin-top: 0.55rem; }
+.bq-index-pass + :not(.bq-index-pass) { margin-top: 0.9rem; }
+/* and so does an ordinary message right after a run of collapsed rows */
+.bq-index-group + .bq-message:not(.bq-index-pass) { margin-top: 1.25rem; }
 /* Trailing loader: an open row keeps a "still working" mark of its own for as long
    as the file's indexing is not confirmed over. It sits on the same rail as the
    passes so it reads as the run continuing rather than as a message of its own —
@@ -766,44 +804,47 @@
 .bq-md { white-space: normal; word-break: break-word; }
 .bq-md > :first-child { margin-top: 0; }
 .bq-md > :last-child { margin-bottom: 0; }
-.bq-md p { margin: 0.4em 0; }
+.bq-md p { margin: 0.65em 0; }
 .bq-md h1 { font-size: 1.3em; }
 .bq-md h2 { font-size: 1.18em; }
 .bq-md h3 { font-size: 1.08em; }
 .bq-md h4, .bq-md h5, .bq-md h6 { font-size: 1em; }
 .bq-md h1, .bq-md h2, .bq-md h3, .bq-md h4, .bq-md h5, .bq-md h6 {
-    margin: 0.8em 0 0.35em;
-    line-height: 1.25;
+    margin: 1.1em 0 0.45em;
+    line-height: 1.35;
     font-weight: 600;
 }
-.bq-md ul, .bq-md ol { margin: 0.4em 0; padding-left: 1.4em; }
-.bq-md li { margin: 0.15em 0; }
+.bq-md ul, .bq-md ol { margin: 0.65em 0; padding-left: 1.5em; }
+.bq-md li { margin: 0.3em 0; }
 .bq-md li > p { margin: 0.2em 0; }
 .bq-md blockquote {
-    margin: 0.5em 0;
-    padding: 0.2em 0.8em;
+    margin: 0.75em 0;
+    padding: 0.45em 1em;
     border-left: 3px solid var(--bq-line);
+    border-radius: 0 6px 6px 0;
     color: var(--bq-muted);
     background: rgba(127, 127, 127, 0.08);
 }
+.bq-md blockquote > :first-child { margin-top: 0; }
+.bq-md blockquote > :last-child { margin-bottom: 0; }
 .bq-md hr { border: none; border-top: 1px solid var(--bq-line); margin: 0.8em 0; }
-.bq-md a { color: var(--bq-main); text-decoration: underline;vertical-align: text-bottom; }
+.bq-md a { color: var(--bq-main); text-decoration: underline; }
 .bq-md a:hover { text-decoration: none; }
 .bq-md code {
-    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-    font-size: 0.9em;
-    padding: 0.1em 0.35em;
-    background: rgba(127, 127, 127, 0.16);
-    border-radius: 0;
+    font-family: var(--bq-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
+    font-size: 0.88em;
+    padding: 0.12em 0.38em;
+    background: rgba(127, 127, 127, 0.14);
+    border-radius: 4px;
     white-space: pre-wrap;
     word-break: break-word;
 }
 .bq-md pre {
-    margin: 0.5em 0;
-    padding: 0.6em 0.8em;
+    margin: 0.75em 0;
+    padding: 0.85em 1.1em;
     background: var(--bq-code-bg);
     color: var(--bq-code-fg);
-    border-radius: 0;
+    border-radius: 8px;
     overflow-x: auto;
     white-space: pre;
 }
@@ -817,12 +858,13 @@
 }
 .bq-md table {
     border-collapse: collapse;
-    margin: 0.5em 0;
-    font-size: 0.95em;
+    margin: 0.75em 0;
+    font-size: 0.92em;
+    line-height: 1.5;
     display: block;
     overflow-x: auto;
 }
-.bq-md th, .bq-md td { border: 1px solid var(--bq-line); padding: 0.3em 0.55em; text-align: left; }
+.bq-md th, .bq-md td { border: 1px solid var(--bq-line); padding: 0.45em 0.8em; text-align: left; }
 .bq-md th { background: rgba(127, 127, 127, 0.1); font-weight: 600; }
 .bq-md img { max-width: 100%; height: auto; border-radius: 4px; }
 .bq-md strong { font-weight: 600; }
