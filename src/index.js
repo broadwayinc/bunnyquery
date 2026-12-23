@@ -42,6 +42,7 @@ import {
     notifyAgentSaveAttachment,
     buildChatSystemPrompt,
     buildChatGreeting,
+    chatStarterQuestions,
     setProjectContextWindow,
     parseAiAgentValue as engineParseAiAgentValue,
     // The project's BunnyQuery settings, which now live in a record in the
@@ -5451,6 +5452,28 @@ import {
         if (next.textContent === cur.textContent) return;
         cur.parentNode.replaceChild(next, cur);
     }
+    /** Starter questions under the greeting while nothing has been said yet (agent.vue shows
+     *  the same ones). `opts.starterQuestions` replaces the list, false or [] shows none. */
+    function buildStartersEl() {
+        if (CS.messages.length || CS.loadingHistory || !chatEnabled() || S.aiPlatform === "none") return null;
+        var own = S.opts.starterQuestions;
+        var list = own === false ? [] : Array.isArray(own) ? own : chatStarterQuestions();
+        list = list.filter(function (q) { return typeof q === "string" && q.trim(); });
+        if (!list.length) return null;
+        return h("div", { class: "bq-starters" }, list.map(function (q) {
+            return h("button", { class: "bq-starter", type: "button", onclick: function () { askStarter(q); } },
+                h("span", { text: q }),
+                h("span", { class: "bq-starter-arrow", "aria-hidden": "true", translate: "no", text: "\u2197" }));
+        }));
+    }
+    /** Asks a starter question, unless the composer already holds something of the user's. */
+    function askStarter(question) {
+        if (!CS.inputEl) return;
+        if (CS.inputEl.value.trim() || composerAttachments().length) { CS.inputEl.focus(); return; }
+        CS.inputEl.value = question;
+        sendMessage();
+    }
+
     /** The permanent opening bubble. An ordinary assistant message: same class,
      *  same bubble, so it is styled like every other reply. */
     function buildGreetingEl() {
@@ -5464,7 +5487,7 @@ import {
         append(bubble, parts.lead);
         append(bubble, name);
         append(bubble, parts.tail);
-        return h("div", { class: "bq-message is-assistant bq-empty-greeting" }, bubble);
+        return h("div", { class: "bq-message is-assistant bq-empty-greeting" }, bubble, buildStartersEl());
     }
 
     function historyLoadingEl(initial) {
@@ -6494,6 +6517,9 @@ import {
             // Placeholder in the chat composer. null keeps
             // "Ask anything about: <project name>".
             inputPlaceholder: null,
+            // Questions offered in an empty chat. null shows the built-in ones; an
+            // array of strings replaces them; false shows none.
+            starterQuestions: null,
             // Whether an ANONYMOUS visitor is offered a Login button in the chat
             // header. Only ever shown to a signed-out visitor in the first place
             // (a signed-in user gets the settings gear there), so this turns that

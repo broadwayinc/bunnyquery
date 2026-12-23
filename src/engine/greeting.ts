@@ -65,3 +65,16 @@ export function buildChatGreeting(params: ChatGreetingParams): ChatGreetingParts
 		: ', or pasting plain text into the chat. Once they are indexed, ask me anything about that data.';
 	return { lead, name, tail, text: lead + (name ? ' ' + name : '') + tail };
 }
+
+/**
+ * Questions a visitor can start with, offered under the greeting while the chat is empty.
+ * One list for both clients. Each has to make sense for ANY project, one with no files yet
+ * included, so none of them names a subject.
+ */
+export function chatStarterQuestions(): string[] {
+	return [
+		'What files are in this project?',
+		'Summarize the most recent file.',
+		'What can I ask about this data?',
+	];
+}

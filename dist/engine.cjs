@@ -5530,6 +5530,13 @@ function buildChatGreeting(params) {
   const tail = params.canUpload === false ? "." : ", or pasting plain text into the chat. Once they are indexed, ask me anything about that data.";
   return { lead, name, tail, text: lead + (name ? " " + name : "") + tail };
 }
+function chatStarterQuestions() {
+  return [
+    "What files are in this project?",
+    "Summarize the most recent file.",
+    "What can I ask about this data?"
+  ];
+}
 
 // src/engine/citations.ts
 var DATA_TOOL_NAMES = [
@@ -15495,6 +15502,7 @@ exports.chatCacheKey = chatCacheKey;
 exports.chatEffortFields = chatEffortFields;
 exports.chatEngineConfig = chatEngineConfig;
 exports.chatGreetingFrom = chatGreetingFrom;
+exports.chatStarterQuestions = chatStarterQuestions;
 exports.chatStreamWiring = chatStreamWiring;
 exports.citationFileName = citationFileName;
 exports.citationLinkPart = citationLinkPart;

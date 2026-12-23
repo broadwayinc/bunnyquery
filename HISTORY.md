@@ -31,7 +31,9 @@ A few notes on how to read this:
   system's sans serif when the page does not load it) at 15 to 16px, in one column of up to 800px. The composer is one
   rounded box with the clip and Send inside it, also on phones. The header has a line under it, sources under an answer
   are small tinted tags, and an empty chat opens with its greeting in the middle. Dark mode is a softer charcoal with a
-  lighter pink. Styles only: no markup, option or behaviour changed.
+  lighter pink.
+- **Starter questions.** An empty chat offers three questions to begin with; a click asks one. New `init()` option
+  `starterQuestions`: an array of your own, or `false` for none.
 - **For pages with their own CSS.** Class names are the same. `--bq-sans` is new: set it on `.bq-agent` to use another
   font for messages. `.bq-input-wrap` now draws the composer's border, not `.bq-input`, and Send is placed over that
   box's corner.

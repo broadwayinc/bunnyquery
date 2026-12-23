@@ -192,6 +192,7 @@ with no stylesheet override:
 BunnyQuery.init(skapi, "chatbox", {
   title: "Acme Support",                              // the header line, as ONE string
   inputPlaceholder: "Ask us anything...",             // the composer's placeholder
+  starterQuestions: ["What are your opening hours?"], // offered in an empty chat; false shows none
   showLogin: false,                                   // no Login button for anonymous visitors
   bubbleFace: "https://acme.example/avatar.png",      // our face above each reply
   theme: "dark",                                      // and the colour scheme

@@ -1350,6 +1350,39 @@
     text-align: center;
     text-wrap: balance;
 }
+/* Starter questions under it (agent.vue, the widget's buildStartersEl). */
+.bq-message.bq-empty-greeting { flex-direction: column; }
+.bq-starters {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr));
+    gap: 0.75rem;
+    width: 100%;
+    margin-top: 1rem;
+}
+.bq-message.bq-empty-greeting .bq-starter {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 0.75rem;
+    min-height: 0;
+    padding: 0.85rem 1rem;
+    border: 1px solid var(--bq-line);
+    border-radius: 8px;
+    background: transparent;
+    box-shadow: none;
+    color: var(--bq-ink);
+    font-family: var(--bq-sans, inherit);
+    font-size: 0.92rem;
+    font-weight: 400;
+    line-height: 1.45;
+    letter-spacing: 0;
+    text-align: left;
+    white-space: normal;
+    cursor: pointer;
+}
+.bq-message.bq-empty-greeting .bq-starter:hover { border-color: var(--bq-main); }
+.bq-starter-arrow { flex: none; color: var(--bq-main); }
+.bq-message.bq-empty-greeting:last-child .bq-starters { margin-top: 0; padding-bottom: 1.5rem; }
 .bq-message.bq-empty-greeting:last-child .bq-bubble strong { color: var(--bq-main); }
 
 /* A face above each reply, only where one was asked for: BunnyQuery.init's
