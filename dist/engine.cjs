@@ -4860,6 +4860,40 @@ function identicalLinkReasonText(reason) {
 }
 
 // src/engine/indexing_groups.ts
+function missingContentOf(data) {
+  if (!data || typeof data !== "object") return void 0;
+  var pages = Number(data.missing_pages_count) || 0;
+  var parts = Number(data.missing_parts) || 0;
+  if (pages <= 0 && parts <= 0) return void 0;
+  var ranges = [];
+  var raw = Array.isArray(data.missing_ranges) ? data.missing_ranges : [];
+  for (var i = 0; i < raw.length; i++) {
+    if (Array.isArray(raw[i]) && Number(raw[i][0]) > 0 && Number(raw[i][1]) >= Number(raw[i][0])) {
+      ranges.push([Number(raw[i][0]), Number(raw[i][1])]);
+    }
+  }
+  return {
+    ranges,
+    pages: Math.max(0, pages),
+    parts: Math.max(0, parts),
+    reason: typeof data.missing_reason === "string" && data.missing_reason.trim() ? data.missing_reason.trim() : void 0
+  };
+}
+function missingContentText(m) {
+  if (!m) return "";
+  var out = [];
+  if (m.pages) {
+    var shown = m.ranges.slice(0, 20).map(function(r) {
+      return r[0] === r[1] ? String(r[0]) : r[0] + "-" + r[1];
+    });
+    var list = shown.join(", ") + (m.ranges.length > shown.length ? ", ..." : "");
+    out.push(m.pages === 1 ? "Missing page " + list : "Missing pages " + list + (shown.length > 1 ? " (" + m.pages + " pages)" : ""));
+  }
+  if (m.parts) {
+    out.push((m.pages ? "and " : "Missing ") + m.parts + (m.parts === 1 ? " part" : " parts") + " of the file");
+  }
+  return out.join(" ") + "." + (m.reason ? " The AI provider answered: " + m.reason : "");
+}
 function canonIndexKey(s) {
   return typeof s === "string" && s ? s.trim() : "";
 }
@@ -4935,6 +4969,7 @@ function overlayRunRecordVerdict(grp, rec, liveIndexKeys) {
   } else if (rec.status === "done") {
     grp.status = "done";
     grp.errorReason = void 0;
+    grp.missing = rec.missing;
   } else {
     return;
   }
@@ -4985,6 +5020,10 @@ function indexGroupDurationLabel(group) {
 function indexGroupLinkedLabel(group) {
   if (!group || !group.linked || group.status !== "done") return "";
   return linkedRowLabel(group.linked.original, group.linked.ms);
+}
+function indexGroupMissingText(group) {
+  if (!group || group.status !== "done" || !group.finished || group.resolving || group.queued) return "";
+  return missingContentText(group.missing);
 }
 function buildChatDisplayList(messages, opts) {
   var list = Array.isArray(messages) ? messages : [];
@@ -5363,6 +5402,7 @@ function buildChatDisplayList(messages, opts) {
         errorReason: st === "error" ? typeof rec.error === "string" && rec.error.trim() || "Indexing did not finish." : void 0,
         // The stub IS the record, so a 'done' record's span is this run's.
         durationMs: st === "done" ? runRecordDurationMs(rec) : void 0,
+        missing: rec.status === "done" && st === "done" ? rec.missing : void 0,
         linked: st === "done" && rec.linked && rec.alias_of ? { original: rec.alias_of, ms: typeof rec.link_ms === "number" ? rec.link_ms : void 0 } : void 0
       };
       stubList.push({
@@ -15624,6 +15664,7 @@ exports.identicalLinkReasonText = identicalLinkReasonText;
 exports.indexDoneUniqueId = indexDoneUniqueId;
 exports.indexGroupDurationLabel = indexGroupDurationLabel;
 exports.indexGroupLinkedLabel = indexGroupLinkedLabel;
+exports.indexGroupMissingText = indexGroupMissingText;
 exports.indexScopeKey = indexScopeKey;
 exports.indexingAccessGroup = indexingAccessGroup;
 exports.indexingAccessGroupLiteral = indexingAccessGroupLiteral;
@@ -15680,6 +15721,8 @@ exports.mediaFileKind = mediaFileKind;
 exports.mediaTimeFragment = mediaTimeFragment;
 exports.messageTimeMs = messageTimeMs;
 exports.mintCacheBustStamp = mintCacheBustStamp;
+exports.missingContentOf = missingContentOf;
+exports.missingContentText = missingContentText;
 exports.needsBomForExt = needsBomForExt;
 exports.newClientRef = newClientRef;
 exports.normalizeAnswerMode = normalizeAnswerMode;

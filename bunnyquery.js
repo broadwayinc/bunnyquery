@@ -4486,6 +4486,40 @@ Project description: """${serviceDescription}"""`;
   }
 
   // src/engine/indexing_groups.ts
+  function missingContentOf(data) {
+    if (!data || typeof data !== "object") return void 0;
+    var pages = Number(data.missing_pages_count) || 0;
+    var parts = Number(data.missing_parts) || 0;
+    if (pages <= 0 && parts <= 0) return void 0;
+    var ranges = [];
+    var raw = Array.isArray(data.missing_ranges) ? data.missing_ranges : [];
+    for (var i = 0; i < raw.length; i++) {
+      if (Array.isArray(raw[i]) && Number(raw[i][0]) > 0 && Number(raw[i][1]) >= Number(raw[i][0])) {
+        ranges.push([Number(raw[i][0]), Number(raw[i][1])]);
+      }
+    }
+    return {
+      ranges,
+      pages: Math.max(0, pages),
+      parts: Math.max(0, parts),
+      reason: typeof data.missing_reason === "string" && data.missing_reason.trim() ? data.missing_reason.trim() : void 0
+    };
+  }
+  function missingContentText(m) {
+    if (!m) return "";
+    var out = [];
+    if (m.pages) {
+      var shown = m.ranges.slice(0, 20).map(function(r) {
+        return r[0] === r[1] ? String(r[0]) : r[0] + "-" + r[1];
+      });
+      var list = shown.join(", ") + (m.ranges.length > shown.length ? ", ..." : "");
+      out.push(m.pages === 1 ? "Missing page " + list : "Missing pages " + list + (shown.length > 1 ? " (" + m.pages + " pages)" : ""));
+    }
+    if (m.parts) {
+      out.push((m.pages ? "and " : "Missing ") + m.parts + (m.parts === 1 ? " part" : " parts") + " of the file");
+    }
+    return out.join(" ") + "." + (m.reason ? " The AI provider answered: " + m.reason : "");
+  }
   function canonIndexKey(s) {
     return typeof s === "string" && s ? s.trim() : "";
   }
@@ -4561,6 +4595,7 @@ Project description: """${serviceDescription}"""`;
     } else if (rec.status === "done") {
       grp.status = "done";
       grp.errorReason = void 0;
+      grp.missing = rec.missing;
     } else {
       return;
     }
@@ -4611,6 +4646,10 @@ Project description: """${serviceDescription}"""`;
   function indexGroupLinkedLabel(group) {
     if (!group || !group.linked || group.status !== "done") return "";
     return linkedRowLabel(group.linked.original, group.linked.ms);
+  }
+  function indexGroupMissingText(group) {
+    if (!group || group.status !== "done" || !group.finished || group.resolving || group.queued) return "";
+    return missingContentText(group.missing);
   }
   function buildChatDisplayList(messages, opts) {
     var list = Array.isArray(messages) ? messages : [];
@@ -4989,6 +5028,7 @@ Project description: """${serviceDescription}"""`;
           errorReason: st === "error" ? typeof rec.error === "string" && rec.error.trim() || "Indexing did not finish." : void 0,
           // The stub IS the record, so a 'done' record's span is this run's.
           durationMs: st === "done" ? runRecordDurationMs(rec) : void 0,
+          missing: rec.status === "done" && st === "done" ? rec.missing : void 0,
           linked: st === "done" && rec.linked && rec.alias_of ? { original: rec.alias_of, ms: typeof rec.link_ms === "number" ? rec.link_ms : void 0 } : void 0
         };
         stubList.push({
@@ -15010,7 +15050,7 @@ Project description: """${serviceDescription}"""`;
   (function() {
     var MCP_PROD = "https://mcp.skapi.com";
     var MCP_DEV = "https://mcp-dev.broadwayinc.computer";
-    var BQ_VERSION = "1.27.2" ;
+    var BQ_VERSION = "1.28.0" ;
     var ATTACHMENT_URL_EXPIRES_SECONDS = 600;
     var GOOGLE_AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth";
     var GOOGLE_TOKEN_URL = "https://oauth2.googleapis.com/token";
@@ -19057,7 +19097,7 @@ Project description: """${serviceDescription}"""`;
       if (group.status === "cancelled") return INDEX_ICON_CANCELLED;
       if (group.resolving) return INDEX_ICON_PENDING;
       if (!group.finished) return INDEX_ICON_ACTIVE;
-      if (group.status === "error") return INDEX_ICON_ERROR;
+      if (group.status === "error" || indexGroupMissingText(group)) return INDEX_ICON_ERROR;
       return INDEX_ICON_DONE;
     }
     function indexGroupVerb(group) {
@@ -19068,6 +19108,7 @@ Project description: """${serviceDescription}"""`;
       if (group.queued) return "Queued:";
       if (!group.finished) return group.isReindex ? "Reindexing" : "Indexing";
       if (group.status === "error") return "Indexing failed:";
+      if (indexGroupMissingText(group)) return "Incomplete:";
       return group.isReindex ? "Reindexed" : "Indexed";
     }
     function indexGroupErrorReason(group) {
@@ -19130,6 +19171,7 @@ Project description: """${serviceDescription}"""`;
                   error: typeof d.error === "string" ? d.error : void 0,
                   platform: isAiPlatform(d.platform) ? d.platform : void 0,
                   owner: list[i] && typeof list[i].user_id === "string" ? list[i].user_id : void 0,
+                  missing: st === "done" ? missingContentOf(d) : void 0,
                   // a run LINKED to an identical file's index (engine identical.ts)
                   linked: d.linked === true ? true : void 0,
                   alias_of: d.linked === true && typeof d.alias_of === "string" ? d.alias_of : void 0,
@@ -19523,7 +19565,7 @@ Project description: """${serviceDescription}"""`;
       var cls = ["bq-index-group"];
       if (group.resolving) cls.push("is-resolving");
       if (!group.resolving && !group.finished && group.status !== "cancelled") cls.push("is-active");
-      if (!group.resolving && group.finished && group.status === "done") cls.push("is-indexed");
+      if (!group.resolving && group.finished && group.status === "done") cls.push(indexGroupMissingText(group) ? "is-incomplete" : "is-indexed");
       if (group.finished && group.status === "error") cls.push("is-error");
       if (isOpen) cls.push("is-open");
       var label = h(
@@ -19591,6 +19633,10 @@ Project description: """${serviceDescription}"""`;
       var failReason = indexGroupErrorReason(group);
       if (failReason && !(isOpen && group.visibleMembers && group.visibleMembers.length)) {
         el.appendChild(h("div", { class: "bq-index-note is-error bq-index-reason", title: failReason, text: failReason }));
+      }
+      var missingText = indexGroupMissingText(group);
+      if (missingText) {
+        el.appendChild(h("div", { class: "bq-index-note is-incomplete bq-index-reason", title: missingText, text: missingText }));
       }
       var paging = group.path ? session.runPassPaging(group.path) : null;
       if (isOpen && session.lazyIndexRowsEnabled()) {

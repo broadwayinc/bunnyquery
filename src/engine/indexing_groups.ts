@@ -243,7 +243,61 @@ export type IndexingGroup = {
 	 *  record named it, else the file name the linked pass's answer gave; `ms` how long
 	 *  the link took. Read it through indexGroupLinkedLabel. */
 	linked?: { original: string; ms?: number };
+	/** The run finished but could not read all of the file (its run:: record says what is
+	 *  missing). Read it through indexGroupMissingText. */
+	missing?: MissingContent;
 };
+
+/** What a finished run could not read, from its run:: (or done::) record: the file is searchable
+ *  but INCOMPLETE. Written by the worker when a run reaches the end of the file with windows it
+ *  had to give up on (an AI provider that will not answer about copyrighted pages...). */
+export type MissingContent = {
+	/** [first, last] page ranges, 1-based. */
+	ranges: [number, number][];
+	/** How many pages that is (the ranges may be cut short, this is not). */
+	pages: number;
+	/** Parts with no page number: a stretch of text, some rows, a piece of a recording. */
+	parts: number;
+	/** The AI provider's own words, when it gave any. */
+	reason?: string;
+};
+
+/** The missing content a record's `data` describes, or undefined for a whole file. */
+export function missingContentOf(data?: any): MissingContent | undefined {
+	if (!data || typeof data !== 'object') return undefined;
+	var pages = Number(data.missing_pages_count) || 0;
+	var parts = Number(data.missing_parts) || 0;
+	if (pages <= 0 && parts <= 0) return undefined;
+	var ranges: [number, number][] = [];
+	var raw = Array.isArray(data.missing_ranges) ? data.missing_ranges : [];
+	for (var i = 0; i < raw.length; i++) {
+		if (Array.isArray(raw[i]) && Number(raw[i][0]) > 0 && Number(raw[i][1]) >= Number(raw[i][0])) {
+			ranges.push([Number(raw[i][0]), Number(raw[i][1])]);
+		}
+	}
+	return {
+		ranges: ranges,
+		pages: Math.max(0, pages),
+		parts: Math.max(0, parts),
+		reason: typeof data.missing_reason === 'string' && data.missing_reason.trim() ? data.missing_reason.trim() : undefined,
+	};
+}
+
+/** "Missing pages 5-6, 20 (3 pages). The AI provider answered: ..." */
+export function missingContentText(m?: MissingContent | null): string {
+	if (!m) return '';
+	var out: string[] = [];
+	if (m.pages) {
+		var shown = m.ranges.slice(0, 20).map(function (r) { return r[0] === r[1] ? String(r[0]) : r[0] + '-' + r[1]; });
+		var list = shown.join(', ') + (m.ranges.length > shown.length ? ', ...' : '');
+		out.push(m.pages === 1 ? 'Missing page ' + list
+			: 'Missing pages ' + list + (shown.length > 1 ? ' (' + m.pages + ' pages)' : ''));
+	}
+	if (m.parts) {
+		out.push((m.pages ? 'and ' : 'Missing ') + m.parts + (m.parts === 1 ? ' part' : ' parts') + ' of the file');
+	}
+	return out.join(' ') + '.' + (m.reason ? ' The AI provider answered: ' + m.reason : '');
+}
 
 export type DisplayEntry =
 	| { kind: 'message'; msg: ChatMessage; index: number }
@@ -342,6 +396,8 @@ export type RunStubInfo = {
 	 *  `linked: true` and the original's storage path (`alias_of`). */
 	linked?: boolean;
 	alias_of?: string;
+	/** What the finished run could not read (missingContentOf). */
+	missing?: MissingContent;
 	/** How long the link itself took on the server (ms); the record's started..finished
 	 *  span also holds the time the pass waited in the queue, so it is not used. */
 	link_ms?: number;
@@ -497,6 +553,7 @@ function overlayRunRecordVerdict(
 	} else if (rec.status === 'done') {
 		grp.status = 'done';
 		grp.errorReason = undefined;
+		grp.missing = rec.missing;
 	} else {
 		return;
 	}
@@ -589,6 +646,13 @@ export function indexGroupDurationLabel(group?: IndexingGroup | null): string {
 export function indexGroupLinkedLabel(group?: IndexingGroup | null): string {
 	if (!group || !group.linked || group.status !== 'done') return '';
 	return linkedRowLabel(group.linked.original, group.linked.ms);
+}
+
+/** What an INCOMPLETE row's file is missing ("Missing pages 5-6."), or '' for any other row.
+ *  Shared so agent.vue and the widget agree on which rows are incomplete. */
+export function indexGroupMissingText(group?: IndexingGroup | null): string {
+	if (!group || group.status !== 'done' || !group.finished || group.resolving || group.queued) return '';
+	return missingContentText(group.missing);
 }
 
 export function buildChatDisplayList(
@@ -1271,6 +1335,7 @@ export function buildChatDisplayList(
 					? ((typeof rec.error === 'string' && rec.error.trim()) || 'Indexing did not finish.') : undefined,
 				// The stub IS the record, so a 'done' record's span is this run's.
 				durationMs: st === 'done' ? runRecordDurationMs(rec) : undefined,
+				missing: rec.status === 'done' && st === 'done' ? rec.missing : undefined,
 				linked: st === 'done' && rec.linked && rec.alias_of
 					? { original: rec.alias_of, ms: typeof rec.link_ms === 'number' ? rec.link_ms : undefined } : undefined,
 			};

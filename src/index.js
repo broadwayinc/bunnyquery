@@ -153,6 +153,9 @@ import {
     // "N passes · 12 min 5 s": a finished file's index time, same text as agent.vue.
     indexGroupDurationLabel,
     indexGroupLinkedLabel,
+    // An incomplete file: "Missing pages 5-6." (agent.vue same).
+    indexGroupMissingText,
+    missingContentOf,
     listLinkedCopies,
     createHistoryFiller,
     HISTORY_FILL_SLACK_PX,
@@ -4718,7 +4721,7 @@ import {
         if (group.status === "cancelled") return INDEX_ICON_CANCELLED;
         if (group.resolving) return INDEX_ICON_PENDING;
         if (!group.finished) return INDEX_ICON_ACTIVE;
-        if (group.status === "error") return INDEX_ICON_ERROR;
+        if (group.status === "error" || indexGroupMissingText(group)) return INDEX_ICON_ERROR;
         return INDEX_ICON_DONE;
     }
 
@@ -4738,6 +4741,7 @@ import {
         if (group.queued) return "Queued:";
         if (!group.finished) return group.isReindex ? "Reindexing" : "Indexing";
         if (group.status === "error") return "Indexing failed:";
+        if (indexGroupMissingText(group)) return "Incomplete:";
         return group.isReindex ? "Reindexed" : "Indexed";
     }
 
@@ -4835,6 +4839,7 @@ import {
                                 error: typeof d.error === "string" ? d.error : undefined,
                                 platform: isAiPlatform(d.platform) ? d.platform : undefined,
                                 owner: (list[i] && typeof list[i].user_id === "string") ? list[i].user_id : undefined,
+                                missing: st === "done" ? missingContentOf(d) : undefined,
                                 // a run LINKED to an identical file's index (engine identical.ts)
                                 linked: d.linked === true ? true : undefined,
                                 alias_of: d.linked === true && typeof d.alias_of === "string" ? d.alias_of : undefined,
@@ -5336,7 +5341,7 @@ import {
         // outcome reached two different ways.
         if (group.resolving) cls.push("is-resolving");
         if (!group.resolving && !group.finished && group.status !== "cancelled") cls.push("is-active");
-        if (!group.resolving && group.finished && group.status === "done") cls.push("is-indexed");
+        if (!group.resolving && group.finished && group.status === "done") cls.push(indexGroupMissingText(group) ? "is-incomplete" : "is-indexed");
         if (group.finished && group.status === "error") cls.push("is-error");
         if (isOpen) cls.push("is-open");
 
@@ -5422,6 +5427,11 @@ import {
         var failReason = indexGroupErrorReason(group);
         if (failReason && !(isOpen && group.visibleMembers && group.visibleMembers.length)) {
             el.appendChild(h("div", { class: "bq-index-note is-error bq-index-reason", title: failReason, text: failReason }));
+        }
+        // An incomplete file: which pages are missing, and why.
+        var missingText = indexGroupMissingText(group);
+        if (missingText) {
+            el.appendChild(h("div", { class: "bq-index-note is-incomplete bq-index-reason", title: missingText, text: missingText }));
         }
         var paging = group.path ? session.runPassPaging(group.path) : null;
         if (isOpen && session.lazyIndexRowsEnabled()) {

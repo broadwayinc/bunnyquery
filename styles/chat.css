@@ -430,6 +430,7 @@
    opening it:
      yellow  working on it now      (.is-active)
      green   indexed, confirmed     (.is-indexed)
+     yellow  indexed with pages missing, icon still (.is-incomplete)
      grey    not known yet          (.is-resolving, and the base look)
    Grey is the DEFAULT rather than a colour of its own, so anything that has not
    earned green or yellow reads as "no claim" — which is also what a cancelled
@@ -437,6 +438,7 @@
    to. Red stays reserved for a failure. */
 .bq-index-group.is-active { border-color: var(--bq-warning-border); background: var(--bq-warning-bg); }
 .bq-index-group.is-indexed { border-color: var(--bq-success-border); background: var(--bq-success-bg); }
+.bq-index-group.is-incomplete { border-color: var(--bq-warning-border); background: var(--bq-warning-bg); }
 .bq-index-group.is-error { border-color: var(--bq-danger); background: var(--bq-danger-bg); }
 
 .bq-index-head {
@@ -460,6 +462,7 @@
 .bq-index-head:hover { background: rgba(127, 127, 127, 0.08); color: var(--bq-muted); }
 .bq-index-group.is-active .bq-index-head { color: var(--bq-warning); }
 .bq-index-group.is-indexed .bq-index-head { color: var(--bq-success); }
+.bq-index-group.is-incomplete .bq-index-head { color: var(--bq-warning); }
 .bq-index-group.is-error .bq-index-head { color: var(--bq-danger); }
 /* Stated rather than inherited: a waiting row keeping the muted default is a
    DECISION (it is not claiming a state), not an oversight, and writing it here
@@ -647,6 +650,7 @@
 }
 /* A cancel that the server refused (the pass had already finished). */
 .bq-index-note.is-error { color: var(--bq-danger); }
+.bq-index-note.is-incomplete { color: var(--bq-warning); }
 /* Why a failed file failed (DRM, a damaged file...): plain, wraps long file names,
    at most four lines on the row (the whole text is the line's tooltip). */
 .bq-index-reason {
