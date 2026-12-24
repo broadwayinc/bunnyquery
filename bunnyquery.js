@@ -4897,6 +4897,14 @@ Project description: """${serviceDescription}"""`;
       var runningKeys = opts && opts.liveIndexRunningKeys;
       var runningChecked = !!(opts && opts.liveIndexRunningChecked);
       var stubClearedAt = opts && typeof opts.stubClearedAt === "number" && opts.stubClearedAt > 0 ? opts.stubClearedAt : 0;
+      var oldestLoaded = 0;
+      if (opts && opts.stubsWithHistory && hasMoreHistory) {
+        for (var oi = 0; oi < list.length; oi++) {
+          var om = list[oi];
+          if (!om || om.isBackgroundTask || typeof om._ts !== "number") continue;
+          if (!oldestLoaded || om._ts < oldestLoaded) oldestLoaded = om._ts;
+        }
+      }
       for (var sp in runStubs) {
         var rec = runStubs[sp];
         if (!sp || !rec || !rec.status || coveredPaths[canonIndexKey(sp)]) continue;
@@ -4919,6 +4927,7 @@ Project description: """${serviceDescription}"""`;
         }
         var recWhen = typeof rec.finished === "number" ? rec.finished : typeof rec.started === "number" ? rec.started : void 0;
         if (stubClearedAt && !live && recWhen !== void 0 && recWhen <= stubClearedAt) continue;
+        if (oldestLoaded && !live && rec.status !== "working" && recWhen !== void 0 && recWhen < oldestLoaded) continue;
         var st = "active";
         var fin = false;
         var res = false;
@@ -6404,10 +6413,44 @@ Project description: """${serviceDescription}"""`;
       var box = options.getBox();
       return !!box && rowOwnsPlace(box) && !!opened && !opened.atEnd;
     }
-    function capture() {
+    function readingRow(box, stuck) {
+      var boxTop = box.getBoundingClientRect().top;
+      var kids = box.children;
+      var best = null;
+      var most = 0;
+      var bestAt = -1;
+      for (var i = 0; i < kids.length; i++) {
+        var el = kids[i];
+        if (!el || typeof el.getAttribute !== "function") continue;
+        var key = el.getAttribute(ROW_KEY_ATTR);
+        if (!key || el.getAttribute(ROW_POS_ATTR) !== null) continue;
+        var top = el.getBoundingClientRect().top - boxTop;
+        if (top >= box.clientHeight) break;
+        var shown = Math.min(top + el.offsetHeight, box.clientHeight) - Math.max(top, 0);
+        if (shown <= 0 || !stuck && shown <= most) continue;
+        most = shown;
+        bestAt = i;
+        best = {
+          key,
+          top,
+          pos: null,
+          scrollTop: box.scrollTop,
+          scrollHeight: box.scrollHeight,
+          el,
+          reading: true
+        };
+      }
+      if (best) best.alts = collectAlts(box, boxTop, bestAt + 1, true);
+      return best;
+    }
+    function capture(reading) {
       var box = options.getBox();
       if (!box) return null;
-      rowOwnsPlace(box);
+      var rowOwns = rowOwnsPlace(box);
+      if (reading && !rowOwns) {
+        var read = readingRow(box, options.isStuck());
+        if (read) return read;
+      }
       if (options.isStuck()) return null;
       var boxTop = box.getBoundingClientRect().top;
       var kids = box.children;
@@ -6507,7 +6550,7 @@ Project description: """${serviceDescription}"""`;
       var box = options.getBox();
       if (!box) return;
       if (opened && opened.atEnd === options.isStuck() && showRow(box)) return;
-      if (!anchor || options.isStuck()) return;
+      if (!anchor || options.isStuck() && !anchor.reading) return;
       var el = findRow(box, anchor);
       if (el) {
         var livePos = el.getAttribute(ROW_POS_ATTR) || UNKNOWN_ROW_POS;
@@ -6573,6 +6616,10 @@ Project description: """${serviceDescription}"""`;
     }
     function lost(box, anchor) {
       held = null;
+      if (options.isStuck()) {
+        pinBottom();
+        return;
+      }
       var grew = box.scrollHeight - anchor.scrollHeight;
       if (grew > 0) {
         box.scrollTop = anchor.scrollTop + grew;
@@ -14963,7 +15010,7 @@ Project description: """${serviceDescription}"""`;
   (function() {
     var MCP_PROD = "https://mcp.skapi.com";
     var MCP_DEV = "https://mcp-dev.broadwayinc.computer";
-    var BQ_VERSION = "1.27.1" ;
+    var BQ_VERSION = "1.27.2" ;
     var ATTACHMENT_URL_EXPIRES_SECONDS = 600;
     var GOOGLE_AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth";
     var GOOGLE_TOKEN_URL = "https://oauth2.googleapis.com/token";
@@ -19039,7 +19086,7 @@ Project description: """${serviceDescription}"""`;
       var passes = group.passCount <= 1 && !group.mayHaveOlder ? "" : group.passCount + (group.mayHaveOlder ? "+" : "") + " passes";
       return [pages, passes, indexGroupDurationLabel(group)].filter(Boolean).join(" \xB7 ");
     }
-    var markerSweep = { svc: "", at: 0, gen: 0, done: {}, runs: {}, partial: false, inflight: null };
+    var markerSweep = { svc: "", at: 0, gen: 0, done: {}, runs: {}, partial: false, whole: false, inflight: null };
     var MARKER_SWEEP_TTL_MS = 3e4;
     var MARKER_SWEEP_MAX_PAGES = 10;
     function sweepIndexMarkersDb() {
@@ -19092,7 +19139,17 @@ Project description: """${serviceDescription}"""`;
             }
           }
           if (res && res.endOfList === false) {
-            if (n < MARKER_SWEEP_MAX_PAGES - 1) return page(true, n + 1);
+            if (n < MARKER_SWEEP_MAX_PAGES - 1) {
+              if (S.projectId === svc && markerSweep.gen === gen && !markersWhole()) {
+                markerSweep.svc = svc;
+                markerSweep.at = 0;
+                markerSweep.done = done;
+                markerSweep.runs = runs;
+                markerSweep.whole = false;
+                renderPegs();
+              }
+              return page(true, n + 1);
+            }
             partial = true;
           }
           return null;
@@ -19105,6 +19162,7 @@ Project description: """${serviceDescription}"""`;
         markerSweep.done = done;
         markerSweep.runs = runs;
         markerSweep.partial = partial;
+        markerSweep.whole = true;
         return markerSweep;
       });
       markerSweep.inflight = p;
@@ -19115,13 +19173,34 @@ Project description: """${serviceDescription}"""`;
       });
       return p;
     }
+    function markersWhole() {
+      return markerSweep.whole && markerSweep.svc === S.projectId;
+    }
+    var pegsArriving = false;
+    function renderPegs() {
+      pegsArriving = true;
+      try {
+        renderMessages();
+      } finally {
+        pegsArriving = false;
+      }
+    }
+    var pegsLoading = false, pegsLoadingTimer = null;
+    function setPegsLoading(on) {
+      if (pegsLoadingTimer) clearTimeout(pegsLoadingTimer);
+      pegsLoadingTimer = on ? setTimeout(function() {
+        pegsLoading = true;
+        renderMessages();
+      }, 500) : null;
+      if (!on) pegsLoading = false;
+    }
     function invalidateIndexMarkerSweep() {
       markerSweep.at = 0;
       markerSweep.gen++;
     }
     function maybeArmStubRecheck() {
       try {
-        if (markerSweep.svc !== S.projectId || !session) return;
+        if (!markersWhole() || !session) return;
         var working = [];
         var info = {};
         for (var pth in markerSweep.runs) {
@@ -19138,13 +19217,18 @@ Project description: """${serviceDescription}"""`;
     }
     function refreshIndexMarkers(invalidate) {
       if (invalidate) invalidateIndexMarkerSweep();
+      var first = !markersWhole();
+      if (first) setPegsLoading(true);
       return sweepIndexMarkersDb().then(function(res) {
+        setPegsLoading(false);
         if (res) {
           maybeArmStubRecheck();
-          renderMessages();
+          if (first) renderPegs();
+          else renderMessages();
         }
         return res;
       }).catch(function() {
+        setPegsLoading(false);
         renderMessages();
         return null;
       });
@@ -19195,6 +19279,8 @@ Project description: """${serviceDescription}"""`;
         // Plus the files the queue check saw leave the queue (agent.vue same).
         doneKeys: Object.assign({}, fresh ? markerSweep.done : {}, liveIndex.settled || {}),
         runStubs: stubs,
+        // Finished rows older than the oldest loaded message come with their page.
+        stubsWithHistory: true,
         // Records are service-wide and horizon-blind; without this every
         // "Clear chat history" resurrected one row per indexed file.
         stubClearedAt: getClearedAt(),
@@ -19654,17 +19740,19 @@ Project description: """${serviceDescription}"""`;
       rawFallback: true
     });
     function captureScrollAnchor() {
-      return chatScrollAnchor.capture();
+      return chatScrollAnchor.capture(pegsArriving);
     }
     function restoreScrollAnchor(anchor) {
       var box = CS.messagesBox;
       if (!box) return;
-      if (CS.stickToBottom) {
+      var reading = !!(anchor && anchor.reading);
+      if (CS.stickToBottom && !reading) {
         chatScrollAnchor.pinBottom();
         return;
       }
       anchorWroteSinceScroll = true;
       chatScrollAnchor.restore(anchor);
+      if (reading && box.scrollHeight - box.scrollTop - box.clientHeight > 16) CS.stickToBottom = false;
     }
     function chatStatusText() {
       if (session.state.signInNeeded) return "Sign in to see the latest answers.";
@@ -19695,7 +19783,7 @@ Project description: """${serviceDescription}"""`;
       clear(CS.messagesBox);
       CS.messageEls = [];
       if (CS.loadingOlderHistory) CS.messagesBox.appendChild(historyLoadingEl(false));
-      else if (session.state.bgHistoryLoading) {
+      else if (session.state.bgHistoryLoading || pegsLoading) {
         CS.messagesBox.appendChild(h(
           "div",
           { class: "bq-history-loading" },
@@ -19734,7 +19822,7 @@ Project description: """${serviceDescription}"""`;
       }
       var rows = buildChatDisplayList(CS.messages, displayListOptions());
       try {
-        if (markerSweep.svc === S.projectId) {
+        if (markersWhole()) {
           var moSeen = S._mintObserved || (S._mintObserved = {});
           for (var moi = 0; moi < rows.length; moi++) {
             var moe = rows[moi];

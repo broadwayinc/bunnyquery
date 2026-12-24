@@ -4786,7 +4786,9 @@ import {
      * in-flight deduped, keyed to the project it was fetched for. The results
      * feed displayListOptions synchronously; refreshIndexMarkers re-renders
      * when a fresh sweep lands. */
-    var markerSweep = { svc: "", at: 0, gen: 0, done: {}, runs: {}, partial: false, inflight: null };
+    // `whole`: done and runs are a complete read. False while the first one is under way and
+    // its pages are drawn as they land: good enough to draw, never to act on.
+    var markerSweep = { svc: "", at: 0, gen: 0, done: {}, runs: {}, partial: false, whole: false, inflight: null };
     var MARKER_SWEEP_TTL_MS = 30000;
     // Records, not ids: up to TWO per file (done:: + run::), 10 pages of 1000.
     var MARKER_SWEEP_MAX_PAGES = 10;
@@ -4842,7 +4844,16 @@ import {
                     }
                 }
                 if (res && res.endOfList === false) {
-                    if (n < MARKER_SWEEP_MAX_PAGES - 1) return page(true, n + 1);
+                    if (n < MARKER_SWEEP_MAX_PAGES - 1) {
+                        // The newest files come first: draw what is here and read on. Only on
+                        // the first read; a re-check replaces the rows in one go.
+                        if (S.projectId === svc && markerSweep.gen === gen && !markersWhole()) {
+                            markerSweep.svc = svc; markerSweep.at = 0;
+                            markerSweep.done = done; markerSweep.runs = runs; markerSweep.whole = false;
+                            renderPegs();
+                        }
+                        return page(true, n + 1);
+                    }
                     partial = true; // cap hit: the done-set is incomplete
                 }
                 return null;
@@ -4858,11 +4869,28 @@ import {
             markerSweep.done = done;
             markerSweep.runs = runs;
             markerSweep.partial = partial;
+            markerSweep.whole = true;
             return markerSweep;
         });
         markerSweep.inflight = p;
         p.then(function () { markerSweep.inflight = null; }, function () { markerSweep.inflight = null; });
         return p;
+    }
+    function markersWhole() { return markerSweep.whole && markerSweep.svc === S.projectId; }
+    // Indexing rows can go in anywhere, also between the messages on screen: the message
+    // being read is what stays put (captureScrollAnchor, agent.vue same).
+    var pegsArriving = false;
+    function renderPegs() {
+        pegsArriving = true;
+        try { renderMessages(); } finally { pegsArriving = false; }
+    }
+    // The first read is under way: "Loading indexing history" at the top. After half a second,
+    // so a small project's read does not flash it (agent.vue same).
+    var pegsLoading = false, pegsLoadingTimer = null;
+    function setPegsLoading(on) {
+        if (pegsLoadingTimer) clearTimeout(pegsLoadingTimer);
+        pegsLoadingTimer = on ? setTimeout(function () { pegsLoading = true; renderMessages(); }, 500) : null;
+        if (!on) pegsLoading = false;
     }
     function invalidateIndexMarkerSweep() { markerSweep.at = 0; markerSweep.gen++; }
     // True once the current project's sweep has answered (success or failure):
@@ -4874,7 +4902,7 @@ import {
         // while the file is not seen live, with no fixed number of rounds, and drops the
         // run when its record says it ended or a complete queue look finds no pass of it.
         try {
-            if (markerSweep.svc !== S.projectId || !session) return;
+            if (!markersWhole() || !session) return;
             var working = [];
             // Who wrote each record, and its file name: a run of this user's own whose
             // client-driven chain was lost (a reload) is closed by the engine when its queue
@@ -4893,14 +4921,20 @@ import {
     }
     function refreshIndexMarkers(invalidate) {
         if (invalidate) invalidateIndexMarkerSweep();
+        // Only the first read holds the message being read: a re-check brings hardly any new
+        // row, and must not end the following of a reply at the bottom.
+        var first = !markersWhole();
+        if (first) setPegsLoading(true);
         return sweepIndexMarkersDb().then(function (res) {
             markerSweepSettled = true;
-            if (res) { maybeArmStubRecheck(); renderMessages(); }
+            setPegsLoading(false);
+            if (res) { maybeArmStubRecheck(); if (first) renderPegs(); else renderMessages(); }
             return res;
         }).catch(function () {
             // A failed sweep still SETTLES the greeting hold — better an early
             // greeting than one that can never appear.
             markerSweepSettled = true;
+            setPegsLoading(false);
             renderMessages();
             return null;
         });
@@ -4957,6 +4991,8 @@ import {
             // Plus the files the queue check saw leave the queue (agent.vue same).
             doneKeys: Object.assign({}, fresh ? markerSweep.done : {}, liveIndex.settled || {}),
             runStubs: stubs,
+            // Finished rows older than the oldest loaded message come with their page.
+            stubsWithHistory: true,
             // Records are service-wide and horizon-blind; without this every
             // "Clear chat history" resurrected one row per indexed file.
             stubClearedAt: getClearedAt(),
@@ -5581,7 +5617,7 @@ import {
         isStuck: function () { return !!CS.stickToBottom; },
         rawFallback: true,
     });
-    function captureScrollAnchor() { return chatScrollAnchor.capture(); }
+    function captureScrollAnchor() { return chatScrollAnchor.capture(pegsArriving); }
     function restoreScrollAnchor(anchor) {
         var box = CS.messagesBox;
         if (!box) return;
@@ -5591,9 +5627,12 @@ import {
         // because the teardown above clamped scrollTop to 0. The shared anchor
         // no-ops while pinned (there the bottom IS the anchor), so re-pinning has
         // to happen at this call site.
-        if (CS.stickToBottom) { chatScrollAnchor.pinBottom(); return; }
+        var reading = !!(anchor && anchor.reading);
+        if (CS.stickToBottom && !reading) { chatScrollAnchor.pinBottom(); return; }
         anchorWroteSinceScroll = true;
         chatScrollAnchor.restore(anchor);
+        // Held at the newest message while newer rows went in below it: not at the end any more.
+        if (reading && box.scrollHeight - box.scrollTop - box.clientHeight > 16) CS.stickToBottom = false;
     }
 
     // The chat's connection note. Words match agent.vue. Sign-in first: while it is
@@ -5638,7 +5677,8 @@ import {
         if (CS.loadingOlderHistory) CS.messagesBox.appendChild(historyLoadingEl(false));
         // Deferred indexing-stub batch (first-paint split): conversation is
         // painted, stubs still flying — a thin hint where rows will merge in.
-        else if (session.state.bgHistoryLoading) {
+        // pegsLoading: the first read of the index records, whose rows are drawn as they land.
+        else if (session.state.bgHistoryLoading || pegsLoading) {
             // No messages.length requirement: an all-bg chat's first paint has
             // an EMPTY message list while the batch flies, and requiring
             // messages here left the box completely blank for that window
@@ -5703,7 +5743,7 @@ import {
         // 'working' means no client ever observed the settle (tab closed
         // mid-run, or a pre-flip record). Flip it once per path.
         try {
-            if (markerSweep.svc === S.projectId) {
+            if (markersWhole()) {
                 var moSeen = S._mintObserved || (S._mintObserved = {});
                 for (var moi = 0; moi < rows.length; moi++) {
                     var moe = rows[moi];

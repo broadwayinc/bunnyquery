@@ -316,6 +316,12 @@ export type BuildDisplayListOptions = {
 	 *  unless the queue says the file is live RIGHT NOW, which no horizon can
 	 *  make untrue. */
 	stubClearedAt?: number;
+	/** Finished runs come with their part of the chat: while older history is not loaded
+	 *  (hasMoreHistory), a run:: row that started and ended before the oldest loaded message
+	 *  is left out, and appears with the page it belongs to. Without this every file ever
+	 *  indexed piles up above the oldest loaded message. A run still working, one with no
+	 *  time, and a chat with no message loaded are never held back. Off by default. */
+	stubsWithHistory?: boolean;
 	/** Clock injection for tests; defaults to Date.now(). Only run-stub
 	 *  staleness reads it. */
 	now?: number;
@@ -1133,6 +1139,15 @@ export function buildChatDisplayList(
 		var runningChecked = !!(opts && opts.liveIndexRunningChecked);
 		var stubClearedAt = (opts && typeof opts.stubClearedAt === 'number' && opts.stubClearedAt > 0)
 			? opts.stubClearedAt : 0;
+		// See stubsWithHistory. 0: nothing is held back.
+		var oldestLoaded = 0;
+		if (opts && opts.stubsWithHistory && hasMoreHistory) {
+			for (var oi = 0; oi < list.length; oi++) {
+				var om = list[oi];
+				if (!om || om.isBackgroundTask || typeof om._ts !== 'number') continue;
+				if (!oldestLoaded || om._ts < oldestLoaded) oldestLoaded = om._ts;
+			}
+		}
 		for (var sp in runStubs) {
 			var rec = runStubs[sp];
 			if (!sp || !rec || !rec.status || coveredPaths[canonIndexKey(sp)]) continue;
@@ -1182,6 +1197,7 @@ export function buildChatDisplayList(
 			var recWhen = typeof rec.finished === 'number' ? rec.finished
 				: typeof rec.started === 'number' ? rec.started : undefined;
 			if (stubClearedAt && !live && recWhen !== undefined && recWhen <= stubClearedAt) continue;
+			if (oldestLoaded && !live && rec.status !== 'working' && recWhen !== undefined && recWhen < oldestLoaded) continue;
 			var st: IndexingGroupStatus = 'active';
 			var fin = false;
 			var res = false;

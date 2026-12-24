@@ -5269,6 +5269,14 @@ function buildChatDisplayList(messages, opts) {
     var runningKeys = opts && opts.liveIndexRunningKeys;
     var runningChecked = !!(opts && opts.liveIndexRunningChecked);
     var stubClearedAt = opts && typeof opts.stubClearedAt === "number" && opts.stubClearedAt > 0 ? opts.stubClearedAt : 0;
+    var oldestLoaded = 0;
+    if (opts && opts.stubsWithHistory && hasMoreHistory) {
+      for (var oi = 0; oi < list.length; oi++) {
+        var om = list[oi];
+        if (!om || om.isBackgroundTask || typeof om._ts !== "number") continue;
+        if (!oldestLoaded || om._ts < oldestLoaded) oldestLoaded = om._ts;
+      }
+    }
     for (var sp in runStubs) {
       var rec = runStubs[sp];
       if (!sp || !rec || !rec.status || coveredPaths[canonIndexKey(sp)]) continue;
@@ -5291,6 +5299,7 @@ function buildChatDisplayList(messages, opts) {
       }
       var recWhen = typeof rec.finished === "number" ? rec.finished : typeof rec.started === "number" ? rec.started : void 0;
       if (stubClearedAt && !live && recWhen !== void 0 && recWhen <= stubClearedAt) continue;
+      if (oldestLoaded && !live && rec.status !== "working" && recWhen !== void 0 && recWhen < oldestLoaded) continue;
       var st = "active";
       var fin = false;
       var res = false;
@@ -6803,10 +6812,44 @@ function createScrollAnchor(options) {
     var box = options.getBox();
     return !!box && rowOwnsPlace(box) && !!opened && !opened.atEnd;
   }
-  function capture() {
+  function readingRow(box, stuck) {
+    var boxTop = box.getBoundingClientRect().top;
+    var kids = box.children;
+    var best = null;
+    var most = 0;
+    var bestAt = -1;
+    for (var i = 0; i < kids.length; i++) {
+      var el = kids[i];
+      if (!el || typeof el.getAttribute !== "function") continue;
+      var key = el.getAttribute(ROW_KEY_ATTR);
+      if (!key || el.getAttribute(ROW_POS_ATTR) !== null) continue;
+      var top = el.getBoundingClientRect().top - boxTop;
+      if (top >= box.clientHeight) break;
+      var shown = Math.min(top + el.offsetHeight, box.clientHeight) - Math.max(top, 0);
+      if (shown <= 0 || !stuck && shown <= most) continue;
+      most = shown;
+      bestAt = i;
+      best = {
+        key,
+        top,
+        pos: null,
+        scrollTop: box.scrollTop,
+        scrollHeight: box.scrollHeight,
+        el,
+        reading: true
+      };
+    }
+    if (best) best.alts = collectAlts(box, boxTop, bestAt + 1, true);
+    return best;
+  }
+  function capture(reading) {
     var box = options.getBox();
     if (!box) return null;
-    rowOwnsPlace(box);
+    var rowOwns = rowOwnsPlace(box);
+    if (reading && !rowOwns) {
+      var read = readingRow(box, options.isStuck());
+      if (read) return read;
+    }
     if (options.isStuck()) return null;
     var boxTop = box.getBoundingClientRect().top;
     var kids = box.children;
@@ -6906,7 +6949,7 @@ function createScrollAnchor(options) {
     var box = options.getBox();
     if (!box) return;
     if (opened && opened.atEnd === options.isStuck() && showRow(box)) return;
-    if (!anchor || options.isStuck()) return;
+    if (!anchor || options.isStuck() && !anchor.reading) return;
     var el = findRow(box, anchor);
     if (el) {
       var livePos = el.getAttribute(ROW_POS_ATTR) || UNKNOWN_ROW_POS;
@@ -6972,6 +7015,10 @@ function createScrollAnchor(options) {
   }
   function lost(box, anchor) {
     held = null;
+    if (options.isStuck()) {
+      pinBottom();
+      return;
+    }
     var grew = box.scrollHeight - anchor.scrollHeight;
     if (grew > 0) {
       box.scrollTop = anchor.scrollTop + grew;

@@ -120,6 +120,8 @@ export interface RowAnchor {
 	 * already walking these rows.
 	 */
 	alts?: Array<{ key: string; top: number; pos: string | null; el: AnchorRowEl }>;
+	/** Taken by capture(true): restore() puts it back for a reader at the bottom too. */
+	reading?: boolean;
 }
 
 export interface ScrollAnchorOptions {
@@ -143,8 +145,16 @@ export interface ScrollAnchorOptions {
 }
 
 export interface ScrollAnchor {
-	/** Measure the reader's current place. Null while pinned to the bottom. */
-	capture: () => RowAnchor | null;
+	/**
+	 * Measure the reader's current place. Null while pinned to the bottom.
+	 *
+	 * `reading`: for a change that puts many rows BETWEEN the ones on screen (the indexing
+	 * rows arriving). Holding the row at the top edge then pushes the rest of the screen
+	 * away, so the message that fills most of the screen is held instead; at the bottom,
+	 * the newest message. Null when the bottom itself is the place (no message on screen
+	 * there): the host pins it as usual.
+	 */
+	capture: (reading?: boolean) => RowAnchor | null;
 	/** Put a captured place back. Safe to call with null. */
 	restore: (anchor: RowAnchor | null) => void;
 	/** capture -> mutate -> restore, for a mutation you can bracket. */
@@ -300,12 +310,44 @@ export function createScrollAnchor(options: ScrollAnchorOptions): ScrollAnchor {
 		return !!box && rowOwnsPlace(box) && !!opened && !opened.atEnd;
 	}
 
-	function capture(): RowAnchor | null {
+	/** The message being read: see capture's `reading`. Null when no message is on screen. */
+	function readingRow(box: AnchorBoxEl, stuck: boolean): RowAnchor | null {
+		var boxTop = box.getBoundingClientRect().top;
+		var kids = box.children;
+		var best: RowAnchor | null = null;
+		var most = 0;
+		var bestAt = -1;
+		for (var i = 0; i < kids.length; i++) {
+			var el = kids[i];
+			if (!el || typeof el.getAttribute !== 'function') continue;
+			var key = el.getAttribute(ROW_KEY_ATTR);
+			if (!key || el.getAttribute(ROW_POS_ATTR) !== null) continue;
+			var top = el.getBoundingClientRect().top - boxTop;
+			if (top >= box.clientHeight) break;
+			var shown = Math.min(top + el.offsetHeight, box.clientHeight) - Math.max(top, 0);
+			// At the bottom the newest message counts, however little of it shows.
+			if (shown <= 0 || (!stuck && shown <= most)) continue;
+			most = shown;
+			bestAt = i;
+			best = {
+				key: key, top: top, pos: null, scrollTop: box.scrollTop,
+				scrollHeight: box.scrollHeight, el: el, reading: true,
+			};
+		}
+		if (best) best.alts = collectAlts(box, boxTop, bestAt + 1, true);
+		return best;
+	}
+
+	function capture(reading?: boolean): RowAnchor | null {
 		var box = options.getBox();
 		if (!box) return null;
 		// Before the change: restore() cannot tell the reader's scrolling from the
 		// clamp of a view that rebuilds its list.
-		rowOwnsPlace(box);
+		var rowOwns = rowOwnsPlace(box);
+		if (reading && !rowOwns) {
+			var read = readingRow(box, options.isStuck());
+			if (read) return read;
+		}
 		if (options.isStuck()) return null;
 		var boxTop = box.getBoundingClientRect().top;
 		var kids = box.children;
@@ -437,7 +479,7 @@ export function createScrollAnchor(options: ScrollAnchorOptions): ScrollAnchor {
 		var box = options.getBox();
 		if (!box) return;
 		if (opened && opened.atEnd === options.isStuck() && showRow(box)) return;
-		if (!anchor || options.isStuck()) return;
+		if (!anchor || (options.isStuck() && !anchor.reading)) return;
 		var el = findRow(box, anchor);
 		if (el) {
 			// A row that MOVED (an older page re-anchored a collapsed run to its true
@@ -534,6 +576,7 @@ export function createScrollAnchor(options: ScrollAnchorOptions): ScrollAnchor {
 	 */
 	function lost(box: AnchorBoxEl, anchor: RowAnchor): void {
 		held = null;
+		if (options.isStuck()) { pinBottom(); return; }
 		var grew = box.scrollHeight - anchor.scrollHeight;
 		if (grew > 0) { box.scrollTop = anchor.scrollTop + grew; return; }
 		if (options.rawFallback) box.scrollTop = anchor.scrollTop;

@@ -4530,6 +4530,8 @@ interface RowAnchor {
         pos: string | null;
         el: AnchorRowEl;
     }>;
+    /** Taken by capture(true): restore() puts it back for a reader at the bottom too. */
+    reading?: boolean;
 }
 interface ScrollAnchorOptions {
     /** The scrolling message box, or null when it is not mounted. */
@@ -4551,8 +4553,16 @@ interface ScrollAnchorOptions {
     rawFallback?: boolean;
 }
 interface ScrollAnchor {
-    /** Measure the reader's current place. Null while pinned to the bottom. */
-    capture: () => RowAnchor | null;
+    /**
+     * Measure the reader's current place. Null while pinned to the bottom.
+     *
+     * `reading`: for a change that puts many rows BETWEEN the ones on screen (the indexing
+     * rows arriving). Holding the row at the top edge then pushes the rest of the screen
+     * away, so the message that fills most of the screen is held instead; at the bottom,
+     * the newest message. Null when the bottom itself is the place (no message on screen
+     * there): the host pins it as usual.
+     */
+    capture: (reading?: boolean) => RowAnchor | null;
     /** Put a captured place back. Safe to call with null. */
     restore: (anchor: RowAnchor | null) => void;
     /** capture -> mutate -> restore, for a mutation you can bracket. */
@@ -5033,6 +5043,12 @@ type BuildDisplayListOptions = {
      *  unless the queue says the file is live RIGHT NOW, which no horizon can
      *  make untrue. */
     stubClearedAt?: number;
+    /** Finished runs come with their part of the chat: while older history is not loaded
+     *  (hasMoreHistory), a run:: row that started and ended before the oldest loaded message
+     *  is left out, and appears with the page it belongs to. Without this every file ever
+     *  indexed piles up above the oldest loaded message. A run still working, one with no
+     *  time, and a chat with no message loaded are never held back. Off by default. */
+    stubsWithHistory?: boolean;
     /** Clock injection for tests; defaults to Date.now(). Only run-stub
      *  staleness reads it. */
     now?: number;
