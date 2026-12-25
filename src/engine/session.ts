@@ -87,6 +87,11 @@ const LIVE_INDEX_SNAPSHOT_MAX_AGE_MS = 5000;
 // the bgTaskQueue entry and the pass's own bubble carry the fact. Bounded so a
 // dispatch that died without releasing cannot lock a file out for the session.
 const INDEX_DISPATCH_CLAIM_MS = 2 * 60 * 1000;
+
+/** Page size of the whole-queue read behind a claim (_queuedBeyondSnapshot). NOT
+ *  WORKER_PASS_ADOPT_LIMIT: skapi-js keeps one page cursor per distinct request, limit
+ *  included, so the same size would share the cursor of the one-page looks. */
+const CLAIM_QUEUE_PAGE = 50;
 // Delays before each look (the first is immediate). More than one because the
 // worker writes the next pass's row a few milliseconds AFTER it resolves the
 // current one, so a look that wins that race sees an empty queue for a chain
@@ -941,6 +946,8 @@ export class ChatSession {
 	/** The chat the live-index snapshot (state.liveIndexKeys) was taken for, so a
 	 *  project switch drops it. */
 	private _liveIndexKey: string;
+	/** The last read of the whole indexing queue, see _readWholeIndexQueue. */
+	private _wholeIndexQueue: { key: string; at: number; files: Promise<{ [path: string]: string[] }> } | null;
 	/** When the snapshot was last published (wall clock ms), so a caller that needs
 	 *  a CURRENT answer can tell whether to re-ask. 0 = never. */
 	private _liveIndexAt: number;
@@ -1005,6 +1012,7 @@ export class ChatSession {
 		this._drainNudges = [];
 		this._liveStages = {};
 		this._liveIndexKey = '';
+		this._wholeIndexQueue = null;
 		this._liveIndexAt = 0;
 		this._indexClaims = {};
 		this._bgQueueByFile = null;
@@ -1141,13 +1149,86 @@ export class ChatSession {
 		if (!storagePath) return Promise.resolve(true);
 		if (this.hasLiveIndexRun(storagePath)) return Promise.resolve(false);
 		this._indexClaims[this._indexClaimKey(storagePath)] = nowMs();
+		var id = this.host.getIdentity();
 		return this._refreshLiveIndexKeys(LIVE_INDEX_SNAPSHOT_MAX_AGE_MS)
 			.then(function () {
-				if (!self.state.liveIndexKeys[storagePath]) return true;
-				self.releaseIndexRun(storagePath);
-				return false;
+				if (self.state.liveIndexKeys[storagePath]) return true;
+				// The look is one page, newest first: with more files waiting than it
+				// holds, an older one is missing from it while still in the queue.
+				return self.state.liveIndexChecked ? false : self._queuedBeyondSnapshot(id, storagePath);
+			})
+			.then(function (queued) {
+				if (queued) self.releaseIndexRun(storagePath);
+				return !queued;
 			})
 			.catch(function () { return true; });
+	}
+
+	/**
+	 * Is this file in the indexing queue, past the page the snapshot holds? (owner,
+	 * 2026-12-25: repeated Reindex requests of a file that is still queued are one.)
+	 *
+	 * The file's own run:: record is asked first (host.readFileRun): a file with no run, or
+	 * one that ended, costs that one read, so a bulk upload of new files does not page the
+	 * queue. 'error' is not an ending here: a send whose answer was lost is written down as
+	 * failed although the server may have queued it. Only then is the whole queue read.
+	 */
+	private _queuedBeyondSnapshot(id: ChatIdentity, storagePath: string): Promise<boolean> {
+		var self = this;
+		if (typeof this.host.readFileRun !== 'function' || !id.projectId || !isAiPlatform(id.platform)) return Promise.resolve(false);
+		var queue = bgIndexingQueueName(id.userId, id.projectId);
+		return Promise.resolve(this.host.readFileRun(storagePath)).then(function (run) {
+			if (!run || (run.status !== 'working' && run.status !== 'error')) return false;
+			if (run.queue && run.queue !== queue) return false; // another user's: not in this queue
+			// A run sent before the AI platform was changed is listed under the old one.
+			var platform = (isAiPlatform(run.platform) ? run.platform : id.platform) as AiPlatformName;
+			return self._readWholeIndexQueue(id, platform, queue).then(function (files) {
+				var ids = files[storagePath.normalize('NFC')] || [];
+				// A pass this page saw end can still be listed for a moment.
+				return ids.some(function (itemId) {
+					return !self.state.messages.some(function (m) {
+						return m._serverItemId === itemId && !m.isPending && !m.isPendingInProcess && !m.isPendingQueued;
+					});
+				});
+			});
+		});
+	}
+
+	/** Every file in the indexing queue: storage path -> request ids. Shared by the claims of
+	 *  a batch for as long as a snapshot is. Pending first, THEN running: a file only moves
+	 *  that way, so one that starts between the two reads is in the second. */
+	private _readWholeIndexQueue(id: ChatIdentity, platform: AiPlatformName, queue: string): Promise<{ [path: string]: string[] }> {
+		var key = [id.projectId, platform, queue].join('|');
+		var held = this._wholeIndexQueue;
+		if (held && held.key === key && (!held.at || nowMs() - held.at < LIVE_INDEX_SNAPSHOT_MAX_AGE_MS)) return held.files;
+		var files: { [path: string]: string[] } = {};
+		var read = function (status: 'pending' | 'running', fetchMore: boolean): Promise<void> {
+			return Promise.resolve(getChatHistory(
+				{ service: id.projectId, owner: id.owner, platform: platform, queue: queue, status: status, compact: true, queue_exact: true },
+				{ limit: CLAIM_QUEUE_PAGE, fetchMore: fetchMore },
+			)).then(function (page: any) {
+				((page && page.list) || []).forEach(function (item: any) {
+					var text = listedRequestText(item);
+					var ref = isIndexingRequestText(text) ? parseIndexingRequestText(text) : null;
+					if (!ref || !ref.path) return;
+					var p = ref.path.normalize('NFC');
+					(files[p] = files[p] || []).push(item.id);
+				});
+				if (page && page.endOfList === false) return read(status, true);
+			});
+		};
+		var entry = {
+			key: key,
+			at: 0, // 0 while it is being read
+			files: read('pending', false).then(function () { return read('running', false); }).then(function () {
+				entry.at = nowMs();
+				return files;
+			}),
+		};
+		this._wholeIndexQueue = entry;
+		// A failed read is not kept: the next claim asks again.
+		entry.files.catch(() => { if (this._wholeIndexQueue === entry) this._wholeIndexQueue = null; });
+		return entry.files;
 	}
 
 	/** Give the slot back — the dispatch failed, or was abandoned. */

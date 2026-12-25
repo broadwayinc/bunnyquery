@@ -2150,6 +2150,8 @@ import {
         // Read BEFORE a re-index deletes the file's src:: record, so the file keeps
         // its visibility (mirrors agent.vue's readFileIndexAccessGroup).
         readFileAccessGroup: function (path) { return readFileIndexAccessGroupDb(path); },
+        // Is a file still queued, when the queue is longer than one look at it? (claimIndexRun)
+        readFileRun: function (path) { return readIndexRunRecordDb(path); },
         // "Already uploaded by this user?" from the src:: file records. The engine
         // asks only while the skip-duplicates switch is on; null means upload.
         findDuplicateUpload: function (file) {
@@ -3135,6 +3137,19 @@ import {
                 var code = err && (err.code || (err.error && err.error.code));
                 var message = String((err && err.message) || "");
                 if (code === "NOT_EXISTS" || /unique id does not exist/i.test(message)) return null;
+                throw err;
+            });
+    }
+    /** The file's run:: record data, null when it has none. A failed read rejects. */
+    function readIndexRunRecordDb(storagePath) {
+        if (!storagePath || !S.skapi || typeof S.skapi.getRecords !== "function") return Promise.resolve(null);
+        return Promise.resolve(S.skapi.getRecords({ service: S.projectId, unique_id: runIndexUniqueId(storagePath) }))
+            .then(function (found) {
+                var rec = found && found.list && found.list[0];
+                return (rec && rec.data) || null;
+            }, function (err) {
+                var code = err && (err.code || (err.error && err.error.code));
+                if (code === "NOT_EXISTS" || /unique id does not exist/i.test(String((err && err.message) || ""))) return null;
                 throw err;
             });
     }

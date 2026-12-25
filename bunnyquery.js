@@ -6842,6 +6842,7 @@ Project description: """${serviceDescription}"""`;
   var WORKER_PASS_ADOPT_LIMIT = 20;
   var LIVE_INDEX_SNAPSHOT_MAX_AGE_MS = 5e3;
   var INDEX_DISPATCH_CLAIM_MS = 2 * 60 * 1e3;
+  var CLAIM_QUEUE_PAGE = 50;
   var WORKER_PASS_ADOPT_ATTEMPTS = [0, 2e3, 6e3];
   var RECENT_INDEX_PASS_EVIDENCE_MS = 10 * 60 * 1e3;
   var ADOPT_TICK_MS = 10 * 1e3;
@@ -7224,6 +7225,7 @@ Project description: """${serviceDescription}"""`;
       this._drainNudges = [];
       this._liveStages = {};
       this._liveIndexKey = "";
+      this._wholeIndexQueue = null;
       this._liveIndexAt = 0;
       this._indexClaims = {};
       this._bgQueueByFile = null;
@@ -7341,13 +7343,83 @@ Project description: """${serviceDescription}"""`;
       if (!storagePath) return Promise.resolve(true);
       if (this.hasLiveIndexRun(storagePath)) return Promise.resolve(false);
       this._indexClaims[this._indexClaimKey(storagePath)] = nowMs();
+      var id = this.host.getIdentity();
       return this._refreshLiveIndexKeys(LIVE_INDEX_SNAPSHOT_MAX_AGE_MS).then(function() {
-        if (!self.state.liveIndexKeys[storagePath]) return true;
-        self.releaseIndexRun(storagePath);
-        return false;
+        if (self.state.liveIndexKeys[storagePath]) return true;
+        return self.state.liveIndexChecked ? false : self._queuedBeyondSnapshot(id, storagePath);
+      }).then(function(queued) {
+        if (queued) self.releaseIndexRun(storagePath);
+        return !queued;
       }).catch(function() {
         return true;
       });
+    }
+    /**
+     * Is this file in the indexing queue, past the page the snapshot holds? (owner,
+     * 2026-12-25: repeated Reindex requests of a file that is still queued are one.)
+     *
+     * The file's own run:: record is asked first (host.readFileRun): a file with no run, or
+     * one that ended, costs that one read, so a bulk upload of new files does not page the
+     * queue. 'error' is not an ending here: a send whose answer was lost is written down as
+     * failed although the server may have queued it. Only then is the whole queue read.
+     */
+    _queuedBeyondSnapshot(id, storagePath) {
+      var self = this;
+      if (typeof this.host.readFileRun !== "function" || !id.projectId || !isAiPlatform(id.platform)) return Promise.resolve(false);
+      var queue = bgIndexingQueueName(id.userId, id.projectId);
+      return Promise.resolve(this.host.readFileRun(storagePath)).then(function(run) {
+        if (!run || run.status !== "working" && run.status !== "error") return false;
+        if (run.queue && run.queue !== queue) return false;
+        var platform = isAiPlatform(run.platform) ? run.platform : id.platform;
+        return self._readWholeIndexQueue(id, platform, queue).then(function(files) {
+          var ids = files[storagePath.normalize("NFC")] || [];
+          return ids.some(function(itemId) {
+            return !self.state.messages.some(function(m) {
+              return m._serverItemId === itemId && !m.isPending && !m.isPendingInProcess && !m.isPendingQueued;
+            });
+          });
+        });
+      });
+    }
+    /** Every file in the indexing queue: storage path -> request ids. Shared by the claims of
+     *  a batch for as long as a snapshot is. Pending first, THEN running: a file only moves
+     *  that way, so one that starts between the two reads is in the second. */
+    _readWholeIndexQueue(id, platform, queue) {
+      var key = [id.projectId, platform, queue].join("|");
+      var held = this._wholeIndexQueue;
+      if (held && held.key === key && (!held.at || nowMs() - held.at < LIVE_INDEX_SNAPSHOT_MAX_AGE_MS)) return held.files;
+      var files = {};
+      var read = function(status, fetchMore) {
+        return Promise.resolve(getChatHistory(
+          { service: id.projectId, owner: id.owner, platform, queue, status, compact: true, queue_exact: true },
+          { limit: CLAIM_QUEUE_PAGE, fetchMore }
+        )).then(function(page) {
+          (page && page.list || []).forEach(function(item) {
+            var text = listedRequestText(item);
+            var ref = isIndexingRequestText(text) ? parseIndexingRequestText(text) : null;
+            if (!ref || !ref.path) return;
+            var p = ref.path.normalize("NFC");
+            (files[p] = files[p] || []).push(item.id);
+          });
+          if (page && page.endOfList === false) return read(status, true);
+        });
+      };
+      var entry2 = {
+        key,
+        at: 0,
+        // 0 while it is being read
+        files: read("pending", false).then(function() {
+          return read("running", false);
+        }).then(function() {
+          entry2.at = nowMs();
+          return files;
+        })
+      };
+      this._wholeIndexQueue = entry2;
+      entry2.files.catch(() => {
+        if (this._wholeIndexQueue === entry2) this._wholeIndexQueue = null;
+      });
+      return entry2.files;
     }
     /** Give the slot back — the dispatch failed, or was abandoned. */
     releaseIndexRun(storagePath) {
@@ -15050,7 +15122,7 @@ Project description: """${serviceDescription}"""`;
   (function() {
     var MCP_PROD = "https://mcp.skapi.com";
     var MCP_DEV = "https://mcp-dev.broadwayinc.computer";
-    var BQ_VERSION = "1.28.2" ;
+    var BQ_VERSION = "1.28.3" ;
     var ATTACHMENT_URL_EXPIRES_SECONDS = 600;
     var GOOGLE_AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth";
     var GOOGLE_TOKEN_URL = "https://oauth2.googleapis.com/token";
@@ -17039,6 +17111,10 @@ Project description: """${serviceDescription}"""`;
       readFileAccessGroup: function(path) {
         return readFileIndexAccessGroupDb(path);
       },
+      // Is a file still queued, when the queue is longer than one look at it? (claimIndexRun)
+      readFileRun: function(path) {
+        return readIndexRunRecordDb(path);
+      },
       // "Already uploaded by this user?" from the src:: file records. The engine
       // asks only while the skip-duplicates switch is on; null means upload.
       findDuplicateUpload: function(file) {
@@ -17798,6 +17874,17 @@ Project description: """${serviceDescription}"""`;
         var code = err && (err.code || err.error && err.error.code);
         var message = String(err && err.message || "");
         if (code === "NOT_EXISTS" || /unique id does not exist/i.test(message)) return null;
+        throw err;
+      });
+    }
+    function readIndexRunRecordDb(storagePath) {
+      if (!storagePath || !S.skapi || typeof S.skapi.getRecords !== "function") return Promise.resolve(null);
+      return Promise.resolve(S.skapi.getRecords({ service: S.projectId, unique_id: runIndexUniqueId(storagePath) })).then(function(found) {
+        var rec = found && found.list && found.list[0];
+        return rec && rec.data || null;
+      }, function(err) {
+        var code = err && (err.code || err.error && err.error.code);
+        if (code === "NOT_EXISTS" || /unique id does not exist/i.test(String(err && err.message || ""))) return null;
         throw err;
       });
     }

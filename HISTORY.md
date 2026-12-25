@@ -5,8 +5,8 @@ Changes to the widget (`bunnyquery.js` / `bunnyquery.css`) and the chat engine
 
 A few notes on how to read this:
 
-- **Published vs built.** The source tree is at **1.28.2**. The latest version on npm
-  when this was written is 1.28.1. Versions that never reached npm on their own: 1.6.1, 1.6.3 and 1.6.4 (their changes shipped inside 1.6.2
+- **Published vs built.** The source tree is at **1.28.3**. The latest version on npm
+  when this was written is 1.28.2. Versions that never reached npm on their own: 1.6.1, 1.6.3 and 1.6.4 (their changes shipped inside 1.6.2
   and 1.7.0) and the source bumps 1.8.7, 1.9.2, 1.9.12, 1.12.0, 1.14.0-beta.0 and
   1.15.0-beta.0. Two numbers were skipped outright and exist nowhere: 1.10.9 and 1.15.3.
 - **Gap between 1.8.0 and 1.10.0.** Versions 1.8.1 to 1.9.12 shipped without
@@ -25,7 +25,16 @@ A few notes on how to read this:
 
 ---
 
-## 1.28.2 (not published yet)
+## 1.28.3 (not published yet)
+
+- **A file already waiting to be indexed is not sent a second time, however long the queue is.** Reindex in the chat looked
+  only at the 20 newest waiting files, so with more of them waiting, an older one could be indexed twice. When the queue is
+  longer than that look, the file's own indexing record is asked, and the whole queue is read if the record says the file
+  is in progress. New optional host hook `readFileRun(storagePath)`; a host without it works as before.
+
+---
+
+## 1.28.2 (2026-12-25)
 
 - **No base prompt in the assistant's own help.** bunnyquery.com has no Base Prompt setting any more, so the assistant no
   longer says there is one. A page or widget that passes a project description still has it added to the instructions.

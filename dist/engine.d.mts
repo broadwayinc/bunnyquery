@@ -3586,6 +3586,16 @@ interface ChatHost {
      */
     recheckFileRuns?(projectId: string, storagePaths: string[]): void;
     /**
+     * Optional. This file's run:: record as it is stored now, or null when it has none.
+     * claimIndexRun asks before a file is sent, only while more files are queued than one
+     * look at the queue shows. Reject when it could not be read.
+     */
+    readFileRun?(storagePath: string): Promise<{
+        status?: string;
+        queue?: string;
+        platform?: string;
+    } | null>;
+    /**
      * Optional. A provider answer (or a provider error) just settled a request of this
      * project, whichever path read it (a poll, a look, a stream). The host may judge the
      * project's API key from it (web-bunnyquery's "Your API key is invalid"). Called once
@@ -5514,6 +5524,8 @@ declare class ChatSession {
     /** The chat the live-index snapshot (state.liveIndexKeys) was taken for, so a
      *  project switch drops it. */
     private _liveIndexKey;
+    /** The last read of the whole indexing queue, see _readWholeIndexQueue. */
+    private _wholeIndexQueue;
     /** When the snapshot was last published (wall clock ms), so a caller that needs
      *  a CURRENT answer can tell whether to re-ask. 0 = never. */
     private _liveIndexAt;
@@ -5614,6 +5626,20 @@ declare class ChatSession {
      * (a few minutes) before it can be retried.
      */
     claimIndexRun(storagePath?: string): Promise<boolean>;
+    /**
+     * Is this file in the indexing queue, past the page the snapshot holds? (owner,
+     * 2026-12-25: repeated Reindex requests of a file that is still queued are one.)
+     *
+     * The file's own run:: record is asked first (host.readFileRun): a file with no run, or
+     * one that ended, costs that one read, so a bulk upload of new files does not page the
+     * queue. 'error' is not an ending here: a send whose answer was lost is written down as
+     * failed although the server may have queued it. Only then is the whole queue read.
+     */
+    private _queuedBeyondSnapshot;
+    /** Every file in the indexing queue: storage path -> request ids. Shared by the claims of
+     *  a batch for as long as a snapshot is. Pending first, THEN running: a file only moves
+     *  that way, so one that starts between the two reads is in the second. */
+    private _readWholeIndexQueue;
     /** Give the slot back — the dispatch failed, or was abandoned. */
     releaseIndexRun(storagePath?: string): void;
     /**

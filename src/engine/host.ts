@@ -403,6 +403,12 @@ export interface ChatHost {
 	 */
 	recheckFileRuns?(projectId: string, storagePaths: string[]): void;
 	/**
+	 * Optional. This file's run:: record as it is stored now, or null when it has none.
+	 * claimIndexRun asks before a file is sent, only while more files are queued than one
+	 * look at the queue shows. Reject when it could not be read.
+	 */
+	readFileRun?(storagePath: string): Promise<{ status?: string; queue?: string; platform?: string } | null>;
+	/**
 	 * Optional. A provider answer (or a provider error) just settled a request of this
 	 * project, whichever path read it (a poll, a look, a stream). The host may judge the
 	 * project's API key from it (web-bunnyquery's "Your API key is invalid"). Called once
