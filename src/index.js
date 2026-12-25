@@ -687,7 +687,7 @@ import {
     }
     // Jumping ASCII bunny — the full-area "loading/fetching" indicator (page/gate
     // loads, initial history fetch, settings panel). Ported from www.bunnyquery.com
-    // bunnyLoader.vue; small inline states (Thinking, older-history) keep .bq-loader.
+    // bunnyLoader.vue; small inline states (Thinking) keep .bq-loader.
     // The two frames toggle + hop; an explicit Latin mono font (--bq-mono, applied
     // in CSS) keeps CJK systems from drawing U+005C (backslash) as ₩/¥.
     var BUNNY_FRAME_A = "  (\\(\\\n  ( - -)\n c(\")(\")";
@@ -1707,6 +1707,7 @@ import {
         CS.chatSettingsOpen = true;
         if (CS.settingsBtnEl) CS.settingsBtnEl.classList.add("is-active");
         syncChatStatus();
+        syncHistoryLoading();
         // remove the composer entirely so the settings panel fills the chat area
         if (CS.composerEl.parentNode === CS.chatEl) CS.chatEl.removeChild(CS.composerEl);
         renderAccount();
@@ -2019,6 +2020,7 @@ import {
         inputEl: null,            // .bq-input textarea
         chatEl: null,             // .bq-chat (for overflow height measurement)
         chatStatusEl: null,       // .bq-chat-status ("Reconnecting..." / sign-in note)
+        historyLoadingEl: null,   // .bq-history-loading, the pill over the top of the list
         visibleAttachmentCount: Infinity, // how many chips fit before "...(x) more"
     };
     var aiChatHistoryCache = {};
@@ -5562,20 +5564,36 @@ import {
         return h("div", { class: "bq-message is-assistant bq-empty-greeting" }, bubble, buildStartersEl());
     }
 
-    function historyLoadingEl(initial) {
-        // Initial (empty messages area) load gets the jumping bunny, matching
-        // www.bunnyquery.com's .bq-gate-loading. Older-history pagination keeps the
-        // compact inline "Fetching history..." dot-trail so it stays a thin sticky bar.
-        if (initial) {
-            return h("div", { class: "bq-history-loading is-initial" },
-                bunnyLoader("Fetching history..."));
-        }
-        // The outer element takes NO height in flow (see widget.css): it is a
-        // zero-height sticky hook and the inner strip overflows it, so mounting
-        // and unmounting this bar cannot move the list under the reader.
-        return h("div", { class: "bq-history-loading" },
-            h("span", { class: "bq-history-loading-inner" },
-                h("span", { text: "Fetching history" }), h("span", { class: "bq-loader" })));
+    // First page into an empty list: the jumping bunny in the middle, matching
+    // www.bunnyquery.com's .bq-gate-loading.
+    function historyInitialEl() {
+        return h("div", { class: "bq-history-loading is-initial" },
+            bunnyLoader("Fetching history..."));
+    }
+    // History still arriving into a list already on screen: the small pill over the top
+    // edge of the chat (agent.vue draws the same one). pegsLoading: the first read of the
+    // index records, whose rows are drawn as they land.
+    function historyLoadingText() {
+        if (CS.chatSettingsOpen) return "";
+        if (CS.loadingOlderHistory) return "Fetching history";
+        if (CS.loadingHistory && !CS.messages.length) return ""; // the bunny says it
+        // Shown over an empty list too: a chat that is all indexing has no messages
+        // while its first rows are on the way.
+        if (session.state.bgHistoryLoading || pegsLoading) return "Loading indexing history";
+        return "";
+    }
+    // One element that stays, beside the scroller and not in it: inside, it stops at the
+    // scroller's top padding, and every re-render would restart its spinner and fade.
+    function syncHistoryLoading() {
+        var el = CS.historyLoadingEl;
+        if (!el) return;
+        var text = historyLoadingText();
+        if (el._bqText === text) return;
+        el._bqText = text;
+        // The words stay while it fades out.
+        if (text) el.querySelector(".bq-history-loading-text").textContent = text;
+        el.classList.toggle("is-on", !!text);
+        if (text) el.removeAttribute("aria-hidden"); else el.setAttribute("aria-hidden", "true");
     }
     /* ---- scroll anchoring across a full re-render ---------------------------
      * renderMessages rebuilds the whole list, and detaching every child collapses
@@ -5672,6 +5690,7 @@ import {
         // The engine's notify (this function) is also how a change of
         // state.reconnecting / state.signInNeeded reaches the view.
         syncChatStatus();
+        syncHistoryLoading();
         // Live-key set shrinking = a run just ended, so a fresh done::/run::
         // marker may exist — re-sweep (agent.vue watches the same edge).
         var _lk = session.getLiveIndexState().keys || {};
@@ -5683,20 +5702,6 @@ import {
         var anchor = captureScrollAnchor();
         clear(CS.messagesBox);
         CS.messageEls = [];
-        // "Fetching history..." pinned at the top while paginating older history (scroll-up).
-        if (CS.loadingOlderHistory) CS.messagesBox.appendChild(historyLoadingEl(false));
-        // Deferred indexing-stub batch (first-paint split): conversation is
-        // painted, stubs still flying — a thin hint where rows will merge in.
-        // pegsLoading: the first read of the index records, whose rows are drawn as they land.
-        else if (session.state.bgHistoryLoading || pegsLoading) {
-            // No messages.length requirement: an all-bg chat's first paint has
-            // an EMPTY message list while the batch flies, and requiring
-            // messages here left the box completely blank for that window
-            // (agent.vue's bar has no such requirement either).
-            CS.messagesBox.appendChild(h("div", { class: "bq-history-loading" },
-                h("span", { class: "bq-history-loading-inner" },
-                    h("span", { text: "Loading indexing history" }), h("span", { class: "bq-loader" }))));
-        }
         // ALWAYS, and always first. The greeting is the opening line of the
         // conversation, not a placeholder for an empty one: it goes in before any
         // history so a long chat simply carries it at the top of its scrollback.
@@ -5708,7 +5713,7 @@ import {
         if (!CS.messages.length) {
             // Initial load: show "Fetching history..." instead of the greeting.
             if (CS.loadingHistory && !CS.loadingOlderHistory) {
-                CS.messagesBox.appendChild(historyLoadingEl(true));
+                CS.messagesBox.appendChild(historyInitialEl());
                 // Every exit that leaves a list on screen has to put the reader
                 // back: this branch rebuilt the box just as thoroughly as the main
                 // one did, and the teardown above clamped scrollTop to 0. An empty
@@ -5937,7 +5942,7 @@ import {
         CS.attachmentWarning = ""; CS.attachmentCapNotice = ""; CS.attachmentCancelNotice = "";
         CS.attachmentsRow = null; CS.attachBtnEl = null; CS.sendBtnEl = null; CS.inputEl = null;
         CS.chatEl = null; CS.visibleAttachmentCount = Infinity;
-        CS.chatSettingsOpen = false; CS.settingsBtnEl = null; CS.composerEl = null; CS.chatStatusEl = null;
+        CS.chatSettingsOpen = false; CS.settingsBtnEl = null; CS.composerEl = null; CS.chatStatusEl = null; CS.historyLoadingEl = null;
         CS.gateRefreshToken += 1;
         // Do NOT clear historyItemPolls here. Its entries track LIVE polls
         // (immediate dispatch / queued send / bg task / history poll), and every
@@ -6071,9 +6076,15 @@ import {
             var chatStatus = h("div", { class: "bq-chat-status", role: "status", "aria-live": "polite" });
             chatStatus.hidden = true;
             CS.chatStatusEl = chatStatus;
-            chatArea = h("div", { class: "bq-chat" }, box, chatStatus, composer);
+            // "Fetching history" / "Loading indexing history", see syncHistoryLoading.
+            CS.historyLoadingEl = h("div", { class: "bq-history-loading", role: "status", "aria-hidden": "true" },
+                h("div", { class: "bq-history-loading-inner" },
+                    h("span", { class: "bq-history-loading-icon", "aria-hidden": "true", html: INDEX_ICON_ACTIVE }),
+                    h("span", { class: "bq-history-loading-text" })));
+            chatArea = h("div", { class: "bq-chat" }, CS.historyLoadingEl, box, chatStatus, composer);
             CS.chatEl = chatArea; CS.composerEl = composer;
             syncChatStatus();
+            syncHistoryLoading();
             // An empty composer: Send starts disabled. With text or files kept: as it was.
             recomputeAttachmentWarning();
             renderAttachmentChips();

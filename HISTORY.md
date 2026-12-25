@@ -5,8 +5,8 @@ Changes to the widget (`bunnyquery.js` / `bunnyquery.css`) and the chat engine
 
 A few notes on how to read this:
 
-- **Published vs built.** The source tree is at **1.28.0**. The latest version on npm
-  when this was written is 1.27.2. Versions that never reached npm on their own: 1.6.1, 1.6.3 and 1.6.4 (their changes shipped inside 1.6.2
+- **Published vs built.** The source tree is at **1.28.1**. The latest version on npm
+  when this was written is 1.28.0. Versions that never reached npm on their own: 1.6.1, 1.6.3 and 1.6.4 (their changes shipped inside 1.6.2
   and 1.7.0) and the source bumps 1.8.7, 1.9.2, 1.9.12, 1.12.0, 1.14.0-beta.0 and
   1.15.0-beta.0. Two numbers were skipped outright and exist nowhere: 1.10.9 and 1.15.3.
 - **Gap between 1.8.0 and 1.10.0.** Versions 1.8.1 to 1.9.12 shipped without
@@ -22,6 +22,15 @@ A few notes on how to read this:
 - Both chat clients (this widget and `agent.vue` on bunnyquery.com) consume the same
   engine, so an engine fix only reaches bunnyquery.com once the package is republished
   and the dashboard's `bunnyquery` dependency is bumped.
+
+---
+
+## 1.28.1 (not published yet)
+
+- **The history loading note sits at the top of the chat.** "Fetching history" and "Loading indexing history" were a
+  faded strip inside the message list, held below its top padding, so messages showed above it. They are now a small
+  pill with a spinner over the top edge of the chat, fading in and out. It still takes no height: messages do not move.
+- For pages with their own CSS: `.bq-history-loading` is now beside `.bq-messages`, not inside it.
 
 ---
 

@@ -15050,7 +15050,7 @@ Project description: """${serviceDescription}"""`;
   (function() {
     var MCP_PROD = "https://mcp.skapi.com";
     var MCP_DEV = "https://mcp-dev.broadwayinc.computer";
-    var BQ_VERSION = "1.28.0" ;
+    var BQ_VERSION = "1.28.1" ;
     var ATTACHMENT_URL_EXPIRES_SECONDS = 600;
     var GOOGLE_AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth";
     var GOOGLE_TOKEN_URL = "https://oauth2.googleapis.com/token";
@@ -16477,6 +16477,7 @@ Project description: """${serviceDescription}"""`;
       CS.chatSettingsOpen = true;
       if (CS.settingsBtnEl) CS.settingsBtnEl.classList.add("is-active");
       syncChatStatus();
+      syncHistoryLoading();
       if (CS.composerEl.parentNode === CS.chatEl) CS.chatEl.removeChild(CS.composerEl);
       renderAccount();
     }
@@ -16902,6 +16903,8 @@ Project description: """${serviceDescription}"""`;
       // .bq-chat (for overflow height measurement)
       chatStatusEl: null,
       // .bq-chat-status ("Reconnecting..." / sign-in note)
+      historyLoadingEl: null,
+      // .bq-history-loading, the pill over the top of the list
       visibleAttachmentCount: Infinity
       // how many chips fit before "...(x) more"
     };
@@ -19749,24 +19752,30 @@ Project description: """${serviceDescription}"""`;
       append(bubble, parts.tail);
       return h("div", { class: "bq-message is-assistant bq-empty-greeting" }, bubble, buildStartersEl());
     }
-    function historyLoadingEl(initial) {
-      if (initial) {
-        return h(
-          "div",
-          { class: "bq-history-loading is-initial" },
-          bunnyLoader("Fetching history...")
-        );
-      }
+    function historyInitialEl() {
       return h(
         "div",
-        { class: "bq-history-loading" },
-        h(
-          "span",
-          { class: "bq-history-loading-inner" },
-          h("span", { text: "Fetching history" }),
-          h("span", { class: "bq-loader" })
-        )
+        { class: "bq-history-loading is-initial" },
+        bunnyLoader("Fetching history...")
       );
+    }
+    function historyLoadingText() {
+      if (CS.chatSettingsOpen) return "";
+      if (CS.loadingOlderHistory) return "Fetching history";
+      if (CS.loadingHistory && !CS.messages.length) return "";
+      if (session.state.bgHistoryLoading || pegsLoading) return "Loading indexing history";
+      return "";
+    }
+    function syncHistoryLoading() {
+      var el = CS.historyLoadingEl;
+      if (!el) return;
+      var text = historyLoadingText();
+      if (el._bqText === text) return;
+      el._bqText = text;
+      if (text) el.querySelector(".bq-history-loading-text").textContent = text;
+      el.classList.toggle("is-on", !!text);
+      if (text) el.removeAttribute("aria-hidden");
+      else el.setAttribute("aria-hidden", "true");
     }
     function rowAnchorKey(msg, index) {
       if (!msg) return null;
@@ -19818,6 +19827,7 @@ Project description: """${serviceDescription}"""`;
     function renderMessages() {
       syncStopIndexModal();
       syncChatStatus();
+      syncHistoryLoading();
       var _lk = session.getLiveIndexState().keys || {};
       var _lc = 0;
       for (var _k in _lk) _lc++;
@@ -19828,23 +19838,10 @@ Project description: """${serviceDescription}"""`;
       var anchor = captureScrollAnchor();
       clear(CS.messagesBox);
       CS.messageEls = [];
-      if (CS.loadingOlderHistory) CS.messagesBox.appendChild(historyLoadingEl(false));
-      else if (session.state.bgHistoryLoading || pegsLoading) {
-        CS.messagesBox.appendChild(h(
-          "div",
-          { class: "bq-history-loading" },
-          h(
-            "span",
-            { class: "bq-history-loading-inner" },
-            h("span", { text: "Loading indexing history" }),
-            h("span", { class: "bq-loader" })
-          )
-        ));
-      }
       CS.messagesBox.appendChild(buildGreetingEl());
       if (!CS.messages.length) {
         if (CS.loadingHistory && !CS.loadingOlderHistory) {
-          CS.messagesBox.appendChild(historyLoadingEl(true));
+          CS.messagesBox.appendChild(historyInitialEl());
           restoreScrollAnchor(anchor);
           return;
         }
@@ -19984,6 +19981,7 @@ Project description: """${serviceDescription}"""`;
       CS.settingsBtnEl = null;
       CS.composerEl = null;
       CS.chatStatusEl = null;
+      CS.historyLoadingEl = null;
       CS.gateRefreshToken += 1;
       if (CS.pollTimer) {
         clearInterval(CS.pollTimer);
@@ -20110,10 +20108,21 @@ Project description: """${serviceDescription}"""`;
         var chatStatus = h("div", { class: "bq-chat-status", role: "status", "aria-live": "polite" });
         chatStatus.hidden = true;
         CS.chatStatusEl = chatStatus;
-        chatArea = h("div", { class: "bq-chat" }, box, chatStatus, composer);
+        CS.historyLoadingEl = h(
+          "div",
+          { class: "bq-history-loading", role: "status", "aria-hidden": "true" },
+          h(
+            "div",
+            { class: "bq-history-loading-inner" },
+            h("span", { class: "bq-history-loading-icon", "aria-hidden": "true", html: INDEX_ICON_ACTIVE }),
+            h("span", { class: "bq-history-loading-text" })
+          )
+        );
+        chatArea = h("div", { class: "bq-chat" }, CS.historyLoadingEl, box, chatStatus, composer);
         CS.chatEl = chatArea;
         CS.composerEl = composer;
         syncChatStatus();
+        syncHistoryLoading();
         recomputeAttachmentWarning();
         renderAttachmentChips();
         updateComposerControls();

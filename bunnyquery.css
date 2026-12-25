@@ -748,33 +748,55 @@
     scrollbar-gutter: stable both-edges;
 }
 
-/* ZERO HEIGHT IN FLOW, DELIBERATELY. Mirrors agent.vue, where the reasoning is
-   written out in full: this bar mounts when a history fetch starts and unmounts
-   when the page lands, both while the reader sits at the top of the list, and as
-   an in-flow sticky element it moved every row by its own height each time
-   (measured in Chrome with overflow-anchor:none). The outer box now contributes
-   nothing to layout and the inner strip overflows it, so the bar still sits
-   pinned at the top of the viewport while mounting it moves nothing. */
+/* ZERO HEIGHT IN FLOW, DELIBERATELY. Mirrors agent.vue: this comes and goes while the
+   reader sits at the top of the list, so any height of its own would move every row. It
+   lies over the top edge of the list and lets clicks and scrolling through. */
 .bq-history-loading {
-    position: sticky;
-    top: 0;
+    position: relative;
     z-index: 1;
+    flex: none;
     height: 0;
-    padding: 0;
-    overflow: visible;
+    display: flex;
+    align-items: flex-start;
+    justify-content: center;
     pointer-events: none;
 }
 .bq-history-loading-inner {
+    flex: none;
     display: flex;
     align-items: center;
-    justify-content: center;
-    gap: 0.1em;
-    padding: 0.5rem 0 1rem;
-    font-size: 0.8rem;
+    gap: 0.45rem;
+    margin-top: 0.5rem;
+    padding: 0.35rem 0.8rem 0.35rem 0.65rem;
+    border: 1px solid var(--bq-line);
+    border-radius: 999px;
+    background: var(--bq-paper);
+    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.08);
+    font-size: 0.78rem;
+    line-height: 1.3;
+    white-space: nowrap;
     color: var(--bq-muted);
-    /* a translucent band, not a solid one: the newest rows keep showing through
-       while the strip is up (mirrors agent.vue, 2026-10-21) */
-    background: linear-gradient(to bottom, color-mix(in srgb, var(--bq-paper) 78%, transparent) 70%, transparent);
+    /* Off. The wait before fading out bridges the short breaks between pages when
+       several are read in a row, so it does not blink. */
+    opacity: 0;
+    visibility: hidden;
+    transition: opacity 0.2s 0.15s, visibility 0s 0.35s;
+}
+.bq-history-loading.is-on .bq-history-loading-inner {
+    opacity: 1;
+    visibility: visible;
+    transition: opacity 0.15s;
+}
+.bq-history-loading-icon {
+    flex: none;
+    width: 1em;
+    height: 1em;
+}
+.bq-history-loading-icon svg { display: block; width: 100%; height: 100%; }
+/* bq-index-spin: styles/chat.css */
+.bq-history-loading.is-on .bq-history-loading-icon svg { animation: bq-index-spin 1.1s linear infinite; }
+@media (prefers-reduced-motion: reduce) {
+    .bq-history-loading.is-on .bq-history-loading-icon svg { animation-duration: 3s; }
 }
 /* initial first-page load: center it in the (empty) messages area. A full-box
    overlay rather than a top strip, so it takes its height back - and it replaces
