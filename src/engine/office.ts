@@ -8,6 +8,7 @@
  * placeholder token in the request body (carried under the reserved
  * `_skapi_extract` key, which the producer strips before the upstream call).
  */
+import { fileExt } from './file_name';
 
 // A directive telling the proxy worker which office file to download + extract
 // and which placeholder token in the request body to substitute.
@@ -90,7 +91,7 @@ function isTextMime(m: string): boolean {
  * fallback for unlisted extensions.
  */
 export function isServerExtractable(name?: string, mime?: string): boolean {
-	const ext = (name || '').split('.').pop()?.toLowerCase() || '';
+	const ext = fileExt(name);
 	if (OFFICE_FILE_EXTENSIONS.has(ext)) return true;
 	if (TEXT_FILE_EXTENSIONS.has(ext)) return true;
 	const m = (mime || '').toLowerCase();
@@ -167,7 +168,7 @@ const PAGED_READ_EXTENSIONS = new Set([
  * with embedded photos delivered to the vision model.
  */
 export function isPagedReadFile(name?: string, mime?: string): boolean {
-	const ext = (name || '').split('.').pop()?.toLowerCase() || '';
+	const ext = fileExt(name);
 	if (PAGED_READ_EXTENSIONS.has(ext)) return true;
 	// An audio/video file is read part by part too (2026-12-07): every "who drives the rest
 	// of this file" check starts here, and a recording must never count as one pass.
@@ -189,7 +190,7 @@ export function isPagedReadFile(name?: string, mime?: string): boolean {
  * resume advancing the window.
  */
 export function isImageVisionFile(name?: string, mime?: string): boolean {
-	const ext = (name || '').split('.').pop()?.toLowerCase() || '';
+	const ext = fileExt(name);
 	return ext === 'pdf' || (mime || '').toLowerCase() === 'application/pdf' || isMediaFile(name);
 }
 
@@ -214,8 +215,7 @@ const MEDIA_AUDIO_EXTENSIONS = new Set([
  * down this path (the worker would not take it for media).
  */
 export function mediaFileKind(name?: string): 'video' | 'audio' | null {
-	const base = (name || '').split('/').pop() || '';
-	const ext = base.includes('.') ? (base.split('.').pop() || '').toLowerCase() : '';
+	const ext = fileExt(name);
 	if (MEDIA_VIDEO_EXTENSIONS.has(ext)) return 'video';
 	if (MEDIA_AUDIO_EXTENSIONS.has(ext)) return 'audio';
 	return null;

@@ -14,6 +14,7 @@
  */
 import { platformApiUrl, type AiPlatformName } from './platforms';
 import { buildIndexingSystemPrompt, buildIndexingUserMessage, buildIndexingContinueMessage, buildIndexingRenderMessage, buildIndexingRenderContinueTemplate, buildIndexingMediaMessage, buildIndexingMediaContinueTemplate, buildIndexingWindowMessage } from './prompts';
+import { fileExt, imageUrlsIn } from './file_name';
 import { isServerExtractable, isPagedReadFile, isImageVisionFile, mediaFileKind, isWindowedReadFile, makeExtractPlaceholder, makeRenderPlaceholder, makeWindowPlaceholder, RENDER_PAGES_PER_WINDOW, type ExtractDirective, type FileUrlDirective } from './office';
 import { chatEngineConfig, resolveForwardRequest, resolveForwardRequestHistory, pollOpt, windowedIndexingEnabled, liveStreamingEnabled, liveStreamingSocketEnabled, resolveWebAccess, resolveAnswerMode, statusPushEnabled } from './config';
 import { type AnswerMode, type UploadAccessGroup, projectShareIdenticalFiles } from './project_settings';
@@ -667,19 +668,16 @@ export type ClaudeMcpServerRequest = {
 	configs?: Record<string, ClaudeMcpToolConfig>;
 };
 
-const IMAGE_URL_REGEX =
-	/\bhttps?:\/\/[^\s<>"'()\[\]]+?\.(?:jpg|jpeg|png|gif|webp)(?:\?[^\s<>"'()\[\]]*)?/gi;
-
 // An IMAGE file being indexed (2026-11-25), and whether its indexing message carries it as an
-// image block. 'attached' only when the file's URL is one IMAGE_URL_REGEX turns into a block
+// image block. 'attached' only when the file's URL is one imageUrlsIn turns into a block
 // (so the message never claims a picture that is not there); 'maybe' for an image format the
 // providers do not take, which a newer worker attaches as a converted copy and an older one
 // does not attach at all; undefined for every other file.
-const INDEX_IMAGE_OTHER_EXT = /\.(?:tiff?|bmp|heic|heif)$/i;
+const INDEX_IMAGE_OTHER_EXT = new Set(['tif', 'tiff', 'bmp', 'heic', 'heif']);
 function indexingImageFile(attachment: { name?: string; storagePath?: string; url?: string }): 'attached' | 'maybe' | undefined {
 	const url = typeof attachment.url === 'string' ? attachment.url : '';
-	if (url && new RegExp(IMAGE_URL_REGEX.source, 'i').test(url)) return 'attached';
-	if (INDEX_IMAGE_OTHER_EXT.test(attachment.name || '') || INDEX_IMAGE_OTHER_EXT.test(attachment.storagePath || '')) return 'maybe';
+	if (url && imageUrlsIn(url).length) return 'attached';
+	if (INDEX_IMAGE_OTHER_EXT.has(fileExt(attachment.name)) || INDEX_IMAGE_OTHER_EXT.has(fileExt(attachment.storagePath))) return 'maybe';
 	return undefined;
 }
 
@@ -690,7 +688,7 @@ export function transformContentWithImages(
 		return content;
 	}
 
-	const matches = content.match(IMAGE_URL_REGEX);
+	const matches = imageUrlsIn(content);
 
 	if (!matches || !matches.length) {
 		return content;
@@ -733,7 +731,7 @@ export function transformContentWithOpenAIImages(
 		return content;
 	}
 
-	const matches = content.match(IMAGE_URL_REGEX);
+	const matches = imageUrlsIn(content);
 
 	if (!matches || !matches.length) {
 		return content;

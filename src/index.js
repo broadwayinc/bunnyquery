@@ -153,6 +153,8 @@ import {
     chatWindowCut,
     olderChatWindow,
     olderHistorySource,
+    fileExt,
+    plainFileName,
     createTopPull,
     INDEX_PAGES_PER_PULL,
     oldestChatTime,
@@ -1977,8 +1979,6 @@ import {
     var DEFAULT_OPENAI_IMAGE_DETAIL = "auto";
     var OPENAI_WEB_SEARCH_ENABLED = true;
     var OPENAI_WEB_SEARCH_EXTERNAL_WEB_ACCESS = true;
-    var IMAGE_URL_REGEX =
-        /\bhttps?:\/\/[^\s<>"'()\[\]]+?\.(?:jpg|jpeg|png|gif|webp)(?:\?[^\s<>"'()\[\]]*)?/gi;
 
 
 
@@ -2212,7 +2212,7 @@ import {
         });
     }
     function mimeGetType(name) {
-        var ext = (String(name || "").split(".").pop() || "").toLowerCase();
+        var ext = fileExt(name);
         var map = {
             txt: "text/plain", md: "text/markdown", csv: "text/csv", json: "application/json",
             html: "text/html", htm: "text/html", js: "text/javascript", ts: "text/plain",
@@ -3328,11 +3328,11 @@ import {
     var IMAGE_EXTENSION_RE = /\.(png|jpe?g|gif|webp|bmp|tiff?|heic|heif|avif|svg)$/i;
     function estimateFileTokenCost(file) {
         var name = file.name || "", size = file.size || 0, type = (file.type || "").toLowerCase();
-        if (TEXTLIKE_EXTENSION_RE.test(name) || type.indexOf("text/") === 0 || type.indexOf("json") !== -1 || type.indexOf("xml") !== -1) {
+        if (TEXTLIKE_EXTENSION_RE.test(plainFileName(name)) || type.indexOf("text/") === 0 || type.indexOf("json") !== -1 || type.indexOf("xml") !== -1) {
             return Math.ceil(size / ESTIMATED_BYTES_PER_TOKEN);
         }
         if (PDF_EXTENSION_RE.test(name) || type === "application/pdf") return Math.ceil(size / ESTIMATED_PDF_BYTES_PER_TOKEN);
-        if (IMAGE_EXTENSION_RE.test(name) || type.indexOf("image/") === 0) return ESTIMATED_IMAGE_TOKENS;
+        if (IMAGE_EXTENSION_RE.test(plainFileName(name)) || type.indexOf("image/") === 0) return ESTIMATED_IMAGE_TOKENS;
         return 0; // unknown/opaque binary: web_fetch likely returns nothing useful
     }
     // Chips that belong to the message being composed RIGHT NOW — everything not

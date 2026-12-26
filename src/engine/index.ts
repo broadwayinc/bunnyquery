@@ -151,6 +151,7 @@ export * from './link_markup';
 export * from './image_preview';
 export * from './time';
 export * from './index_history';
+export * from './file_name';
 export * from './ai_agent';
 export * from './platforms';
 // The SSE parser. skapi relays the provider's bytes without reading them, so this is

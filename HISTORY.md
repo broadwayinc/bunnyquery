@@ -5,8 +5,8 @@ Changes to the widget (`bunnyquery.js` / `bunnyquery.css`) and the chat engine
 
 A few notes on how to read this:
 
-- **Published vs built.** The source tree is at **1.28.5**. The latest version on npm
-  when this was written is 1.28.4. Versions that never reached npm on their own: 1.6.1, 1.6.3 and 1.6.4 (their changes shipped inside 1.6.2
+- **Published vs built.** The source tree is at **1.28.6**. The latest version on npm
+  when this was written is 1.28.5. Versions that never reached npm on their own: 1.6.1, 1.6.3 and 1.6.4 (their changes shipped inside 1.6.2
   and 1.7.0) and the source bumps 1.8.7, 1.9.2, 1.9.12, 1.12.0, 1.14.0-beta.0 and
   1.15.0-beta.0. Two numbers were skipped outright and exist nowhere: 1.10.9 and 1.15.3.
 - **Gap between 1.8.0 and 1.10.0.** Versions 1.8.1 to 1.9.12 shipped without
@@ -25,7 +25,15 @@ A few notes on how to read this:
 
 ---
 
-## 1.28.5 (not published yet)
+## 1.28.6 (not published yet)
+
+- **What follows a file's extension is ignored** ("report.xls의 사본", "report.xls (1)"): the file is read as what it is,
+  recordings, pictures, previews and token estimates included.
+- **A picture whose name holds ".jpg" before its end** ("Lace.jpg_q50.jpg") is sent under its whole address. It used to be
+  cut at the first ".jpg", and the provider refused the request.
+- Engine: `fileExt`, `plainFileName`, `imageUrlsIn` (`file_name.ts`).
+
+## 1.28.5 (2026-12-26)
 
 - **A short chat no longer reads the indexing history to its end.** 1.28.4 fixed this for the user's own files only. With
   files indexed by somebody else, or under another AI, no row was drawn, so the chat kept reading pages until it could

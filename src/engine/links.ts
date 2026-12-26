@@ -5,6 +5,8 @@
  * (buildLinkPartFromGroups, linkToAnchorHtml, fileToAnchorHtml, parseMsgParts*)
  * stay in each VIEW — only these pure pieces move here.
  */
+import { plainFileName } from './file_name';
+
 
 export var EXPIRED_ATTACHMENT_URL_HOST = '_expired_.url';
 export var EXPIRED_ATTACHMENT_URL_ORIGIN = 'https://' + EXPIRED_ATTACHMENT_URL_HOST;
@@ -504,7 +506,7 @@ export function previewableExtOf(nameOrPath: string | null | undefined): string 
 	// A storage path may legally contain '?', so this cannot reuse extOf().
 	var cut = v.search(/[?#]/);
 	if (cut !== -1) v = v.slice(0, cut);
-	v = v.replace(/[\\/]+$/, '');
+	v = plainFileName(v.replace(/[\\/]+$/, ''));
 	var dot = v.lastIndexOf('.');
 	if (dot <= 0) return '';
 	var ext = v.slice(dot + 1).trim().toLowerCase();

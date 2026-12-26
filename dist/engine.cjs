@@ -950,6 +950,30 @@ function queueNameOf(q) {
   return i === -1 ? head : head.slice(i + 1);
 }
 
+// src/engine/file_name.ts
+function plainFileName(name) {
+  return String(name || "").replace(/(\.[a-z0-9]+)[^a-z0-9./][^./]*$/i, "$1");
+}
+function fileExt(name) {
+  const m = /\.([a-z0-9]+)[^./]*$/i.exec(String(name || ""));
+  return m ? m[1].toLowerCase() : "";
+}
+var PROVIDER_IMAGES = /* @__PURE__ */ new Set(["jpg", "jpeg", "png", "gif", "webp"]);
+function imageUrlsIn(text) {
+  const out = [];
+  const found = String(text || "").match(/\bhttps?:\/\/[^\s<>"'()\[\]{}|\\^`]+/gi) || [];
+  for (const raw of found) {
+    const url = raw.split("#")[0].replace(/[.,;:!*_~]+$/, "");
+    let path = url.split("?")[0].replace(/^https?:\/\/[^/]*/i, "");
+    try {
+      path = decodeURIComponent(path);
+    } catch {
+    }
+    if (PROVIDER_IMAGES.has(fileExt(path))) out.push(url);
+  }
+  return out;
+}
+
 // src/engine/office.ts
 var OFFICE_FILE_EXTENSIONS = /* @__PURE__ */ new Set([
   "doc",
@@ -1032,7 +1056,7 @@ function isTextMime(m) {
   return m.startsWith("text/") || m.endsWith("+json") || m.endsWith("+xml") || m.endsWith("+yaml") || m === "application/json" || m === "application/ld+json" || m === "application/xml" || m === "application/yaml" || m === "application/x-yaml" || m === "application/javascript" || m === "application/x-javascript" || m === "application/x-sh" || m === "application/x-ndjson" || m === "application/csv" || m === "application/rtf" || m === "application/sql" || m === "application/toml";
 }
 function isServerExtractable(name, mime) {
-  const ext = (name || "").split(".").pop()?.toLowerCase() || "";
+  const ext = fileExt(name);
   if (OFFICE_FILE_EXTENSIONS.has(ext)) return true;
   if (TEXT_FILE_EXTENSIONS.has(ext)) return true;
   const m = (mime || "").toLowerCase();
@@ -1084,14 +1108,14 @@ var PAGED_READ_EXTENSIONS = /* @__PURE__ */ new Set([
   "yml"
 ]);
 function isPagedReadFile(name, mime) {
-  const ext = (name || "").split(".").pop()?.toLowerCase() || "";
+  const ext = fileExt(name);
   if (PAGED_READ_EXTENSIONS.has(ext)) return true;
   if (isMediaFile(name)) return true;
   const m = (mime || "").toLowerCase();
   return m === "application/pdf" || m === "application/vnd.ms-excel" || m.includes("spreadsheetml") || m.includes("opendocument.spreadsheet");
 }
 function isImageVisionFile(name, mime) {
-  const ext = (name || "").split(".").pop()?.toLowerCase() || "";
+  const ext = fileExt(name);
   return ext === "pdf" || (mime || "").toLowerCase() === "application/pdf" || isMediaFile(name);
 }
 var MEDIA_VIDEO_EXTENSIONS = /* @__PURE__ */ new Set([
@@ -1133,8 +1157,7 @@ var MEDIA_AUDIO_EXTENSIONS = /* @__PURE__ */ new Set([
   "mka"
 ]);
 function mediaFileKind(name) {
-  const base = (name || "").split("/").pop() || "";
-  const ext = base.includes(".") ? (base.split(".").pop() || "").toLowerCase() : "";
+  const ext = fileExt(name);
   if (MEDIA_VIDEO_EXTENSIONS.has(ext)) return "video";
   if (MEDIA_AUDIO_EXTENSIONS.has(ext)) return "audio";
   return null;
@@ -2709,7 +2732,7 @@ function previewableExtOf(nameOrPath) {
   var v = String(nameOrPath || "");
   var cut = v.search(/[?#]/);
   if (cut !== -1) v = v.slice(0, cut);
-  v = v.replace(/[\\/]+$/, "");
+  v = plainFileName(v.replace(/[\\/]+$/, ""));
   var dot = v.lastIndexOf(".");
   if (dot <= 0) return "";
   var ext = v.slice(dot + 1).trim().toLowerCase();
@@ -3598,19 +3621,18 @@ function getVisionProfile(model) {
   }
   return { detail, pagesPerWindow: RENDER_PAGES_PER_WINDOW, tile: 1 };
 }
-var IMAGE_URL_REGEX = /\bhttps?:\/\/[^\s<>"'()\[\]]+?\.(?:jpg|jpeg|png|gif|webp)(?:\?[^\s<>"'()\[\]]*)?/gi;
-var INDEX_IMAGE_OTHER_EXT = /\.(?:tiff?|bmp|heic|heif)$/i;
+var INDEX_IMAGE_OTHER_EXT = /* @__PURE__ */ new Set(["tif", "tiff", "bmp", "heic", "heif"]);
 function indexingImageFile(attachment) {
   const url = typeof attachment.url === "string" ? attachment.url : "";
-  if (url && new RegExp(IMAGE_URL_REGEX.source, "i").test(url)) return "attached";
-  if (INDEX_IMAGE_OTHER_EXT.test(attachment.name || "") || INDEX_IMAGE_OTHER_EXT.test(attachment.storagePath || "")) return "maybe";
+  if (url && imageUrlsIn(url).length) return "attached";
+  if (INDEX_IMAGE_OTHER_EXT.has(fileExt(attachment.name)) || INDEX_IMAGE_OTHER_EXT.has(fileExt(attachment.storagePath))) return "maybe";
   return void 0;
 }
 function transformContentWithImages(content) {
   if (typeof content !== "string" || !content) {
     return content;
   }
-  const matches = content.match(IMAGE_URL_REGEX);
+  const matches = imageUrlsIn(content);
   if (!matches || !matches.length) {
     return content;
   }
@@ -3641,7 +3663,7 @@ function transformContentWithOpenAIImages(content, detail = DEFAULT_OPENAI_IMAGE
   if (typeof content !== "string" || !content) {
     return content;
   }
-  const matches = content.match(IMAGE_URL_REGEX);
+  const matches = imageUrlsIn(content);
   if (!matches || !matches.length) {
     return content;
   }
@@ -16012,6 +16034,7 @@ exports.extractOpenAIText = extractOpenAIText;
 exports.extractRemotePathFromAttachmentHref = extractRemotePathFromAttachmentHref;
 exports.extractRetrievalNote = extractRetrievalNote;
 exports.fetchLiveIndexingKeys = fetchLiveIndexingKeys;
+exports.fileExt = fileExt;
 exports.fileGroupHeader = fileGroupHeader;
 exports.fileNameOf = fileNameOf;
 exports.fillHistoryViewport = fillHistoryViewport;
@@ -16041,6 +16064,7 @@ exports.groupAttachmentFailures = groupAttachmentFailures;
 exports.hasBom = hasBom;
 exports.hydrateImagePreviews = hydrateImagePreviews;
 exports.identicalLinkReasonText = identicalLinkReasonText;
+exports.imageUrlsIn = imageUrlsIn;
 exports.indexDoneUniqueId = indexDoneUniqueId;
 exports.indexGroupDurationLabel = indexGroupDurationLabel;
 exports.indexGroupLinkedLabel = indexGroupLinkedLabel;
@@ -16132,6 +16156,7 @@ exports.parseLinkedReply = parseLinkedReply;
 exports.patchProjectSettings = patchProjectSettings;
 exports.peekImagePreviewUrl = peekImagePreviewUrl;
 exports.pendingLinkStart = pendingLinkStart;
+exports.plainFileName = plainFileName;
 exports.platformApiUrl = platformApiUrl;
 exports.prepareDownloadText = prepareDownloadText;
 exports.presignExpiryEpochMs = presignExpiryEpochMs;
