@@ -3159,6 +3159,17 @@ Project description: """${serviceDescription}"""`;
     }
     return { messages: out, notesUsed: used, noteTokens: tokens };
   }
+  var UNANSWERED_TURN_NOTE = "(No answer here: this message is answered in a separate reply, or its request failed. It is context only.)";
+  function closeUnansweredTurns(messages) {
+    var out = [];
+    for (var i = 0; i < messages.length; i++) {
+      out.push(messages[i]);
+      if (messages[i].role === "user" && i + 1 < messages.length && messages[i + 1].role === "user") {
+        out.push({ role: "assistant", content: UNANSWERED_TURN_NOTE });
+      }
+    }
+    return out;
+  }
   function buildBoundedChatMessages(options) {
     var contextBasedBudget = contextBasedBudgetFor(options.platform, options.model, options.projectId);
     var availableInputBudget = getInputTokenBudget(options.platform, options.model, options.projectId);
@@ -3181,18 +3192,21 @@ Project description: """${serviceDescription}"""`;
       var sanitized = sanitizeAttachmentLinksForHistory(stripped, options.projectId, m.role !== "user");
       return Object.assign({}, m, { content: sanitized });
     });
-    var bounded = [], used = 0;
-    for (var i = trimmed.length - 1; i >= 0; i--) {
-      var cost = estimateMessageTokens(trimmed[i]);
+    var turns = closeUnansweredTurns(trimmed);
+    var bounded = [], used = 0, kept = 0;
+    for (var i = turns.length - 1; i >= 0; i--) {
+      var cost = estimateMessageTokens(turns[i]);
       if (used + cost > budgetForHistory && bounded.length > 0) break;
-      bounded.unshift(trimmed[i]);
+      bounded.unshift(turns[i]);
       used += cost;
+      if (turns[i].content !== UNANSWERED_TURN_NOTE) kept++;
     }
+    if (bounded.length > 1 && bounded[0].content === UNANSWERED_TURN_NOTE) bounded.shift();
     return {
       messages: bounded.map(function(m) {
         return { role: m.role, content: m.content };
       }),
-      droppedCount: Math.max(0, options.history.length - bounded.length),
+      droppedCount: Math.max(0, options.history.length - kept),
       estimatedInputTokens: used + systemCost,
       estimatedBudget: availableInputBudget
     };
@@ -5060,6 +5074,9 @@ Project description: """${serviceDescription}"""`;
     stubList.sort(function(a, b) {
       return a.started - b.started;
     });
+    for (var pl = 0; pl < stubList.length; pl++) {
+      if (isFinite(stubList[pl].started)) stubList[pl].group.placedAt = stubList[pl].started;
+    }
     var out = [];
     var si = 0;
     for (var j = 0; j < list.length; j++) {
@@ -5084,6 +5101,13 @@ Project description: """${serviceDescription}"""`;
       si++;
     }
     return out;
+  }
+  function displayEntryTime(entry2) {
+    var t;
+    if (entry2.kind === "message") t = typeof entry2.msg._ts === "number" ? entry2.msg._ts : messageTimeMs(entry2.msg);
+    else if (entry2.group.placedAt !== void 0) t = entry2.group.placedAt;
+    else if (entry2.group.members.length) t = messageTimeMs(entry2.group.members[0].msg);
+    return typeof t === "number" && t > 0 && isFinite(t) ? t : void 0;
   }
 
   // src/engine/duplicates.ts
@@ -5668,6 +5692,212 @@ Project description: """${serviceDescription}"""`;
     var closest = img.closest;
     if (typeof closest !== "function") return img;
     return closest.call(img, PREVIEW_LAYOUT_BOX_SELECTOR) || img;
+  }
+
+  // src/engine/index_history.ts
+  var INDEX_RUN_PAGE_LIMIT = 400;
+  var INDEX_ROWS_STEP = 30;
+  var INDEX_RUN_RECHECK_MAX = 20;
+  function indexRunOf(rec) {
+    var uid = String(rec && rec.unique_id || "");
+    if (uid.indexOf("run::") !== 0) return null;
+    var path = uid.slice(5);
+    var d = rec && rec.data || {};
+    var st = String(d.status || "");
+    if (!path || st !== "working" && st !== "done" && st !== "error" && st !== "cancelled") return null;
+    var num = function(v) {
+      return typeof v === "number" ? v : void 0;
+    };
+    var str2 = function(v) {
+      return typeof v === "string" ? v : void 0;
+    };
+    return {
+      path,
+      info: {
+        status: st,
+        filename: str2(d.filename),
+        started: num(d.started),
+        finished: num(d.finished),
+        error: str2(d.error),
+        platform: isAiPlatform(d.platform) ? d.platform : void 0,
+        owner: str2(rec.user_id),
+        linked: d.linked === true ? true : void 0,
+        alias_of: d.linked === true ? str2(d.alias_of) : void 0,
+        link_ms: d.linked === true ? num(d.link_ms) : void 0,
+        missing: st === "done" ? missingContentOf(d) : void 0
+      }
+    };
+  }
+  function createIndexRunReader(io) {
+    var cursor;
+    var pages = 0;
+    var checkedAt = {};
+    var checkSeq = 0;
+    var tail = Promise.resolve();
+    function serial(job) {
+      var p = tail.then(job, job);
+      tail = p.catch(function() {
+      });
+      return p;
+    }
+    function take(part, res) {
+      var list = res && res.list || [];
+      for (var i = 0; i < list.length; i++) {
+        var rec = list[i];
+        var uid = String(rec && rec.unique_id || "");
+        if (uid.indexOf("done::") === 0) part.done[uid.slice(6)] = true;
+        var run = indexRunOf(rec);
+        if (run && !part.runs[run.path]) part.runs[run.path] = run.info;
+        if (rec && typeof rec.uploaded === "number" && rec.uploaded < part.readTo) part.readTo = rec.uploaded;
+      }
+      part.pages++;
+      part.cursor = res && res.startKey;
+      if (!res || res.endOfList !== false || !part.cursor || part.cursor === "end") {
+        part.whole = true;
+        part.readTo = 0;
+      }
+    }
+    function adopt(part) {
+      reader2.runs = part.runs;
+      reader2.done = part.done;
+      reader2.readTo = part.readTo;
+      reader2.whole = part.whole;
+      cursor = part.cursor;
+      pages = part.pages;
+      reader2.loaded = true;
+      reader2.reads++;
+    }
+    var reader2 = {
+      runs: {},
+      done: {},
+      loaded: false,
+      whole: false,
+      readTo: Infinity,
+      reads: 0,
+      refresh: function() {
+        return serial(async function() {
+          var goal = reader2.readTo;
+          var max = reader2.loaded ? pages + 1 : 1;
+          var part = { runs: {}, done: {}, readTo: Infinity, whole: false, cursor: void 0, pages: 0 };
+          while (part.pages < max && !part.whole && (part.pages === 0 || part.readTo > goal)) {
+            take(part, await io.readPage(part.cursor));
+          }
+          adopt(part);
+        });
+      },
+      older: function() {
+        return serial(async function() {
+          if (reader2.whole) return;
+          var res = await io.readPage(cursor);
+          var part = {
+            runs: Object.assign({}, reader2.runs),
+            done: Object.assign({}, reader2.done),
+            readTo: reader2.readTo,
+            whole: false,
+            cursor,
+            pages
+          };
+          take(part, res);
+          adopt(part);
+        });
+      },
+      recheck: function(paths) {
+        return serial(async function() {
+          var seen = {};
+          var want = (paths || []).filter(function(p) {
+            if (!p || seen[p]) return false;
+            seen[p] = true;
+            return true;
+          });
+          want.sort(function(a, b) {
+            var d = (checkedAt[a] || 0) - (checkedAt[b] || 0);
+            if (d) return d;
+            return (reader2.runs[a] && reader2.runs[a].started || 0) - (reader2.runs[b] && reader2.runs[b].started || 0);
+          });
+          want = want.slice(0, INDEX_RUN_RECHECK_MAX);
+          var stamp = ++checkSeq;
+          var next = Object.assign({}, reader2.runs);
+          await Promise.all(want.map(function(path) {
+            checkedAt[path] = stamp;
+            return io.readRun(path).then(function(rec) {
+              if (!rec) {
+                delete next[path];
+                return;
+              }
+              var run = indexRunOf(rec);
+              if (!run) return;
+              if (!next[path] && !reader2.whole && !(typeof rec.uploaded === "number" && rec.uploaded >= reader2.readTo)) return;
+              next[path] = run.info;
+            }, function() {
+            });
+          }));
+          reader2.runs = next;
+        });
+      },
+      note: function(path, patch) {
+        var next = Object.assign({}, reader2.runs);
+        next[path] = Object.assign({}, next[path], patch);
+        reader2.runs = next;
+      }
+    };
+    return reader2;
+  }
+  function chatWindowCut(entries, start) {
+    if (!start) return 0;
+    var cut = -1;
+    for (var i = 0; i < entries.length; i++) {
+      if (entries[i].kind !== "indexing") continue;
+      var t = displayEntryTime(entries[i]);
+      if (t === void 0 || t >= start) {
+        cut = i;
+        break;
+      }
+    }
+    if (cut < 0) return 0;
+    while (cut > 0 && entries[cut - 1].kind === "message") {
+      var mt = displayEntryTime(entries[cut - 1]);
+      if (mt !== void 0 && mt < start) break;
+      cut--;
+    }
+    for (var j = 0; j < cut; j++) {
+      var e = entries[j];
+      if (e.kind !== "message" || e.msg.isBackgroundTask) continue;
+      var m = e.msg;
+      if (m.isPending || m.isPendingQueued || m.isPendingInProcess || m.isSendingToServer) {
+        cut = j;
+        break;
+      }
+    }
+    var first = entries[cut];
+    if (cut > 0 && first.kind === "message" && first.msg.role === "assistant") {
+      var above = entries[cut - 1];
+      if (above.kind === "message" && above.msg.role === "user") cut--;
+    }
+    return cut;
+  }
+  function olderChatWindow(entries, opts) {
+    var from = opts.start === null ? entries.length : chatWindowCut(entries, opts.start);
+    var left = opts.step || INDEX_ROWS_STEP;
+    var next = 0;
+    for (var i = from - 1; i >= 0; i--) {
+      if (entries[i].kind !== "indexing") continue;
+      var t = displayEntryTime(entries[i]);
+      if (t === void 0 || opts.start !== null && t >= opts.start) continue;
+      if (--left > 0) continue;
+      next = t;
+      break;
+    }
+    next = Math.max(next, opts.readTo, opts.start === null ? 0 : opts.chatFrom || 0);
+    return opts.start === null ? next : Math.min(next, opts.start);
+  }
+  function oldestChatTime(messages) {
+    var oldest = 0;
+    for (var i = 0; i < (messages || []).length; i++) {
+      var m = messages[i];
+      if (!m || m.isBackgroundTask || typeof m._ts !== "number") continue;
+      if (!oldest || m._ts < oldest) oldest = m._ts;
+    }
+    return oldest;
   }
 
   // src/engine/ai_agent.ts
@@ -15122,7 +15352,7 @@ Project description: """${serviceDescription}"""`;
   (function() {
     var MCP_PROD = "https://mcp.skapi.com";
     var MCP_DEV = "https://mcp-dev.broadwayinc.computer";
-    var BQ_VERSION = "1.28.3" ;
+    var BQ_VERSION = "1.28.4" ;
     var ATTACHMENT_URL_EXPIRES_SECONDS = 600;
     var GOOGLE_AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth";
     var GOOGLE_TOKEN_URL = "https://oauth2.googleapis.com/token";
@@ -17069,12 +17299,12 @@ Project description: """${serviceDescription}"""`;
       isViewMounted: function() {
         return !!CS.messagesBox && CS.messagesBox.isConnected !== false;
       },
-      // The reconciler asks for a fresh run:: sweep of files still 'working' while they
-      // are not seen live (every 30 s, no round limit); the sweep hands the working
+      // The reconciler asks for the records of files still 'working' while they are
+      // not seen live (every 30 s, no round limit); the read hands the working
       // paths back through session.syncFileRuns (maybeArmStubRecheck).
-      recheckFileRuns: function(projectId) {
+      recheckFileRuns: function(projectId, paths) {
         if (projectId !== S.projectId) return;
-        void refreshIndexMarkers(true);
+        void recheckIndexRuns(paths || []);
       },
       getClearedAt: function() {
         return getClearedAt();
@@ -17388,7 +17618,7 @@ Project description: """${serviceDescription}"""`;
       CS.returnTo = null;
       if (!place || !place.key || !CS.messagesBox) return scrollToBottom();
       CS.stickToBottom = false;
-      anchorWroteSinceScroll = true;
+      markOwnScroll();
       chatScrollAnchor.restore(place);
       chatScrollAnchor.remember();
       return Promise.resolve();
@@ -17405,12 +17635,20 @@ Project description: """${serviceDescription}"""`;
       });
     }
     function settleScrollAfterRefresh() {
-      anchorWroteSinceScroll = true;
+      markOwnScroll();
       if (CS.stickToBottom) scrollToBottomIfSticky();
       else chatScrollAnchor.hold();
     }
     var lastHistoryScrollTop = 0;
     var anchorWroteSinceScroll = false;
+    var ownScrollMark = 0;
+    function markOwnScroll() {
+      anchorWroteSinceScroll = true;
+      var mark = ++ownScrollMark;
+      raf2().then(function() {
+        if (mark === ownScrollMark) anchorWroteSinceScroll = false;
+      });
+    }
     function onHistoryScroll() {
       if (!CS.messagesBox || CS.chatSettingsOpen) return;
       var el = CS.messagesBox;
@@ -17433,7 +17671,7 @@ Project description: """${serviceDescription}"""`;
     function onMessagesImageSettled(e) {
       var t = e && e.target;
       if (!t || t.tagName !== "IMG") return;
-      anchorWroteSinceScroll = true;
+      markOwnScroll();
       chatScrollAnchor.absorb(previewLayoutBox(t));
     }
     var _touchStartY = 0;
@@ -17778,6 +18016,19 @@ Project description: """${serviceDescription}"""`;
         }
       });
     }
+    function indexFolderOf(storagePath) {
+      var dir = storagePath.slice(0, Math.max(0, storagePath.lastIndexOf("/"))).normalize("NFC");
+      var bytes = new TextEncoder().encode(dir);
+      var a = 2166136261, b = 84696351;
+      for (var i = 0; i < bytes.length; i++) {
+        a = Math.imul(a ^ bytes[i], 16777619) >>> 0;
+        b = Math.imul(b ^ bytes[i], 16777619) >>> 0;
+      }
+      return { name: "bq_dir", value: ("0000000" + a.toString(16)).slice(-8) + ("0000000" + b.toString(16)).slice(-8) };
+    }
+    function runStatusTags(status) {
+      return status === "error" ? ["bq_index_failed"] : status === "working" ? ["bq_index_working"] : [];
+    }
     function upsertIndexRunRecordDb(service, storagePath, patch) {
       if (!service || !storagePath || !patch || !patch.status) return Promise.resolve();
       if (!S.skapi || typeof S.skapi.postRecord !== "function") return Promise.resolve();
@@ -17801,8 +18052,11 @@ Project description: """${serviceDescription}"""`;
           service,
           unique_id: uid,
           table: { name: "__INDEXING__", access_group: "authorized" },
+          index: indexFolderOf(storagePath),
           data: patchData(null)
         };
+        var tags = runStatusTags(patch.status);
+        if (tags.length) cfg.tags = tags;
         if (reference) cfg.reference = "src::" + storagePath;
         return S.skapi.postRecord(null, cfg);
       }
@@ -17820,11 +18074,15 @@ Project description: """${serviceDescription}"""`;
           if (!(typeof patch.started === "number" && patch.started > endedAt)) return Promise.resolve(null);
         }
         if (patch.status !== "working" && String(existing.status) === patch.status) return Promise.resolve(null);
-        return Promise.resolve(S.skapi.postRecord(null, {
+        var update = {
           service,
           record_id: rec.record_id,
+          index: indexFolderOf(storagePath),
           data: patchData(existing)
-        }));
+        };
+        var tags = runStatusTags(patch.status);
+        if (tags.length || rec.tags && rec.tags.length) update.tags = tags;
+        return Promise.resolve(S.skapi.postRecord(null, update));
       }
       function settleAsUpdate() {
         return lookup().then(function(rec) {
@@ -18853,9 +19111,17 @@ Project description: """${serviceDescription}"""`;
       var key = getClearHistoryStorageKey();
       if (key) lsSet(key, String(ts));
     }
-    function fetchOlderHistoryIfNeeded() {
-      if (CS.historyEndOfList) return Promise.resolve(true);
+    function fetchOlderHistoryIfNeeded(chatOnly) {
       if (CS.loadingHistory || CS.loadingOlderHistory) return Promise.resolve(false);
+      var chatFrom = CS.historyEndOfList ? 0 : oldestChatTime(CS.messages) || Infinity;
+      if (!chatOnly && !isAnonymousSession() && indexRowsSettled && !indexReadWhole() && indexReadTo() >= chatFrom) {
+        return readIndexRows(function(r) {
+          return r.older();
+        }, true).then(function() {
+          return true;
+        });
+      }
+      if (CS.historyEndOfList) return Promise.resolve(true);
       return session.loadHistory(true).then(function() {
         return true;
       });
@@ -18889,8 +19155,9 @@ Project description: """${serviceDescription}"""`;
     }
     var _historyFillToken = 0;
     var _historyFiller = createHistoryFiller({
+      // Older chat pages, rows held back, or index records not read yet: any of them is more.
       isEndOfList: function() {
-        return !!CS.historyEndOfList;
+        return !!CS.historyEndOfList && !indexRows.from && (isAnonymousSession() || indexReadWhole());
       },
       isLoading: function() {
         return !!(CS.loadingHistory || CS.loadingOlderHistory);
@@ -18901,7 +19168,7 @@ Project description: """${serviceDescription}"""`;
         return _historyFillToken !== CS.gateRefreshToken || !CS.messagesBox || CS.chatSettingsOpen;
       },
       messageCount: function() {
-        return CS.messages.length;
+        return CS.messages.length + indexRows.progress;
       },
       fetchOlder: function() {
         return fetchOlderHistoryIfNeeded();
@@ -18920,9 +19187,13 @@ Project description: """${serviceDescription}"""`;
       if (token === void 0) token = CS.gateRefreshToken;
       if (token !== CS.gateRefreshToken) return Promise.resolve();
       _historyFillToken = token;
-      return _historyFiller.fill(function() {
-        return raf2().then(isSatisfied);
-      });
+      function look() {
+        return raf2().then(isSatisfied).then(function(ok) {
+          if (ok || token !== CS.gateRefreshToken || CS.chatSettingsOpen || !revealOlderRows()) return ok;
+          return look();
+        });
+      }
+      return _historyFiller.fill(look);
     }
     function ensureHistoryFillsViewport(token) {
       return pageOlderHistoryUntil(messagesBoxCanScroll, token);
@@ -19217,105 +19488,52 @@ Project description: """${serviceDescription}"""`;
       var passes = group.passCount <= 1 && !group.mayHaveOlder ? "" : group.passCount + (group.mayHaveOlder ? "+" : "") + " passes";
       return [pages, passes, indexGroupDurationLabel(group)].filter(Boolean).join(" \xB7 ");
     }
-    var markerSweep = { svc: "", at: 0, gen: 0, done: {}, runs: {}, partial: false, whole: false, inflight: null };
-    var MARKER_SWEEP_TTL_MS = 3e4;
-    var MARKER_SWEEP_MAX_PAGES = 10;
-    function sweepIndexMarkersDb() {
-      if (!S.skapi || !S.projectId || typeof S.skapi.getRecords !== "function") return Promise.resolve(null);
+    var indexRows = { key: "", svc: "", reader: null, from: null, progress: 0 };
+    function indexReader() {
       var svc = S.projectId;
-      if (markerSweep.svc === svc && markerSweep.at && Date.now() - markerSweep.at < MARKER_SWEEP_TTL_MS) {
-        return Promise.resolve(markerSweep);
-      }
-      if (markerSweep.inflight) {
-        if (!markerSweep.at) {
-          return markerSweep.inflight.then(function() {
-            return sweepIndexMarkersDb();
+      var key = svc + "|" + (S.user && S.user.user_id || "");
+      if (indexRows.key === key && indexRows.reader) return indexRows.reader;
+      indexRows.key = key;
+      indexRows.svc = svc;
+      indexRows.from = null;
+      var none = function(err) {
+        return /NOT_EXISTS|not exist/i.test(String(err && (err.code || err.message) || err));
+      };
+      indexRows.reader = createIndexRunReader({
+        readPage: function(startKey) {
+          if (!S.skapi || typeof S.skapi.getRecords !== "function") return Promise.reject(new Error("no records API"));
+          var opts = { limit: INDEX_RUN_PAGE_LIMIT, ascending: false };
+          if (startKey) opts.startKey = startKey;
+          return Promise.resolve(S.skapi.getRecords(
+            { service: svc, table: { name: "__INDEXING__", access_group: "authorized" } },
+            opts
+          )).catch(function(err) {
+            if (none(err)) return { list: [], endOfList: true };
+            throw err;
+          });
+        },
+        readRun: function(path) {
+          return Promise.resolve(S.skapi.getRecords({ service: svc, unique_id: runIndexUniqueId(path) })).then(function(res) {
+            return res && res.list && res.list[0] || null;
+          }, function(err) {
+            if (none(err)) return null;
+            throw err;
           });
         }
-        return markerSweep.inflight;
-      }
-      var gen = markerSweep.gen;
-      var done = {};
-      var runs = {};
-      var partial = false;
-      function page(fetchMore, n) {
-        return Promise.resolve(S.skapi.getRecords(
-          { service: svc, table: { name: "__INDEXING__", access_group: "authorized" } },
-          { limit: 1e3, fetchMore, ascending: false }
-        )).then(function(res) {
-          var list = res && res.list || [];
-          for (var i = 0; i < list.length; i++) {
-            var uid = String(list[i] && list[i].unique_id || "");
-            if (uid.indexOf("done::") === 0) {
-              done[uid.slice(6)] = true;
-            } else if (uid.indexOf("run::") === 0) {
-              var path = uid.slice(5);
-              var d = list[i] && list[i].data || {};
-              var st = String(d.status || "");
-              if (path && !runs[path] && (st === "working" || st === "done" || st === "error" || st === "cancelled")) {
-                runs[path] = {
-                  status: st,
-                  filename: typeof d.filename === "string" ? d.filename : void 0,
-                  started: typeof d.started === "number" ? d.started : void 0,
-                  finished: typeof d.finished === "number" ? d.finished : void 0,
-                  error: typeof d.error === "string" ? d.error : void 0,
-                  platform: isAiPlatform(d.platform) ? d.platform : void 0,
-                  owner: list[i] && typeof list[i].user_id === "string" ? list[i].user_id : void 0,
-                  missing: st === "done" ? missingContentOf(d) : void 0,
-                  // a run LINKED to an identical file's index (engine identical.ts)
-                  linked: d.linked === true ? true : void 0,
-                  alias_of: d.linked === true && typeof d.alias_of === "string" ? d.alias_of : void 0,
-                  link_ms: d.linked === true && typeof d.link_ms === "number" ? d.link_ms : void 0
-                };
-              }
-            }
-          }
-          if (res && res.endOfList === false) {
-            if (n < MARKER_SWEEP_MAX_PAGES - 1) {
-              if (S.projectId === svc && markerSweep.gen === gen && !markersWhole()) {
-                markerSweep.svc = svc;
-                markerSweep.at = 0;
-                markerSweep.done = done;
-                markerSweep.runs = runs;
-                markerSweep.whole = false;
-                renderPegs();
-              }
-              return page(true, n + 1);
-            }
-            partial = true;
-          }
-          return null;
-        });
-      }
-      var p = page(false, 0).then(function() {
-        if (S.projectId !== svc || markerSweep.gen !== gen) return markerSweep;
-        markerSweep.svc = svc;
-        markerSweep.at = Date.now();
-        markerSweep.done = done;
-        markerSweep.runs = runs;
-        markerSweep.partial = partial;
-        markerSweep.whole = true;
-        return markerSweep;
       });
-      markerSweep.inflight = p;
-      p.then(function() {
-        markerSweep.inflight = null;
-      }, function() {
-        markerSweep.inflight = null;
-      });
-      return p;
+      return indexRows.reader;
     }
-    function markersWhole() {
-      return markerSweep.whole && markerSweep.svc === S.projectId;
+    function indexReadWhole() {
+      var r = indexReader(), cleared = getClearedAt();
+      return r.whole || r.loaded && !!cleared && r.readTo <= cleared;
     }
-    var pegsArriving = false;
-    function renderPegs() {
-      pegsArriving = true;
-      try {
-        renderMessages();
-      } finally {
-        pegsArriving = false;
-      }
+    function indexReadTo() {
+      var r = indexReader();
+      return !r.loaded || indexReadWhole() ? 0 : r.readTo;
+    }
+    function windowedEntries(messages) {
+      var all = buildChatDisplayList(messages, displayListOptions());
+      return all.slice(chatWindowCut(all, indexRows.from));
     }
     var pegsLoading = false, pegsLoadingTimer = null;
     function setPegsLoading(on) {
@@ -19326,20 +19544,18 @@ Project description: """${serviceDescription}"""`;
       }, 500) : null;
       if (!on) pegsLoading = false;
     }
-    function invalidateIndexMarkerSweep() {
-      markerSweep.at = 0;
-      markerSweep.gen++;
-    }
+    var indexRowsSettled = false;
     function maybeArmStubRecheck() {
       try {
-        if (!markersWhole() || !session) return;
+        var reader2 = indexReader();
+        if (!reader2.loaded || !session) return;
         var working = [];
         var info = {};
-        for (var pth in markerSweep.runs) {
-          var r = markerSweep.runs[pth];
+        for (var pth in reader2.runs) {
+          var r = reader2.runs[pth];
           if (!r || r.status !== "working") continue;
           var fn = r.filename || pth.split("/").pop() || pth;
-          if (markerSweep.done[pth] || markerSweep.done[fn]) continue;
+          if (reader2.done[pth] || reader2.done[fn]) continue;
           working.push(pth);
           info[pth] = { owner: r.owner, filename: r.filename };
         }
@@ -19347,46 +19563,76 @@ Project description: """${serviceDescription}"""`;
       } catch (e) {
       }
     }
-    function refreshIndexMarkers(invalidate) {
-      if (invalidate) invalidateIndexMarkerSweep();
-      var first = !markersWhole();
-      if (first) setPegsLoading(true);
-      return sweepIndexMarkersDb().then(function(res) {
-        setPegsLoading(false);
-        if (res) {
-          maybeArmStubRecheck();
-          if (first) renderPegs();
-          else renderMessages();
+    function readIndexRows(read, showsLoading) {
+      if (!S.projectId || isAnonymousSession()) {
+        indexRowsSettled = true;
+        return Promise.resolve();
+      }
+      var reader2 = indexReader(), reads = reader2.reads;
+      if (showsLoading) setPegsLoading(true);
+      return read(reader2).then(function() {
+        if (indexRows.reader !== reader2) return;
+        if (reader2.reads !== reads) indexRows.progress++;
+        var readTo = indexReadTo();
+        if (indexRows.from !== null && indexRows.from < readTo) indexRows.from = null;
+        if (indexRows.from === null) {
+          indexRows.from = olderChatWindow(buildChatDisplayList(CS.messages, displayListOptions()), { start: null, readTo });
         }
-        return res;
-      }).catch(function() {
-        setPegsLoading(false);
+        maybeArmStubRecheck();
+      }, function(err) {
+        console.warn("[bunnyquery] indexing rows could not be read", err);
+      }).then(function() {
+        if (indexRows.reader !== reader2) return;
+        indexRowsSettled = true;
+        if (showsLoading) setPegsLoading(false);
         renderMessages();
-        return null;
       });
+    }
+    function openIndexRows() {
+      var reader2 = indexReader();
+      if (!CS.returnTo) indexRows.from = null;
+      if (reader2.loaded && indexRows.from === null) {
+        indexRows.from = olderChatWindow(buildChatDisplayList(CS.messages, displayListOptions()), { start: null, readTo: indexReadTo() });
+      }
+      var token = CS.gateRefreshToken;
+      return readIndexRows(function(r) {
+        return r.refresh();
+      }, !reader2.loaded).then(function() {
+        if (CS.gateRefreshToken === token) ensureHistoryFillsViewport(token);
+      });
+    }
+    function recheckIndexRuns(paths) {
+      var all = paths.length > INDEX_RUN_RECHECK_MAX && !!session.getLiveIndexState().checked;
+      return readIndexRows(function(r) {
+        return all || !paths.length ? r.refresh() : r.recheck(paths);
+      });
+    }
+    function revealOlderRows() {
+      var from = indexRows.from;
+      if (!from) return false;
+      var next = olderChatWindow(buildChatDisplayList(CS.messages, displayListOptions()), {
+        start: from,
+        readTo: indexReadTo(),
+        chatFrom: CS.historyEndOfList ? 0 : oldestChatTime(CS.messages)
+      });
+      if (next >= from) return false;
+      indexRows.from = next;
+      indexRows.progress++;
+      renderMessages();
+      return true;
     }
     function displayListOptions() {
       var liveIndex = session.getLiveIndexState();
-      var fresh = markerSweep.svc === S.projectId;
+      var reader2 = indexReader();
+      var fresh = reader2.loaded;
       var stubs = void 0;
       if (fresh && !isAnonymousSession()) {
         stubs = {};
         var myId = S.user && S.user.user_id || "";
-        for (var rp in markerSweep.runs) {
-          var rr = markerSweep.runs[rp];
+        for (var rp in reader2.runs) {
+          var rr = reader2.runs[rp];
           if (rr && rr.owner && myId && rr.owner !== myId) continue;
-          stubs[rp] = {
-            status: rr.status,
-            filename: rr.filename,
-            started: rr.started,
-            finished: rr.finished,
-            error: rr.error,
-            platform: rr.platform,
-            owner: rr.owner,
-            linked: rr.linked,
-            alias_of: rr.alias_of,
-            link_ms: rr.link_ms
-          };
+          stubs[rp] = rr;
         }
       }
       return {
@@ -19409,7 +19655,7 @@ Project description: """${serviceDescription}"""`;
         // doneKeys settle worker-run greens without a queue round trip;
         // runStubs paint rows for runs whose passes are not loaded yet.
         // Plus the files the queue check saw leave the queue (agent.vue same).
-        doneKeys: Object.assign({}, fresh ? markerSweep.done : {}, liveIndex.settled || {}),
+        doneKeys: Object.assign({}, fresh ? reader2.done : {}, liveIndex.settled || {}),
         runStubs: stubs,
         // Finished rows older than the oldest loaded message come with their page.
         stubsWithHistory: true,
@@ -19625,7 +19871,7 @@ Project description: """${serviceDescription}"""`;
           }).then(step);
         }
         pages++;
-        return fetchOlderHistoryIfNeeded().then(step);
+        return fetchOlderHistoryIfNeeded(true).then(step);
       }
       return Promise.resolve(step()).catch(function() {
       }).then(function() {
@@ -19882,19 +20128,17 @@ Project description: """${serviceDescription}"""`;
       rawFallback: true
     });
     function captureScrollAnchor() {
-      return chatScrollAnchor.capture(pegsArriving);
+      return chatScrollAnchor.capture();
     }
     function restoreScrollAnchor(anchor) {
       var box = CS.messagesBox;
       if (!box) return;
-      var reading = !!(anchor && anchor.reading);
-      if (CS.stickToBottom && !reading) {
+      if (CS.stickToBottom) {
         chatScrollAnchor.pinBottom();
         return;
       }
-      anchorWroteSinceScroll = true;
+      markOwnScroll();
       chatScrollAnchor.restore(anchor);
-      if (reading && box.scrollHeight - box.scrollTop - box.clientHeight > 16) CS.stickToBottom = false;
     }
     function chatStatusText() {
       if (session.state.signInNeeded) return "Sign in to see the latest answers.";
@@ -19916,10 +20160,20 @@ Project description: """${serviceDescription}"""`;
       syncChatStatus();
       syncHistoryLoading();
       var _lk = session.getLiveIndexState().keys || {};
-      var _lc = 0;
-      for (var _k in _lk) _lc++;
-      if (CS._lastLiveKeyCount > 0 && _lc < CS._lastLiveKeyCount) void refreshIndexMarkers(true);
-      CS._lastLiveKeyCount = _lc;
+      var _was = CS._lastLiveKeys || {};
+      CS._lastLiveKeys = _lk;
+      if (_was !== _lk && CS._lastLiveKeysOf === S.projectId) {
+        var _left = Object.keys(_was).filter(function(k) {
+          return !_lk[k];
+        });
+        _left = _left.filter(function(k) {
+          return !_left.some(function(p) {
+            return p.slice(-k.length - 1) === "/" + k;
+          });
+        });
+        if (_left.length) void recheckIndexRuns(_left);
+      }
+      CS._lastLiveKeysOf = S.projectId;
       if (!CS.messagesBox) return;
       if (CS.chatSettingsOpen) return;
       var anchor = captureScrollAnchor();
@@ -19934,7 +20188,7 @@ Project description: """${serviceDescription}"""`;
         }
         var emptyStubEls = [];
         try {
-          var emptyEntries = buildChatDisplayList([], displayListOptions());
+          var emptyEntries = windowedEntries([]);
           for (var ge = 0; ge < emptyEntries.length; ge++) {
             if (emptyEntries[ge].kind !== "indexing") continue;
             var sg = emptyEntries[ge].group;
@@ -19950,17 +20204,18 @@ Project description: """${serviceDescription}"""`;
         restoreScrollAnchor(anchor);
         return;
       }
-      var rows = buildChatDisplayList(CS.messages, displayListOptions());
+      var rows = windowedEntries(CS.messages);
       try {
-        if (markersWhole()) {
+        if (indexReader().loaded) {
           var moSeen = S._mintObserved || (S._mintObserved = {});
           for (var moi = 0; moi < rows.length; moi++) {
             var moe = rows[moi];
             if (moe.kind !== "indexing" || moe.group.stub) continue;
             var mog = moe.group;
             if (!mog.path || !mog.finished || mog.status !== "done" || mog.resolving) continue;
-            if (!(mog.driver === "single" || markerSweep.done[mog.path])) continue;
-            var morec = markerSweep.runs[mog.path];
+            if (!(mog.driver === "single" || indexReader().done[mog.path])) continue;
+            var morec = indexReader().runs[mog.path];
+            if (!morec && !indexReadWhole()) continue;
             if ((!morec || morec.status === "working") && !moSeen[mog.path]) {
               moSeen[mog.path] = true;
               var moFirst = mog.members && mog.members[0] && mog.members[0].msg && mog.members[0].msg._ts;
@@ -19971,8 +20226,7 @@ Project description: """${serviceDescription}"""`;
               if (isAiPlatform(S.aiPlatform)) moPatch.platform = S.aiPlatform;
               upsertIndexRunRecordDb(S.projectId, mog.path, moPatch).catch(function() {
               });
-              if (morec) morec.status = "done";
-              else markerSweep.runs[mog.path] = { status: "done" };
+              indexReader().note(mog.path, { status: "done" });
             }
           }
         }
@@ -20014,7 +20268,7 @@ Project description: """${serviceDescription}"""`;
       if (idx < 0 || idx >= CS.messages.length) return;
       var oldEl = CS.messageEls[idx];
       if (!oldEl || !oldEl.parentNode) return;
-      anchorWroteSinceScroll = true;
+      markOwnScroll();
       chatScrollAnchor.preserve(function() {
         var newEl = buildMessageEl(CS.messages[idx], idx);
         if (oldEl.classList.contains("bq-index-pass")) newEl.classList.add("bq-index-pass");
@@ -20217,7 +20471,7 @@ Project description: """${serviceDescription}"""`;
         return h("div", { class: "bq-meta" }, header, chatArea);
       });
       if (S.aiPlatform === "none") return;
-      var markers = refreshIndexMarkers();
+      var markers = openIndexRows();
       loadMarked().then(function() {
         renderMessages();
         var cacheKey2 = session.getHistoryCacheKey();
@@ -20679,8 +20933,8 @@ Project description: """${serviceDescription}"""`;
         // (getConnectionInfo().conf.require_login); true/false pins it.
         allowAnonymous: null,
         // Whether the chat's answers may reach the open web (Claude web_search and
-        // web_fetch, OpenAI web_search). null = follow the project's own "Web access for
-        // answers" setting on its Project Settings page (`web_access` in the
+        // web_fetch, OpenAI web_search). null = follow the project's own web access
+        // setting, switched in its chat on bunnyquery.com (`web_access` in the
         // bq::settings record), which is off unless the owner turned it on;
         // true/false pins it for this page, both ways. Read at
         // configureChatEngine time and when each chat request is built.

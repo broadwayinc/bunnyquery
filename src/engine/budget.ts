@@ -379,6 +379,26 @@ export function applyRetrievalNotes<T extends { role: string; content: string; _
 	return { messages: out, notesUsed: used, noteTokens: tokens };
 }
 
+/**
+ * Stands where the answer to an earlier question is missing. A question sent while the one
+ * before it is still being answered, or after one whose request failed, used to go out as
+ * several user messages in a row, and the model answered all of them (Gemini nearly always).
+ * The earlier question stays, since the new one may refer to it.
+ */
+export var UNANSWERED_TURN_NOTE = '(No answer here: this message is answered in a separate reply, or its request failed. It is context only.)';
+
+/** The turns with UNANSWERED_TURN_NOTE after every user turn directly followed by another one. */
+export function closeUnansweredTurns<T extends { role: string; content: string }>(messages: T[]): Array<T | { role: string; content: string }> {
+	var out: Array<T | { role: string; content: string }> = [];
+	for (var i = 0; i < messages.length; i++) {
+		out.push(messages[i]);
+		if (messages[i].role === 'user' && i + 1 < messages.length && messages[i + 1].role === 'user') {
+			out.push({ role: 'assistant', content: UNANSWERED_TURN_NOTE });
+		}
+	}
+	return out;
+}
+
 export function buildBoundedChatMessages(options: BoundedChatOptions) {
 	var contextBasedBudget = contextBasedBudgetFor(options.platform, options.model, options.projectId);
 	// Scaling used to be gated on an EXPLICIT per-project override so that a
@@ -413,15 +433,19 @@ export function buildBoundedChatMessages(options: BoundedChatOptions) {
 		var sanitized = sanitizeAttachmentLinksForHistory(stripped, options.projectId, m.role !== 'user');
 		return Object.assign({}, m, { content: sanitized });
 	});
-	var bounded: Array<{ role: string; content: string }> = [], used = 0;
-	for (var i = trimmed.length - 1; i >= 0; i--) {
-		var cost = estimateMessageTokens(trimmed[i]);
+	var turns = closeUnansweredTurns(trimmed);
+	var bounded: Array<{ role: string; content: string }> = [], used = 0, kept = 0;
+	for (var i = turns.length - 1; i >= 0; i--) {
+		var cost = estimateMessageTokens(turns[i]);
 		if (used + cost > budgetForHistory && bounded.length > 0) break;
-		bounded.unshift(trimmed[i]); used += cost;
+		bounded.unshift(turns[i]); used += cost;
+		if (turns[i].content !== UNANSWERED_TURN_NOTE) kept++;
 	}
+	// a note whose question did not fit says nothing
+	if (bounded.length > 1 && bounded[0].content === UNANSWERED_TURN_NOTE) bounded.shift();
 	return {
 		messages: bounded.map(function (m) { return { role: m.role, content: m.content }; }),
-		droppedCount: Math.max(0, options.history.length - bounded.length),
+		droppedCount: Math.max(0, options.history.length - kept),
 		estimatedInputTokens: used + systemCost,
 		estimatedBudget: availableInputBudget,
 	};

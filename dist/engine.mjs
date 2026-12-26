@@ -3315,6 +3315,17 @@ function applyRetrievalNotes(messages, latestIndex) {
   }
   return { messages: out, notesUsed: used, noteTokens: tokens };
 }
+var UNANSWERED_TURN_NOTE = "(No answer here: this message is answered in a separate reply, or its request failed. It is context only.)";
+function closeUnansweredTurns(messages) {
+  var out = [];
+  for (var i = 0; i < messages.length; i++) {
+    out.push(messages[i]);
+    if (messages[i].role === "user" && i + 1 < messages.length && messages[i + 1].role === "user") {
+      out.push({ role: "assistant", content: UNANSWERED_TURN_NOTE });
+    }
+  }
+  return out;
+}
 function buildBoundedChatMessages(options) {
   var contextBasedBudget = contextBasedBudgetFor(options.platform, options.model, options.projectId);
   var availableInputBudget = getInputTokenBudget(options.platform, options.model, options.projectId);
@@ -3337,18 +3348,21 @@ function buildBoundedChatMessages(options) {
     var sanitized = sanitizeAttachmentLinksForHistory(stripped, options.projectId, m.role !== "user");
     return Object.assign({}, m, { content: sanitized });
   });
-  var bounded = [], used = 0;
-  for (var i = trimmed.length - 1; i >= 0; i--) {
-    var cost = estimateMessageTokens(trimmed[i]);
+  var turns = closeUnansweredTurns(trimmed);
+  var bounded = [], used = 0, kept = 0;
+  for (var i = turns.length - 1; i >= 0; i--) {
+    var cost = estimateMessageTokens(turns[i]);
     if (used + cost > budgetForHistory && bounded.length > 0) break;
-    bounded.unshift(trimmed[i]);
+    bounded.unshift(turns[i]);
     used += cost;
+    if (turns[i].content !== UNANSWERED_TURN_NOTE) kept++;
   }
+  if (bounded.length > 1 && bounded[0].content === UNANSWERED_TURN_NOTE) bounded.shift();
   return {
     messages: bounded.map(function(m) {
       return { role: m.role, content: m.content };
     }),
-    droppedCount: Math.max(0, options.history.length - bounded.length),
+    droppedCount: Math.max(0, options.history.length - kept),
     estimatedInputTokens: used + systemCost,
     estimatedBudget: availableInputBudget
   };
@@ -5432,6 +5446,9 @@ function buildChatDisplayList(messages, opts) {
   stubList.sort(function(a, b) {
     return a.started - b.started;
   });
+  for (var pl = 0; pl < stubList.length; pl++) {
+    if (isFinite(stubList[pl].started)) stubList[pl].group.placedAt = stubList[pl].started;
+  }
   var out = [];
   var si = 0;
   for (var j = 0; j < list.length; j++) {
@@ -5456,6 +5473,13 @@ function buildChatDisplayList(messages, opts) {
     si++;
   }
   return out;
+}
+function displayEntryTime(entry2) {
+  var t;
+  if (entry2.kind === "message") t = typeof entry2.msg._ts === "number" ? entry2.msg._ts : messageTimeMs(entry2.msg);
+  else if (entry2.group.placedAt !== void 0) t = entry2.group.placedAt;
+  else if (entry2.group.members.length) t = messageTimeMs(entry2.group.members[0].msg);
+  return typeof t === "number" && t > 0 && isFinite(t) ? t : void 0;
 }
 
 // src/engine/duplicates.ts
@@ -6049,6 +6073,212 @@ function previewLayoutBox(img) {
   var closest = img.closest;
   if (typeof closest !== "function") return img;
   return closest.call(img, PREVIEW_LAYOUT_BOX_SELECTOR) || img;
+}
+
+// src/engine/index_history.ts
+var INDEX_RUN_PAGE_LIMIT = 400;
+var INDEX_ROWS_STEP = 30;
+var INDEX_RUN_RECHECK_MAX = 20;
+function indexRunOf(rec) {
+  var uid = String(rec && rec.unique_id || "");
+  if (uid.indexOf("run::") !== 0) return null;
+  var path = uid.slice(5);
+  var d = rec && rec.data || {};
+  var st = String(d.status || "");
+  if (!path || st !== "working" && st !== "done" && st !== "error" && st !== "cancelled") return null;
+  var num = function(v) {
+    return typeof v === "number" ? v : void 0;
+  };
+  var str2 = function(v) {
+    return typeof v === "string" ? v : void 0;
+  };
+  return {
+    path,
+    info: {
+      status: st,
+      filename: str2(d.filename),
+      started: num(d.started),
+      finished: num(d.finished),
+      error: str2(d.error),
+      platform: isAiPlatform(d.platform) ? d.platform : void 0,
+      owner: str2(rec.user_id),
+      linked: d.linked === true ? true : void 0,
+      alias_of: d.linked === true ? str2(d.alias_of) : void 0,
+      link_ms: d.linked === true ? num(d.link_ms) : void 0,
+      missing: st === "done" ? missingContentOf(d) : void 0
+    }
+  };
+}
+function createIndexRunReader(io) {
+  var cursor;
+  var pages = 0;
+  var checkedAt = {};
+  var checkSeq = 0;
+  var tail = Promise.resolve();
+  function serial(job) {
+    var p = tail.then(job, job);
+    tail = p.catch(function() {
+    });
+    return p;
+  }
+  function take(part, res) {
+    var list = res && res.list || [];
+    for (var i = 0; i < list.length; i++) {
+      var rec = list[i];
+      var uid = String(rec && rec.unique_id || "");
+      if (uid.indexOf("done::") === 0) part.done[uid.slice(6)] = true;
+      var run = indexRunOf(rec);
+      if (run && !part.runs[run.path]) part.runs[run.path] = run.info;
+      if (rec && typeof rec.uploaded === "number" && rec.uploaded < part.readTo) part.readTo = rec.uploaded;
+    }
+    part.pages++;
+    part.cursor = res && res.startKey;
+    if (!res || res.endOfList !== false || !part.cursor || part.cursor === "end") {
+      part.whole = true;
+      part.readTo = 0;
+    }
+  }
+  function adopt(part) {
+    reader2.runs = part.runs;
+    reader2.done = part.done;
+    reader2.readTo = part.readTo;
+    reader2.whole = part.whole;
+    cursor = part.cursor;
+    pages = part.pages;
+    reader2.loaded = true;
+    reader2.reads++;
+  }
+  var reader2 = {
+    runs: {},
+    done: {},
+    loaded: false,
+    whole: false,
+    readTo: Infinity,
+    reads: 0,
+    refresh: function() {
+      return serial(async function() {
+        var goal = reader2.readTo;
+        var max = reader2.loaded ? pages + 1 : 1;
+        var part = { runs: {}, done: {}, readTo: Infinity, whole: false, cursor: void 0, pages: 0 };
+        while (part.pages < max && !part.whole && (part.pages === 0 || part.readTo > goal)) {
+          take(part, await io.readPage(part.cursor));
+        }
+        adopt(part);
+      });
+    },
+    older: function() {
+      return serial(async function() {
+        if (reader2.whole) return;
+        var res = await io.readPage(cursor);
+        var part = {
+          runs: Object.assign({}, reader2.runs),
+          done: Object.assign({}, reader2.done),
+          readTo: reader2.readTo,
+          whole: false,
+          cursor,
+          pages
+        };
+        take(part, res);
+        adopt(part);
+      });
+    },
+    recheck: function(paths) {
+      return serial(async function() {
+        var seen = {};
+        var want = (paths || []).filter(function(p) {
+          if (!p || seen[p]) return false;
+          seen[p] = true;
+          return true;
+        });
+        want.sort(function(a, b) {
+          var d = (checkedAt[a] || 0) - (checkedAt[b] || 0);
+          if (d) return d;
+          return (reader2.runs[a] && reader2.runs[a].started || 0) - (reader2.runs[b] && reader2.runs[b].started || 0);
+        });
+        want = want.slice(0, INDEX_RUN_RECHECK_MAX);
+        var stamp = ++checkSeq;
+        var next = Object.assign({}, reader2.runs);
+        await Promise.all(want.map(function(path) {
+          checkedAt[path] = stamp;
+          return io.readRun(path).then(function(rec) {
+            if (!rec) {
+              delete next[path];
+              return;
+            }
+            var run = indexRunOf(rec);
+            if (!run) return;
+            if (!next[path] && !reader2.whole && !(typeof rec.uploaded === "number" && rec.uploaded >= reader2.readTo)) return;
+            next[path] = run.info;
+          }, function() {
+          });
+        }));
+        reader2.runs = next;
+      });
+    },
+    note: function(path, patch) {
+      var next = Object.assign({}, reader2.runs);
+      next[path] = Object.assign({}, next[path], patch);
+      reader2.runs = next;
+    }
+  };
+  return reader2;
+}
+function chatWindowCut(entries, start) {
+  if (!start) return 0;
+  var cut = -1;
+  for (var i = 0; i < entries.length; i++) {
+    if (entries[i].kind !== "indexing") continue;
+    var t = displayEntryTime(entries[i]);
+    if (t === void 0 || t >= start) {
+      cut = i;
+      break;
+    }
+  }
+  if (cut < 0) return 0;
+  while (cut > 0 && entries[cut - 1].kind === "message") {
+    var mt = displayEntryTime(entries[cut - 1]);
+    if (mt !== void 0 && mt < start) break;
+    cut--;
+  }
+  for (var j = 0; j < cut; j++) {
+    var e = entries[j];
+    if (e.kind !== "message" || e.msg.isBackgroundTask) continue;
+    var m = e.msg;
+    if (m.isPending || m.isPendingQueued || m.isPendingInProcess || m.isSendingToServer) {
+      cut = j;
+      break;
+    }
+  }
+  var first = entries[cut];
+  if (cut > 0 && first.kind === "message" && first.msg.role === "assistant") {
+    var above = entries[cut - 1];
+    if (above.kind === "message" && above.msg.role === "user") cut--;
+  }
+  return cut;
+}
+function olderChatWindow(entries, opts) {
+  var from = opts.start === null ? entries.length : chatWindowCut(entries, opts.start);
+  var left = opts.step || INDEX_ROWS_STEP;
+  var next = 0;
+  for (var i = from - 1; i >= 0; i--) {
+    if (entries[i].kind !== "indexing") continue;
+    var t = displayEntryTime(entries[i]);
+    if (t === void 0 || opts.start !== null && t >= opts.start) continue;
+    if (--left > 0) continue;
+    next = t;
+    break;
+  }
+  next = Math.max(next, opts.readTo, opts.start === null ? 0 : opts.chatFrom || 0);
+  return opts.start === null ? next : Math.min(next, opts.start);
+}
+function oldestChatTime(messages) {
+  var oldest = 0;
+  for (var i = 0; i < (messages || []).length; i++) {
+    var m = messages[i];
+    if (!m || m.isBackgroundTask || typeof m._ts !== "number") continue;
+    if (!oldest || m._ts < oldest) oldest = m._ts;
+  }
+  return oldest;
 }
 
 // src/engine/ai_agent.ts
@@ -15517,6 +15747,6 @@ var _ChatSession = class _ChatSession {
 _ChatSession.RUN_PASS_PAGE = 10;
 var ChatSession = _ChatSession;
 
-export { AI_PLATFORMS, ANSWER_MODES, ANSWER_MODE_HINTS, ANSWER_MODE_LABELS, ANSWER_MODE_OPTIONS, ANSWER_MODE_SETTING_LABEL, BG_INDEXING_QUEUE_SUFFIX, BOM, BOM_EXTS, CHAT_ACTIVITY_ROTATE_MS, CHAT_GREETING_MAX_LENGTH, CLAUDE_INPUT_CAP_RATIO, CLAUDE_PER_REQUEST_INPUT_CAP, CONTENT_CLAIM_PREFIX, CONTEXT_WINDOW_BY_MODEL, CONTEXT_WINDOW_DEFAULT, ChatSession, DATA_TOOL_NAMES, DEFAULT_ANSWER_MODE, DEFAULT_CLAUDE_MODEL, DEFAULT_CONTEXT_WINDOW, DEFAULT_GEMINI_MODEL, DEFAULT_GROK_MODEL, DEFAULT_MODEL_BY_PLATFORM, DEFAULT_OPENAI_MODEL, DEFAULT_SHARE_IDENTICAL_FILES, DEFAULT_SKIP_DUPLICATE_FILES, DEFAULT_UPLOAD_ACCESS_GROUP, DEFAULT_WEB_ACCESS, DUPLICATE_LOOKUP_LIMIT, DUPLICATE_LOOKUP_MAX_CANDIDATES, DUPLICATE_LOOKUP_TIMEOUT_MS, EMPTY_INDEXING_REPLY, EXPIRED_ATTACHMENT_URL_HOST, EXPIRED_ATTACHMENT_URL_ORIGIN, EXPIRED_LINK_REFRESH_EXPIRES_SECONDS, EXT_CONTENT_TYPES, FILE_GROUP_HEADER, FOLDER_ACCESS_GROUPS_KEY, GEMINI_INTERACTIONS_API_URL, GROK_RESPONSES_API_URL, HISTORY_BUDGET_RATIO, HISTORY_FILL_SLACK_PX, HISTORY_TOKEN_BUDGET, HTML_EXTS, HTML_HEAD_WINDOW, IMAGE_PREVIEWS_PER_MESSAGE, INDEXING_COMPLETE_MARKER, INDEXING_MAX_OUTPUT_TOKENS, INLINE_LINK_GLYPH, INLINE_LINK_UNAVAILABLE_GLYPH, INLINE_LINK_UNAVAILABLE_SUFFIX, INPUT_CAP_RATIO, LINKED_COPY_TAG, LINK_LABEL_MAX_DISPLAY_CHARS, LINK_REFRESH_WINDOW_MS, LOOK_DEADLINE_MS, LOOK_FAST_MS, LOOK_SLOW_MS, LOOK_STALE_MS, LookScheduler, MAX_CONCURRENT_BG_POLLS, MAX_HISTORY_FILL_PAGES, MAX_HISTORY_MESSAGES, MAX_OUTPUT_BY_MODEL, MAX_OUTPUT_TOKENS, MAX_PARSED_CONTENT_CHARS, MAX_UPLOAD_ACCESS_LEVEL, MCP_NAME, MINT_CACHE_GENERATION, MIN_INPUT_TOKEN_BUDGET, MIN_PER_REQUEST_INPUT_CAP, MIN_UPLOAD_ACCESS_LEVEL, NOT_SENT_TEXT, NO_DATA_TOOL_MARK, OUTPUT_TOKEN_RESERVE, PAGE_TEXT_TABLE, POLL_INTERVAL, PRESIGN_SAFETY_MARGIN_MS, PREVIEWABLE_IMAGE_CONTENT_TYPES, PREVIEW_BROWSER_CACHE_SECONDS, PREVIEW_LAYOUT_BOX_SELECTOR, PREVIEW_URL_EXPIRES_SECONDS, PROJECT_SETTINGS_ACCESS_GROUP, PROJECT_SETTINGS_TABLE, PROJECT_SETTINGS_UNIQUE_ID, RENDER_FROM_TOKEN, REQUEST_GONE_TEXT, REQUEST_UNREACHABLE_TEXT, RETRIEVAL_NOTES_MAX, RETRIEVAL_NOTES_TOKEN_BUDGET, RETRIEVAL_NOTE_MAX_CHARS, RETRIEVAL_NOTE_MAX_ITEMS, RETRIEVAL_NOTE_PREFIX, RTF_EXTS, RUN_RECORD_WORKING_STALE_MS, SHARE_IDENTICAL_FILES_KEY, STREAM_POLL_INTERVAL, TOOL_AND_RESPONSE_BUFFER, UPLOAD_ACCESS_GROUPS, UPLOAD_ACCESS_HINTS, UPLOAD_ACCESS_LABELS, UPLOAD_ACCESS_OPTIONS, UPLOAD_CANCELLED_MESSAGE, XML_EXTS, __resetSplitHistoryState, accessSettingForPathFrom, accessSettingFrom, adoptLiveTextIntoRunningRow, adoptLocalAnswerIntoPage, answerModeFrom, answerUsedNoDataTool, applyEncodingDeclaration, applyRetrievalNotes, asAiPlatform, asksUploadAccessForPathFrom, asksUploadAccessFrom, bgIndexingQueueName, buildAiAgentValue, buildBoundedChatMessages, buildChatDisplayList, buildChatGreeting, buildChatSystemPrompt, buildDisplayExpiredAttachmentHref, buildHistoryItemFullId, buildIndexingContinueMessage, buildIndexingMediaContinueTemplate, buildIndexingMediaMessage, buildIndexingRenderContinueTemplate, buildIndexingRenderMessage, buildIndexingSystemPrompt, buildIndexingUserMessage, buildIndexingWindowMessage, cachedProjectSettings, callClaudeWithMcp, callClaudeWithPublicMcp, callOpenAIWithPublicMcp, callWirePlatformWithPublicMcp, canUploadAtAccessGroup, canonicalizePathForm, chatActivityLine, chatActivityOf, chatCacheKey, chatEffortFields, chatEngineConfig, chatGreetingFrom, chatStarterQuestions, chatStreamWiring, citationFileName, citationLinkPart, citationsFor, classifyInlineLink, clearAttachmentParsers, clearImagePreviewCache, clearProjectSettings, composeUserMessage, configureChatEngine, configureProjectSettings, contentTypeForExt, copiesByOriginal, copiesToPromote, copyCountLabel, copyCountTitle, copyStatusOf, createHistoryFiller, createInlineLinkRegex, createScrollAnchor, createSseParser, crefSupported, csrEnvelopeError, encodePathSegments, encodingClassForExt, ensureHtmlCharset, ensureXmlEncoding, escapeInlineHtml, escapeRtfNonAscii, estimateMessageTokens, estimateTextTokens, extOf, extractClaudeText, extractLastUserTextFromRequest, extractOpenAIText, extractRemotePathFromAttachmentHref, extractRetrievalNote, fetchLiveIndexingKeys, fileGroupHeader, fileNameOf, fillHistoryViewport, filterListByClearHorizon, findAttachmentParser, findDuplicateUpload, findIdenticalFiles, folderAccessGroupForPathFrom, folderAccessGroupsFrom, formatChatTimestamp, formatDuration, formatIndexDuration, formatLinkDuration, formatRetrievalNote, getAttachmentParsers, getChatHistory, getContextWindow, getErrorMessage, getExpiredAttachmentVisiblePath, getInputTokenBudget, getMaxOutputTokens, getModelContextWindow, getProjectContextWindow, getSplitChatHistory, getVisionProfile, groupAttachmentFailures, hasBom, hydrateImagePreviews, identicalLinkReasonText, indexDoneUniqueId, indexGroupDurationLabel, indexGroupLinkedLabel, indexGroupMissingText, indexScopeKey, indexingAccessGroup, indexingAccessGroupLiteral, isAiPlatform, isAuthExpiredError, isBgIndexingQueue, isCsrStatusEnvelope, isDataToolName, isDuplicateCandidateId, isErrorResponseBody, isHttpUrlLike, isImageVisionFile, isIndexingRequestText, isLinkUnavailable, isMediaFile, isNonRetryableRequestError, isNotExistsError, isOfficeFile, isPagedReadFile, isPreviewableImagePath, isProviderApiKeyError, isResponsesPlatform, isRetriedFailure, isRetrievalNote, isReturnTrigger, isServerExtractable, isServiceDbAttachmentHref, isTransportFailure, isTurnSubmitting, isUploadAccessLevel, isUploadCancelledError, isWindowedReadFile, joinClaudeText, leadingFileLink, linkIdenticalFile, linkUnavailableKeyForHref, linkUnavailableKeyForPath, linkUnavailableKeysForPath, linkedMarkerOf, linkedRowLabel, listClaudeModels, listContentClaims, listLinkedCopies, listOpenAIModels, listedRequestText, liveSafePrefix, loadProjectSettings, looksLikeRtf, makeExtractPlaceholder, mapHistoryListToMessages, markImagePreviewStale, mayKeepStreamedAnswer, mediaFileKind, mediaTimeFragment, messageTimeMs, mintCacheBustStamp, missingContentOf, missingContentText, needsBomForExt, newClientRef, normalizeAnswerMode, normalizeAttachmentPathCandidate, normalizeChatGreeting, normalizeExt, normalizeFolderPath, normalizeProjectAccessSetting, normalizeShareIdenticalFiles, normalizeSkipDuplicateFiles, normalizeStoredPathTarget, normalizeTextContent, normalizeTrailingInlineToken, normalizeUploadAccessGroup, normalizeWebAccess, noteChatActivity, notifyAgentSaveAttachment, parseAiAgentValue, parseAttachmentContent, parseIndexingLabel, parseIndexingRequestText, parseLinkedReply, patchProjectSettings, peekImagePreviewUrl, pendingLinkStart, platformApiUrl, prepareDownloadText, presignExpiryEpochMs, previewImageContentType, previewLayoutBox, previewMintCacheToken, previewableExtOf, primeProjectSettings, projectAccessSetting, projectAccessSettingForPath, projectAnswerMode, projectAsksUploadAccess, projectAsksUploadAccessForPath, projectChatGreeting, projectFolderAccessGroups, projectSettingsSettled, projectShareIdenticalFiles, projectSkipDuplicateFiles, projectUploadAccessGroup, projectUploadAccessGroupForPath, projectWebAccess, promotableCopies, providerBodyWasRead, providerDocument, readExpiredAttachmentHref, readyProjectSettings, reconcilerReadsEnabled, recordAccessGroupOf, registerAttachmentParser, registerModelContextWindows, renderInlineLinkHtml, repairUrlEntities, repairUrlWhitespace, requestIdTimeMs, resetFileIndexOnServer, resolveAnswerMode, resolveImagePreviewUrl, resolveSkipDuplicateFiles, resolveWebAccess, retrievalNoteFromText, retrievalNoteOfAnswer, runIndexUniqueId, runRecordDurationMs, runSettleSideEffect, safeDecodeURIComponent, sanitizeAttachmentLinksForHistory, setProjectContextWindow, setProjectSettings, sha1Hex, shareIdenticalFilesFrom, shouldRescueInFlightMessage, sideEffectDone, skapiSupportsStreaming, skipDuplicateFilesEnabled, skipDuplicateFilesFrom, splitLabelForFit, statusPushEnabled, statusPushLive, storedFileLink, streamRecoveryEnabled, streamRecoveryLabels, streamRecoveryPhase, stripFileBlocksFromHistory, transformContentWithImages, transformContentWithOpenAIImages, truncateLabelForDisplay, typewriterResumeIndex, uploadAccessGroupForPathFrom, uploadAccessGroupFrom, uploadAccessGroupOfRecord, uploadAccessHint, uploadAccessLabel, uploadAccessLevelOf, upsertIndexRunRecordSafe, wallClockNow, webAccessEnabled, webAccessFrom };
+export { AI_PLATFORMS, ANSWER_MODES, ANSWER_MODE_HINTS, ANSWER_MODE_LABELS, ANSWER_MODE_OPTIONS, ANSWER_MODE_SETTING_LABEL, BG_INDEXING_QUEUE_SUFFIX, BOM, BOM_EXTS, CHAT_ACTIVITY_ROTATE_MS, CHAT_GREETING_MAX_LENGTH, CLAUDE_INPUT_CAP_RATIO, CLAUDE_PER_REQUEST_INPUT_CAP, CONTENT_CLAIM_PREFIX, CONTEXT_WINDOW_BY_MODEL, CONTEXT_WINDOW_DEFAULT, ChatSession, DATA_TOOL_NAMES, DEFAULT_ANSWER_MODE, DEFAULT_CLAUDE_MODEL, DEFAULT_CONTEXT_WINDOW, DEFAULT_GEMINI_MODEL, DEFAULT_GROK_MODEL, DEFAULT_MODEL_BY_PLATFORM, DEFAULT_OPENAI_MODEL, DEFAULT_SHARE_IDENTICAL_FILES, DEFAULT_SKIP_DUPLICATE_FILES, DEFAULT_UPLOAD_ACCESS_GROUP, DEFAULT_WEB_ACCESS, DUPLICATE_LOOKUP_LIMIT, DUPLICATE_LOOKUP_MAX_CANDIDATES, DUPLICATE_LOOKUP_TIMEOUT_MS, EMPTY_INDEXING_REPLY, EXPIRED_ATTACHMENT_URL_HOST, EXPIRED_ATTACHMENT_URL_ORIGIN, EXPIRED_LINK_REFRESH_EXPIRES_SECONDS, EXT_CONTENT_TYPES, FILE_GROUP_HEADER, FOLDER_ACCESS_GROUPS_KEY, GEMINI_INTERACTIONS_API_URL, GROK_RESPONSES_API_URL, HISTORY_BUDGET_RATIO, HISTORY_FILL_SLACK_PX, HISTORY_TOKEN_BUDGET, HTML_EXTS, HTML_HEAD_WINDOW, IMAGE_PREVIEWS_PER_MESSAGE, INDEXING_COMPLETE_MARKER, INDEXING_MAX_OUTPUT_TOKENS, INDEX_ROWS_STEP, INDEX_RUN_PAGE_LIMIT, INDEX_RUN_RECHECK_MAX, INLINE_LINK_GLYPH, INLINE_LINK_UNAVAILABLE_GLYPH, INLINE_LINK_UNAVAILABLE_SUFFIX, INPUT_CAP_RATIO, LINKED_COPY_TAG, LINK_LABEL_MAX_DISPLAY_CHARS, LINK_REFRESH_WINDOW_MS, LOOK_DEADLINE_MS, LOOK_FAST_MS, LOOK_SLOW_MS, LOOK_STALE_MS, LookScheduler, MAX_CONCURRENT_BG_POLLS, MAX_HISTORY_FILL_PAGES, MAX_HISTORY_MESSAGES, MAX_OUTPUT_BY_MODEL, MAX_OUTPUT_TOKENS, MAX_PARSED_CONTENT_CHARS, MAX_UPLOAD_ACCESS_LEVEL, MCP_NAME, MINT_CACHE_GENERATION, MIN_INPUT_TOKEN_BUDGET, MIN_PER_REQUEST_INPUT_CAP, MIN_UPLOAD_ACCESS_LEVEL, NOT_SENT_TEXT, NO_DATA_TOOL_MARK, OUTPUT_TOKEN_RESERVE, PAGE_TEXT_TABLE, POLL_INTERVAL, PRESIGN_SAFETY_MARGIN_MS, PREVIEWABLE_IMAGE_CONTENT_TYPES, PREVIEW_BROWSER_CACHE_SECONDS, PREVIEW_LAYOUT_BOX_SELECTOR, PREVIEW_URL_EXPIRES_SECONDS, PROJECT_SETTINGS_ACCESS_GROUP, PROJECT_SETTINGS_TABLE, PROJECT_SETTINGS_UNIQUE_ID, RENDER_FROM_TOKEN, REQUEST_GONE_TEXT, REQUEST_UNREACHABLE_TEXT, RETRIEVAL_NOTES_MAX, RETRIEVAL_NOTES_TOKEN_BUDGET, RETRIEVAL_NOTE_MAX_CHARS, RETRIEVAL_NOTE_MAX_ITEMS, RETRIEVAL_NOTE_PREFIX, RTF_EXTS, RUN_RECORD_WORKING_STALE_MS, SHARE_IDENTICAL_FILES_KEY, STREAM_POLL_INTERVAL, TOOL_AND_RESPONSE_BUFFER, UNANSWERED_TURN_NOTE, UPLOAD_ACCESS_GROUPS, UPLOAD_ACCESS_HINTS, UPLOAD_ACCESS_LABELS, UPLOAD_ACCESS_OPTIONS, UPLOAD_CANCELLED_MESSAGE, XML_EXTS, __resetSplitHistoryState, accessSettingForPathFrom, accessSettingFrom, adoptLiveTextIntoRunningRow, adoptLocalAnswerIntoPage, answerModeFrom, answerUsedNoDataTool, applyEncodingDeclaration, applyRetrievalNotes, asAiPlatform, asksUploadAccessForPathFrom, asksUploadAccessFrom, bgIndexingQueueName, buildAiAgentValue, buildBoundedChatMessages, buildChatDisplayList, buildChatGreeting, buildChatSystemPrompt, buildDisplayExpiredAttachmentHref, buildHistoryItemFullId, buildIndexingContinueMessage, buildIndexingMediaContinueTemplate, buildIndexingMediaMessage, buildIndexingRenderContinueTemplate, buildIndexingRenderMessage, buildIndexingSystemPrompt, buildIndexingUserMessage, buildIndexingWindowMessage, cachedProjectSettings, callClaudeWithMcp, callClaudeWithPublicMcp, callOpenAIWithPublicMcp, callWirePlatformWithPublicMcp, canUploadAtAccessGroup, canonicalizePathForm, chatActivityLine, chatActivityOf, chatCacheKey, chatEffortFields, chatEngineConfig, chatGreetingFrom, chatStarterQuestions, chatStreamWiring, chatWindowCut, citationFileName, citationLinkPart, citationsFor, classifyInlineLink, clearAttachmentParsers, clearImagePreviewCache, clearProjectSettings, closeUnansweredTurns, composeUserMessage, configureChatEngine, configureProjectSettings, contentTypeForExt, copiesByOriginal, copiesToPromote, copyCountLabel, copyCountTitle, copyStatusOf, createHistoryFiller, createIndexRunReader, createInlineLinkRegex, createScrollAnchor, createSseParser, crefSupported, csrEnvelopeError, encodePathSegments, encodingClassForExt, ensureHtmlCharset, ensureXmlEncoding, escapeInlineHtml, escapeRtfNonAscii, estimateMessageTokens, estimateTextTokens, extOf, extractClaudeText, extractLastUserTextFromRequest, extractOpenAIText, extractRemotePathFromAttachmentHref, extractRetrievalNote, fetchLiveIndexingKeys, fileGroupHeader, fileNameOf, fillHistoryViewport, filterListByClearHorizon, findAttachmentParser, findDuplicateUpload, findIdenticalFiles, folderAccessGroupForPathFrom, folderAccessGroupsFrom, formatChatTimestamp, formatDuration, formatIndexDuration, formatLinkDuration, formatRetrievalNote, getAttachmentParsers, getChatHistory, getContextWindow, getErrorMessage, getExpiredAttachmentVisiblePath, getInputTokenBudget, getMaxOutputTokens, getModelContextWindow, getProjectContextWindow, getSplitChatHistory, getVisionProfile, groupAttachmentFailures, hasBom, hydrateImagePreviews, identicalLinkReasonText, indexDoneUniqueId, indexGroupDurationLabel, indexGroupLinkedLabel, indexGroupMissingText, indexRunOf, indexScopeKey, indexingAccessGroup, indexingAccessGroupLiteral, isAiPlatform, isAuthExpiredError, isBgIndexingQueue, isCsrStatusEnvelope, isDataToolName, isDuplicateCandidateId, isErrorResponseBody, isHttpUrlLike, isImageVisionFile, isIndexingRequestText, isLinkUnavailable, isMediaFile, isNonRetryableRequestError, isNotExistsError, isOfficeFile, isPagedReadFile, isPreviewableImagePath, isProviderApiKeyError, isResponsesPlatform, isRetriedFailure, isRetrievalNote, isReturnTrigger, isServerExtractable, isServiceDbAttachmentHref, isTransportFailure, isTurnSubmitting, isUploadAccessLevel, isUploadCancelledError, isWindowedReadFile, joinClaudeText, leadingFileLink, linkIdenticalFile, linkUnavailableKeyForHref, linkUnavailableKeyForPath, linkUnavailableKeysForPath, linkedMarkerOf, linkedRowLabel, listClaudeModels, listContentClaims, listLinkedCopies, listOpenAIModels, listedRequestText, liveSafePrefix, loadProjectSettings, looksLikeRtf, makeExtractPlaceholder, mapHistoryListToMessages, markImagePreviewStale, mayKeepStreamedAnswer, mediaFileKind, mediaTimeFragment, messageTimeMs, mintCacheBustStamp, missingContentOf, missingContentText, needsBomForExt, newClientRef, normalizeAnswerMode, normalizeAttachmentPathCandidate, normalizeChatGreeting, normalizeExt, normalizeFolderPath, normalizeProjectAccessSetting, normalizeShareIdenticalFiles, normalizeSkipDuplicateFiles, normalizeStoredPathTarget, normalizeTextContent, normalizeTrailingInlineToken, normalizeUploadAccessGroup, normalizeWebAccess, noteChatActivity, notifyAgentSaveAttachment, olderChatWindow, oldestChatTime, parseAiAgentValue, parseAttachmentContent, parseIndexingLabel, parseIndexingRequestText, parseLinkedReply, patchProjectSettings, peekImagePreviewUrl, pendingLinkStart, platformApiUrl, prepareDownloadText, presignExpiryEpochMs, previewImageContentType, previewLayoutBox, previewMintCacheToken, previewableExtOf, primeProjectSettings, projectAccessSetting, projectAccessSettingForPath, projectAnswerMode, projectAsksUploadAccess, projectAsksUploadAccessForPath, projectChatGreeting, projectFolderAccessGroups, projectSettingsSettled, projectShareIdenticalFiles, projectSkipDuplicateFiles, projectUploadAccessGroup, projectUploadAccessGroupForPath, projectWebAccess, promotableCopies, providerBodyWasRead, providerDocument, readExpiredAttachmentHref, readyProjectSettings, reconcilerReadsEnabled, recordAccessGroupOf, registerAttachmentParser, registerModelContextWindows, renderInlineLinkHtml, repairUrlEntities, repairUrlWhitespace, requestIdTimeMs, resetFileIndexOnServer, resolveAnswerMode, resolveImagePreviewUrl, resolveSkipDuplicateFiles, resolveWebAccess, retrievalNoteFromText, retrievalNoteOfAnswer, runIndexUniqueId, runRecordDurationMs, runSettleSideEffect, safeDecodeURIComponent, sanitizeAttachmentLinksForHistory, setProjectContextWindow, setProjectSettings, sha1Hex, shareIdenticalFilesFrom, shouldRescueInFlightMessage, sideEffectDone, skapiSupportsStreaming, skipDuplicateFilesEnabled, skipDuplicateFilesFrom, splitLabelForFit, statusPushEnabled, statusPushLive, storedFileLink, streamRecoveryEnabled, streamRecoveryLabels, streamRecoveryPhase, stripFileBlocksFromHistory, transformContentWithImages, transformContentWithOpenAIImages, truncateLabelForDisplay, typewriterResumeIndex, uploadAccessGroupForPathFrom, uploadAccessGroupFrom, uploadAccessGroupOfRecord, uploadAccessHint, uploadAccessLabel, uploadAccessLevelOf, upsertIndexRunRecordSafe, wallClockNow, webAccessEnabled, webAccessFrom };
 //# sourceMappingURL=engine.mjs.map
 //# sourceMappingURL=engine.mjs.map

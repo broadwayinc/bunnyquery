@@ -150,12 +150,17 @@ import {
     mapHistoryListToMessages,
     isTurnSubmitting,
     buildChatDisplayList,
+    chatWindowCut,
+    olderChatWindow,
+    oldestChatTime,
+    createIndexRunReader,
+    INDEX_RUN_PAGE_LIMIT,
+    INDEX_RUN_RECHECK_MAX,
     // "N passes · 12 min 5 s": a finished file's index time, same text as agent.vue.
     indexGroupDurationLabel,
     indexGroupLinkedLabel,
     // An incomplete file: "Missing pages 5-6." (agent.vue same).
     indexGroupMissingText,
-    missingContentOf,
     listLinkedCopies,
     createHistoryFiller,
     HISTORY_FILL_SLACK_PX,
@@ -2108,12 +2113,12 @@ import {
         // widget swaps the chat for another screen (sign-in, settings): the engine then
         // must not load history or draw into a list nobody sees.
         isViewMounted: function () { return !!CS.messagesBox && CS.messagesBox.isConnected !== false; },
-        // The reconciler asks for a fresh run:: sweep of files still 'working' while they
-        // are not seen live (every 30 s, no round limit); the sweep hands the working
+        // The reconciler asks for the records of files still 'working' while they are
+        // not seen live (every 30 s, no round limit); the read hands the working
         // paths back through session.syncFileRuns (maybeArmStubRecheck).
-        recheckFileRuns: function (projectId) {
+        recheckFileRuns: function (projectId, paths) {
             if (projectId !== S.projectId) return;
-            void refreshIndexMarkers(true);
+            void recheckIndexRuns(paths || []);
         },
         getClearedAt: function () { return getClearedAt(); },
         // attachment upload I/O (bunnyquery: get-signed-url + db CDN)
@@ -2487,7 +2492,7 @@ import {
         CS.returnTo = null;
         if (!place || !place.key || !CS.messagesBox) return scrollToBottom();
         CS.stickToBottom = false;
-        anchorWroteSinceScroll = true;
+        markOwnScroll();
         chatScrollAnchor.restore(place);
         chatScrollAnchor.remember();
         return Promise.resolve();
@@ -2517,7 +2522,7 @@ import {
     // "returning" state: an instruction recorded earlier and carried out at one of
     // these settles is exactly how the chat threw people around.
     function settleScrollAfterRefresh() {
-        anchorWroteSinceScroll = true;
+        markOwnScroll();
         if (CS.stickToBottom) scrollToBottomIfSticky();
         else chatScrollAnchor.hold();
     }
@@ -2527,6 +2532,15 @@ import {
     var lastHistoryScrollTop = 0;
     // The next scroll event was caused by our own compensation, not by the reader.
     var anchorWroteSinceScroll = false;
+    // The mark ends by itself: a write's scroll event comes with the next frame, and a write
+    // that moved nothing has none. Left standing, it took the reader's own arrival at the end
+    // for ours, and the newest rows were not followed (agent.vue same).
+    var ownScrollMark = 0;
+    function markOwnScroll() {
+        anchorWroteSinceScroll = true;
+        var mark = ++ownScrollMark;
+        raf2().then(function () { if (mark === ownScrollMark) anchorWroteSinceScroll = false; });
+    }
     function onHistoryScroll() {
         if (!CS.messagesBox || CS.chatSettingsOpen) return;
         var el = CS.messagesBox;
@@ -2586,7 +2600,7 @@ import {
         // previewLayoutBox, so this and the engine's own onLayoutChange hook key
         // absorb's per-element memo on the SAME node: the box that resizes is the
         // anchor (picture + dot-trail loader + caption chip), not the <img> alone.
-        anchorWroteSinceScroll = true;
+        markOwnScroll();
         chatScrollAnchor.absorb(previewLayoutBox(t));
     }
     // Explicit user scroll-UP intent. wheel/touch fire synchronously on the
@@ -3001,6 +3015,23 @@ import {
             }
         });
     }
+    // The folder label of a run record and its status tag, so the Files page of the dashboard
+    // reads one folder's statuses with one query. Same code as web-bunnyquery
+    // src/code/index_folder.ts and mcp/index-folder.js: two FNV-1a 32 bit hashes of the folder
+    // path (UTF-8, NFC).
+    function indexFolderOf(storagePath) {
+        var dir = storagePath.slice(0, Math.max(0, storagePath.lastIndexOf("/"))).normalize("NFC");
+        var bytes = new TextEncoder().encode(dir);
+        var a = 0x811c9dc5, b = 0x050c5d1f;
+        for (var i = 0; i < bytes.length; i++) {
+            a = Math.imul(a ^ bytes[i], 0x01000193) >>> 0;
+            b = Math.imul(b ^ bytes[i], 0x01000193) >>> 0;
+        }
+        return { name: "bq_dir", value: ("0000000" + a.toString(16)).slice(-8) + ("0000000" + b.toString(16)).slice(-8) };
+    }
+    function runStatusTags(status) {
+        return status === "error" ? ["bq_index_failed"] : status === "working" ? ["bq_index_working"] : [];
+    }
     // Create-or-update the per-file indexing RUN record ("run::<path>") — the
     // widget half of www's upsertIndexRunRecord; see that implementation for the
     // full contract. No native upsert exists: create, and on "is already taken"
@@ -3032,8 +3063,11 @@ import {
                 service: service,
                 unique_id: uid,
                 table: { name: "__INDEXING__", access_group: "authorized" },
+                index: indexFolderOf(storagePath),
                 data: patchData(null)
             };
+            var tags = runStatusTags(patch.status);
+            if (tags.length) cfg.tags = tags;
             if (reference) cfg.reference = "src::" + storagePath;
             return S.skapi.postRecord(null, cfg);
         }
@@ -3057,11 +3091,15 @@ import {
             // Same terminal verdict already stored: re-writing it on every
             // stale-sweep re-observation was pure write noise.
             if (patch.status !== "working" && String(existing.status) === patch.status) return Promise.resolve(null);
-            return Promise.resolve(S.skapi.postRecord(null, {
+            var update = {
                 service: service,
                 record_id: rec.record_id,
+                index: indexFolderOf(storagePath),
                 data: patchData(existing)
-            }));
+            };
+            var tags = runStatusTags(patch.status);
+            if (tags.length || (rec.tags && rec.tags.length)) update.tags = tags;
+            return Promise.resolve(S.skapi.postRecord(null, update));
         }
         function settleAsUpdate() {
             return lookup().then(function (rec) {
@@ -4253,9 +4291,16 @@ import {
     // at all, but does change that row's own height ("3+ passes" → "10 passes").
     // Returns false when it did NOT issue a request, so the fill loop retries
     // rather than reading the unchanged message count as an exhausted pager.
-    function fetchOlderHistoryIfNeeded() {
-        if (CS.historyEndOfList) return Promise.resolve(true);
+    // `chatOnly`: for a row that waits for its own passes, which only the conversation holds.
+    function fetchOlderHistoryIfNeeded(chatOnly) {
         if (CS.loadingHistory || CS.loadingOlderHistory) return Promise.resolve(false);
+        // Whichever ends later holds the older rows back: the conversation as far as it is
+        // loaded, or the index records as far as they are read. That one is read on.
+        var chatFrom = CS.historyEndOfList ? 0 : oldestChatTime(CS.messages) || Infinity;
+        if (!chatOnly && !isAnonymousSession() && indexRowsSettled && !indexReadWhole() && indexReadTo() >= chatFrom) {
+            return readIndexRows(function (r) { return r.older(); }, true).then(function () { return true; });
+        }
+        if (CS.historyEndOfList) return Promise.resolve(true);
         return session.loadHistory(true).then(function () { return true; });
     }
 
@@ -4311,12 +4356,13 @@ import {
     // chat rather than whichever one happened to start the loop.
     var _historyFillToken = 0;
     var _historyFiller = createHistoryFiller({
-        isEndOfList: function () { return !!CS.historyEndOfList; },
+        // Older chat pages, rows held back, or index records not read yet: any of them is more.
+        isEndOfList: function () { return !!CS.historyEndOfList && !indexRows.from && (isAnonymousSession() || indexReadWhole()); },
         isLoading: function () { return !!(CS.loadingHistory || CS.loadingOlderHistory); },
         // The settings panel occupies the messages box and suppresses
         // renderMessages, so a fill started before it opened must stop.
         isStale: function () { return _historyFillToken !== CS.gateRefreshToken || !CS.messagesBox || CS.chatSettingsOpen; },
-        messageCount: function () { return CS.messages.length; },
+        messageCount: function () { return CS.messages.length + indexRows.progress; },
         fetchOlder: function () { return fetchOlderHistoryIfNeeded(); },
         // A collapsed indexing row whose run begins above the loaded window says
         // "loading" for as long as the pages that would complete it keep coming, and
@@ -4333,7 +4379,14 @@ import {
         if (token !== CS.gateRefreshToken) return Promise.resolve();
         _historyFillToken = token;
         // Measure only once the just-fetched page has actually painted.
-        return _historyFiller.fill(function () { return raf2().then(isSatisfied); });
+        // Rows that are already here come up before anything more is asked for.
+        function look() {
+            return raf2().then(isSatisfied).then(function (ok) {
+                if (ok || token !== CS.gateRefreshToken || CS.chatSettingsOpen || !revealOlderRows()) return ok;
+                return look();
+            });
+        }
+        return _historyFiller.fill(look);
     }
 
     // Keep paging older history until this box can actually scroll. Without it a
@@ -4799,177 +4852,154 @@ import {
     // renderMessages draws the rows from it and the stop dialog re-resolves its
     // target from it, and the two asking different questions is a bug the dialog
     // already had (see findCancellableIndexGroup).
-    /* ---- indexing marker sweep (done:: + run::) ----------------------------
-     * Widget twin of www's sweepIndexMarkers (file.ts): ONE records query on
-     * the __INDEXING__ table answers, for the whole project, both "which files
-     * are confirmed fully indexed" (done:: markers) and "which runs exist and
-     * how did they end" (run:: records with status). Cached with a short TTL,
-     * in-flight deduped, keyed to the project it was fetched for. The results
-     * feed displayListOptions synchronously; refreshIndexMarkers re-renders
-     * when a fresh sweep lands. */
-    // `whole`: done and runs are a complete read. False while the first one is under way and
-    // its pages are drawn as they land: good enough to draw, never to act on.
-    var markerSweep = { svc: "", at: 0, gen: 0, done: {}, runs: {}, partial: false, whole: false, inflight: null };
-    var MARKER_SWEEP_TTL_MS = 30000;
-    // Records, not ids: up to TWO per file (done:: + run::), 10 pages of 1000.
-    var MARKER_SWEEP_MAX_PAGES = 10;
-    function sweepIndexMarkersDb() {
-        if (!S.skapi || !S.projectId || typeof S.skapi.getRecords !== "function") return Promise.resolve(null);
+    /* ---- indexing rows (run:: and done:: records) --------------------------- */
+    // The rows are a history like the conversation: the newest page of records when the chat
+    // opens, older ones as the reader scrolls up (engine index_history; agent.vue same). The
+    // table is never read to its end by itself.
+    //   from     the time the drawn part starts at (null: not decided yet, 0: everything)
+    //   progress pages read and rows revealed, for the pager
+    var indexRows = { key: "", svc: "", reader: null, from: null, progress: 0 };
+    function indexReader() {
         var svc = S.projectId;
-        if (markerSweep.svc === svc && markerSweep.at && Date.now() - markerSweep.at < MARKER_SWEEP_TTL_MS) {
-            return Promise.resolve(markerSweep);
-        }
-        if (markerSweep.inflight) {
-            // An invalidation AFTER this sweep started means its snapshot is
-            // already suspect: serve the current sweep to its own callers, but
-            // chain one fresh sweep behind it for this caller instead of
-            // adopting the pre-invalidation data as fresh.
-            if (!markerSweep.at) {
-                return markerSweep.inflight.then(function () { return sweepIndexMarkersDb(); });
-            }
-            return markerSweep.inflight;
-        }
-        var gen = markerSweep.gen;
-        var done = {}; var runs = {}; var partial = false;
-        function page(fetchMore, n) {
-            return Promise.resolve(S.skapi.getRecords(
-                { service: svc, table: { name: "__INDEXING__", access_group: "authorized" } },
-                { limit: 1000, fetchMore: fetchMore, ascending: false }
-            )).then(function (res) {
-                var list = (res && res.list) || [];
-                for (var i = 0; i < list.length; i++) {
-                    var uid = String((list[i] && list[i].unique_id) || "");
-                    if (uid.indexOf("done::") === 0) {
-                        done[uid.slice(6)] = true;
-                    } else if (uid.indexOf("run::") === 0) {
-                        var path = uid.slice(5);
-                        var d = (list[i] && list[i].data) || {};
-                        var st = String(d.status || "");
-                        // Newest-first listing: the first record seen for a path wins.
-                        if (path && !runs[path] &&
-                            (st === "working" || st === "done" || st === "error" || st === "cancelled")) {
-                            runs[path] = {
-                                status: st,
-                                filename: typeof d.filename === "string" ? d.filename : undefined,
-                                started: typeof d.started === "number" ? d.started : undefined,
-                                finished: typeof d.finished === "number" ? d.finished : undefined,
-                                error: typeof d.error === "string" ? d.error : undefined,
-                                platform: isAiPlatform(d.platform) ? d.platform : undefined,
-                                owner: (list[i] && typeof list[i].user_id === "string") ? list[i].user_id : undefined,
-                                missing: st === "done" ? missingContentOf(d) : undefined,
-                                // a run LINKED to an identical file's index (engine identical.ts)
-                                linked: d.linked === true ? true : undefined,
-                                alias_of: d.linked === true && typeof d.alias_of === "string" ? d.alias_of : undefined,
-                                link_ms: d.linked === true && typeof d.link_ms === "number" ? d.link_ms : undefined,
-                            };
-                        }
-                    }
-                }
-                if (res && res.endOfList === false) {
-                    if (n < MARKER_SWEEP_MAX_PAGES - 1) {
-                        // The newest files come first: draw what is here and read on. Only on
-                        // the first read; a re-check replaces the rows in one go.
-                        if (S.projectId === svc && markerSweep.gen === gen && !markersWhole()) {
-                            markerSweep.svc = svc; markerSweep.at = 0;
-                            markerSweep.done = done; markerSweep.runs = runs; markerSweep.whole = false;
-                            renderPegs();
-                        }
-                        return page(true, n + 1);
-                    }
-                    partial = true; // cap hit: the done-set is incomplete
-                }
-                return null;
-            });
-        }
-        var p = page(false, 0).then(function () {
-            // A project switch mid-sweep must not stamp another project's
-            // markers, and an invalidation mid-sweep must not stamp a
-            // pre-invalidation snapshot as fresh (gen moved on).
-            if (S.projectId !== svc || markerSweep.gen !== gen) return markerSweep;
-            markerSweep.svc = svc;
-            markerSweep.at = Date.now();
-            markerSweep.done = done;
-            markerSweep.runs = runs;
-            markerSweep.partial = partial;
-            markerSweep.whole = true;
-            return markerSweep;
+        var key = svc + "|" + ((S.user && S.user.user_id) || "");
+        if (indexRows.key === key && indexRows.reader) return indexRows.reader;
+        indexRows.key = key; indexRows.svc = svc; indexRows.from = null;
+        var none = function (err) {
+            return /NOT_EXISTS|not exist/i.test(String((err && (err.code || err.message)) || err));
+        };
+        indexRows.reader = createIndexRunReader({
+            readPage: function (startKey) {
+                if (!S.skapi || typeof S.skapi.getRecords !== "function") return Promise.reject(new Error("no records API"));
+                var opts = { limit: INDEX_RUN_PAGE_LIMIT, ascending: false };
+                if (startKey) opts.startKey = startKey;
+                return Promise.resolve(S.skapi.getRecords(
+                    { service: svc, table: { name: "__INDEXING__", access_group: "authorized" } }, opts
+                )).catch(function (err) {
+                    // Nothing was ever indexed in this project: no such table yet.
+                    if (none(err)) return { list: [], endOfList: true };
+                    throw err;
+                });
+            },
+            readRun: function (path) {
+                return Promise.resolve(S.skapi.getRecords({ service: svc, unique_id: runIndexUniqueId(path) }))
+                    .then(function (res) { return (res && res.list && res.list[0]) || null; }, function (err) {
+                        if (none(err)) return null;
+                        throw err;
+                    });
+            },
         });
-        markerSweep.inflight = p;
-        p.then(function () { markerSweep.inflight = null; }, function () { markerSweep.inflight = null; });
-        return p;
+        return indexRows.reader;
     }
-    function markersWhole() { return markerSweep.whole && markerSweep.svc === S.projectId; }
-    // Indexing rows can go in anywhere, also between the messages on screen: the message
-    // being read is what stays put (captureScrollAnchor, agent.vue same).
-    var pegsArriving = false;
-    function renderPegs() {
-        pegsArriving = true;
-        try { renderMessages(); } finally { pegsArriving = false; }
+    // Nothing before "Clear chat history" is shown, so nothing before it is read.
+    function indexReadWhole() {
+        var r = indexReader(), cleared = getClearedAt();
+        return r.whole || (r.loaded && !!cleared && r.readTo <= cleared);
     }
-    // The first read is under way: "Loading indexing history" at the top. After half a second,
-    // so a small project's read does not flash it (agent.vue same).
+    function indexReadTo() {
+        var r = indexReader();
+        return !r.loaded || indexReadWhole() ? 0 : r.readTo;
+    }
+    // The rows to draw: everything loaded, from the window's start on.
+    function windowedEntries(messages) {
+        var all = buildChatDisplayList(messages, displayListOptions());
+        return all.slice(chatWindowCut(all, indexRows.from));
+    }
+    // A page of index records is being read: "Loading indexing history" at the top. After half
+    // a second, so a quick read does not flash it (agent.vue same).
     var pegsLoading = false, pegsLoadingTimer = null;
     function setPegsLoading(on) {
         if (pegsLoadingTimer) clearTimeout(pegsLoadingTimer);
         pegsLoadingTimer = on ? setTimeout(function () { pegsLoading = true; renderMessages(); }, 500) : null;
         if (!on) pegsLoading = false;
     }
-    function invalidateIndexMarkerSweep() { markerSweep.at = 0; markerSweep.gen++; }
-    // True once the current project's sweep has answered (success or failure):
-    // the empty-chat greeting holds on it (agent.vue markerSweepSettled same).
-    var markerSweepSettled = false;
+    // True once the current project's records have answered (success or failure).
+    var indexRowsSettled = false;
     function maybeArmStubRecheck() {
         // The engine's reconciler follows each 'working' run (reconciler plan, section 3
-        // item 1): it asks for a re-sweep through the host's recheckFileRuns every 30 s
+        // item 1): it asks for its record again through the host's recheckFileRuns every 30 s
         // while the file is not seen live, with no fixed number of rounds, and drops the
         // run when its record says it ended or a complete queue look finds no pass of it.
         try {
-            if (!markersWhole() || !session) return;
+            var reader = indexReader();
+            if (!reader.loaded || !session) return;
             var working = [];
             // Who wrote each record, and its file name: a run of this user's own whose
             // client-driven chain was lost (a reload) is closed by the engine when its queue
             // goes idle (session.ts _flipIfChainLost).
             var info = {};
-            for (var pth in markerSweep.runs) {
-                var r = markerSweep.runs[pth];
+            for (var pth in reader.runs) {
+                var r = reader.runs[pth];
                 if (!r || r.status !== "working") continue;
                 var fn = r.filename || pth.split("/").pop() || pth;
-                if (markerSweep.done[pth] || markerSweep.done[fn]) continue;
+                if (reader.done[pth] || reader.done[fn]) continue;
                 working.push(pth);
                 info[pth] = { owner: r.owner, filename: r.filename };
             }
             session.syncFileRuns(S.projectId, working, info);
         } catch (e) { /* display-side best effort */ }
     }
-    function refreshIndexMarkers(invalidate) {
-        if (invalidate) invalidateIndexMarkerSweep();
-        // Only the first read holds the message being read: a re-check brings hardly any new
-        // row, and must not end the following of a reply at the bottom.
-        var first = !markersWhole();
-        if (first) setPegsLoading(true);
-        return sweepIndexMarkersDb().then(function (res) {
-            markerSweepSettled = true;
-            setPegsLoading(false);
-            if (res) { maybeArmStubRecheck(); if (first) renderPegs(); else renderMessages(); }
-            return res;
-        }).catch(function () {
-            // A failed sweep still SETTLES the greeting hold — better an early
-            // greeting than one that can never appear.
-            markerSweepSettled = true;
-            setPegsLoading(false);
+    function readIndexRows(read, showsLoading) {
+        if (!S.projectId || isAnonymousSession()) { indexRowsSettled = true; return Promise.resolve(); }
+        var reader = indexReader(), reads = reader.reads;
+        if (showsLoading) setPegsLoading(true);
+        return read(reader).then(function () {
+            if (indexRows.reader !== reader) return;
+            if (reader.reads !== reads) indexRows.progress++;
+            var readTo = indexReadTo();
+            // The rows' older part was dropped by the read (a lot was indexed since): start over.
+            if (indexRows.from !== null && indexRows.from < readTo) indexRows.from = null;
+            if (indexRows.from === null) {
+                indexRows.from = olderChatWindow(buildChatDisplayList(CS.messages, displayListOptions()), { start: null, readTo: readTo });
+            }
+            maybeArmStubRecheck();
+        }, function (err) {
+            console.warn("[bunnyquery] indexing rows could not be read", err);
+        }).then(function () {
+            if (indexRows.reader !== reader) return;
+            // A failed read still SETTLES the hold on it: better early than never.
+            indexRowsSettled = true;
+            if (showsLoading) setPegsLoading(false);
             renderMessages();
-            return null;
         });
+    }
+    // The chat opens: the rows of the last visit are there at once, then the newest page.
+    function openIndexRows() {
+        var reader = indexReader();
+        // Not coming back to a place further up: the newest rows only.
+        if (!CS.returnTo) indexRows.from = null;
+        if (reader.loaded && indexRows.from === null) {
+            indexRows.from = olderChatWindow(buildChatDisplayList(CS.messages, displayListOptions()), { start: null, readTo: indexReadTo() });
+        }
+        var token = CS.gateRefreshToken;
+        return readIndexRows(function (r) { return r.refresh(); }, !reader.loaded).then(function () {
+            // Too few rows to scroll: the older ones could not be reached.
+            if (CS.gateRefreshToken === token) ensureHistoryFillsViewport(token);
+        });
+    }
+    // Files whose state may have changed: only their records are read (agent.vue same).
+    function recheckIndexRuns(paths) {
+        var all = paths.length > INDEX_RUN_RECHECK_MAX && !!session.getLiveIndexState().checked;
+        return readIndexRows(function (r) { return all || !paths.length ? r.refresh() : r.recheck(paths); });
+    }
+    // More of what is already here: true when older rows (or the messages among them) came up.
+    function revealOlderRows() {
+        var from = indexRows.from;
+        if (!from) return false;
+        var next = olderChatWindow(buildChatDisplayList(CS.messages, displayListOptions()), {
+            start: from, readTo: indexReadTo(),
+            chatFrom: CS.historyEndOfList ? 0 : oldestChatTime(CS.messages),
+        });
+        if (next >= from) return false;
+        indexRows.from = next;
+        indexRows.progress++;
+        renderMessages();
+        return true;
     }
 
     function displayListOptions() {
         var liveIndex = session.getLiveIndexState();
-        // svc match only — NOT `at`: an invalidation zeroes `at` to force the
-        // next fetch, and dropping already-rendered markers for that window
-        // would blink every stub row out and back (agent.vue keeps
-        // last-known-good the same way). svc is only ever stamped by a sweep
-        // for the current project.
-        var fresh = markerSweep.svc === S.projectId;
+        var reader = indexReader();
+        var fresh = reader.loaded;
         // Stub rows are per-CHAT and this chat belongs to the signed-in end
         // user: another user's runs must not splice rows into it. Ownerless
         // records (pre-owner sweeps) are kept.
@@ -4981,14 +5011,10 @@ import {
         if (fresh && !isAnonymousSession()) {
             stubs = {};
             var myId = (S.user && S.user.user_id) || "";
-            for (var rp in markerSweep.runs) {
-                var rr = markerSweep.runs[rp];
+            for (var rp in reader.runs) {
+                var rr = reader.runs[rp];
                 if (rr && rr.owner && myId && rr.owner !== myId) continue;
-                // Copy: the sweep cache owns these objects and patches them in
-                // place, which would change a rendered row invisibly.
-                stubs[rp] = { status: rr.status, filename: rr.filename, started: rr.started,
-                    finished: rr.finished, error: rr.error, platform: rr.platform, owner: rr.owner,
-                    linked: rr.linked, alias_of: rr.alias_of, link_ms: rr.link_ms };
+                stubs[rp] = rr;
             }
         }
         return {
@@ -5011,7 +5037,7 @@ import {
             // doneKeys settle worker-run greens without a queue round trip;
             // runStubs paint rows for runs whose passes are not loaded yet.
             // Plus the files the queue check saw leave the queue (agent.vue same).
-            doneKeys: Object.assign({}, fresh ? markerSweep.done : {}, liveIndex.settled || {}),
+            doneKeys: Object.assign({}, fresh ? reader.done : {}, liveIndex.settled || {}),
             runStubs: stubs,
             // Finished rows older than the oldest loaded message come with their page.
             stubsWithHistory: true,
@@ -5313,7 +5339,7 @@ import {
                 return new Promise(function (r) { setTimeout(r, 250); }).then(step);
             }
             pages++;
-            return fetchOlderHistoryIfNeeded().then(step);
+            return fetchOlderHistoryIfNeeded(true).then(step);
         }
         return Promise.resolve(step()).catch(function () { }).then(function () {
             delete indexGroupFetching[key];
@@ -5660,7 +5686,7 @@ import {
         isStuck: function () { return !!CS.stickToBottom; },
         rawFallback: true,
     });
-    function captureScrollAnchor() { return chatScrollAnchor.capture(pegsArriving); }
+    function captureScrollAnchor() { return chatScrollAnchor.capture(); }
     function restoreScrollAnchor(anchor) {
         var box = CS.messagesBox;
         if (!box) return;
@@ -5670,12 +5696,9 @@ import {
         // because the teardown above clamped scrollTop to 0. The shared anchor
         // no-ops while pinned (there the bottom IS the anchor), so re-pinning has
         // to happen at this call site.
-        var reading = !!(anchor && anchor.reading);
-        if (CS.stickToBottom && !reading) { chatScrollAnchor.pinBottom(); return; }
-        anchorWroteSinceScroll = true;
+        if (CS.stickToBottom) { chatScrollAnchor.pinBottom(); return; }
+        markOwnScroll();
         chatScrollAnchor.restore(anchor);
-        // Held at the newest message while newer rows went in below it: not at the end any more.
-        if (reading && box.scrollHeight - box.scrollTop - box.clientHeight > 16) CS.stickToBottom = false;
     }
 
     // The chat's connection note. Words match agent.vue. Sign-in first: while it is
@@ -5706,12 +5729,18 @@ import {
         // state.reconnecting / state.signInNeeded reaches the view.
         syncChatStatus();
         syncHistoryLoading();
-        // Live-key set shrinking = a run just ended, so a fresh done::/run::
-        // marker may exist — re-sweep (agent.vue watches the same edge).
+        // A file left the live keys = its run just ended, so its record has a verdict:
+        // read it again (agent.vue watches the same edge). The keys hold each file's path
+        // and its bare name; the name is dropped where the path is there too.
         var _lk = session.getLiveIndexState().keys || {};
-        var _lc = 0; for (var _k in _lk) _lc++;
-        if (CS._lastLiveKeyCount > 0 && _lc < CS._lastLiveKeyCount) void refreshIndexMarkers(true);
-        CS._lastLiveKeyCount = _lc;
+        var _was = CS._lastLiveKeys || {};
+        CS._lastLiveKeys = _lk;
+        if (_was !== _lk && CS._lastLiveKeysOf === S.projectId) {
+            var _left = Object.keys(_was).filter(function (k) { return !_lk[k]; });
+            _left = _left.filter(function (k) { return !_left.some(function (p) { return p.slice(-k.length - 1) === "/" + k; }); });
+            if (_left.length) void recheckIndexRuns(_left);
+        }
+        CS._lastLiveKeysOf = S.projectId;
         if (!CS.messagesBox) return;
         if (CS.chatSettingsOpen) return; // the settings panel occupies the messages area
         var anchor = captureScrollAnchor();
@@ -5743,7 +5772,7 @@ import {
             // clients must match.
             var emptyStubEls = [];
             try {
-                var emptyEntries = buildChatDisplayList([], displayListOptions());
+                var emptyEntries = windowedEntries([]);
                 for (var ge = 0; ge < emptyEntries.length; ge++) {
                     if (emptyEntries[ge].kind !== "indexing") continue;
                     var sg = emptyEntries[ge].group;
@@ -5766,26 +5795,28 @@ import {
         // Rows, not raw messages: a file's many background-indexing turns collapse
         // into one status row. An expanded row's own turns are emitted as ordinary
         // message rows right after it, so buildMessageEl stays the single source.
-        var rows = buildChatDisplayList(CS.messages, displayListOptions());
+        var rows = windowedEntries(CS.messages);
         // Mint-on-observe (mirror of agent.vue's recordChatIndexVerdicts tail):
         // a loaded REAL row proving a run deterministically over — single-pass
         // settled clean, or a done:: marker — while its run:: record still says
         // 'working' means no client ever observed the settle (tab closed
         // mid-run, or a pre-flip record). Flip it once per path.
         try {
-            if (markersWhole()) {
+            if (indexReader().loaded) {
                 var moSeen = S._mintObserved || (S._mintObserved = {});
                 for (var moi = 0; moi < rows.length; moi++) {
                     var moe = rows[moi];
                     if (moe.kind !== "indexing" || moe.group.stub) continue;
                     var mog = moe.group;
                     if (!mog.path || !mog.finished || mog.status !== "done" || mog.resolving) continue;
-                    if (!(mog.driver === "single" || markerSweep.done[mog.path])) continue;
+                    if (!(mog.driver === "single" || indexReader().done[mog.path])) continue;
                     // Existing-but-unobserved 'working' AND missing-entirely
                     // (LEGACY run, pre-run::) both mint: same deterministic
                     // authority as the done:: marker, and the create is what
                     // moves a legacy run onto the fast path (agent.vue same).
-                    var morec = markerSweep.runs[mog.path];
+                    var morec = indexReader().runs[mog.path];
+                    // No record among those read so far is not "no record".
+                    if (!morec && !indexReadWhole()) continue;
                     if ((!morec || morec.status === "working") && !moSeen[mog.path]) {
                         moSeen[mog.path] = true;
                         var moFirst = mog.members && mog.members[0] && mog.members[0].msg && mog.members[0].msg._ts;
@@ -5799,10 +5830,8 @@ import {
                         // model painted a green "Indexed" row into the other's.
                         if (isAiPlatform(S.aiPlatform)) moPatch.platform = S.aiPlatform;
                         upsertIndexRunRecordDb(S.projectId, mog.path, moPatch).catch(function () { /* logged; the next sweep writes it again */ });
-                        // Patch the local sweep too, or its TTL-cached 'working'
-                        // re-fires this block on every re-render (agent.vue same).
-                        if (morec) morec.status = "done";
-                        else markerSweep.runs[mog.path] = { status: "done" };
+                        // And what was read, for the next render (agent.vue same).
+                        indexReader().note(mog.path, { status: "done" });
                     }
                 }
             }
@@ -5899,7 +5928,7 @@ import {
         // re-parsed unavailable, a settled turn growing its timestamp) everything
         // below it slides. renderMessages anchors because it tears the list down;
         // this anchors because the replacement changes a height in place.
-        anchorWroteSinceScroll = true;
+        markOwnScroll();
         chatScrollAnchor.preserve(function () {
             var newEl = buildMessageEl(CS.messages[idx], idx);
             if (oldEl.classList.contains("bq-index-pass")) newEl.classList.add("bq-index-pass");
@@ -6111,7 +6140,7 @@ import {
         if (S.aiPlatform === "none") return;
         // Durable index markers, in parallel with the history fetch: run::
         // stubs let indexing rows paint before any bg history arrives.
-        var markers = refreshIndexMarkers();
+        var markers = openIndexRows();
         // load markdown renderer, then show history
         loadMarked().then(function () {
             renderMessages();
@@ -6647,8 +6676,8 @@ import {
             // (getConnectionInfo().conf.require_login); true/false pins it.
             allowAnonymous: null,
             // Whether the chat's answers may reach the open web (Claude web_search and
-            // web_fetch, OpenAI web_search). null = follow the project's own "Web access for
-            // answers" setting on its Project Settings page (`web_access` in the
+            // web_fetch, OpenAI web_search). null = follow the project's own web access
+            // setting, switched in its chat on bunnyquery.com (`web_access` in the
             // bq::settings record), which is off unless the owner turned it on;
             // true/false pins it for this page, both ways. Read at
             // configureChatEngine time and when each chat request is built.

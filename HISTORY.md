@@ -5,8 +5,8 @@ Changes to the widget (`bunnyquery.js` / `bunnyquery.css`) and the chat engine
 
 A few notes on how to read this:
 
-- **Published vs built.** The source tree is at **1.28.3**. The latest version on npm
-  when this was written is 1.28.2. Versions that never reached npm on their own: 1.6.1, 1.6.3 and 1.6.4 (their changes shipped inside 1.6.2
+- **Published vs built.** The source tree is at **1.28.4**. The latest version on npm
+  when this was written is 1.28.3. Versions that never reached npm on their own: 1.6.1, 1.6.3 and 1.6.4 (their changes shipped inside 1.6.2
   and 1.7.0) and the source bumps 1.8.7, 1.9.2, 1.9.12, 1.12.0, 1.14.0-beta.0 and
   1.15.0-beta.0. Two numbers were skipped outright and exist nowhere: 1.10.9 and 1.15.3.
 - **Gap between 1.8.0 and 1.10.0.** Versions 1.8.1 to 1.9.12 shipped without
@@ -25,7 +25,21 @@ A few notes on how to read this:
 
 ---
 
-## 1.28.3 (not published yet)
+## 1.28.4 (not published yet)
+
+- **Opening a chat no longer loads the whole indexing history.** In a project with thousands of indexed files and a short
+  conversation, the chat read every index record and drew a row for each, for as long as that took. It now reads the newest
+  page only, shows the newest 30 rows, and brings older rows (and the messages among them, in time order) as the reader
+  scrolls up. A file that finishes is looked up on its own instead of reading the whole table again.
+- **At the end of the chat, new rows are followed.** They used to come in below the last message while the view stayed on it.
+- **An indexing run record says which folder its file is in** (index `bq_dir`) and carries a tag while it is working or
+  failed, so the dashboard's Files page reads a folder's statuses in one request.
+- **A new question is answered alone.** A question sent while the one before it was still being answered, or after one whose
+  request failed, went out with the earlier questions and no answers between them, and the model (Gemini above all) answered
+  every one of them again. Each earlier question without an answer is now followed by a short note saying so.
+- Engine: `createIndexRunReader`, `olderChatWindow`, `chatWindowCut`, `oldestChatTime` (`index_history.ts`).
+
+## 1.28.3
 
 - **A file already waiting to be indexed is not sent a second time, however long the queue is.** Reindex in the chat looked
   only at the 20 newest waiting files, so with more of them waiting, an older one could be indexed twice. When the queue is

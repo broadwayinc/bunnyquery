@@ -237,6 +237,8 @@ export type IndexingGroup = {
 	 *  it through indexGroupDurationLabel, which also holds it back from any row that is
 	 *  not a finished 'done'. */
 	durationMs?: number;
+	/** When the run started (ms), from its run:: record: the time the row is placed by. */
+	placedAt?: number;
 	/** This run LINKED the file to an already indexed file with the same content (one
 	 *  shared index for identical files, identical.ts): no AI ran and the file has no
 	 *  rows or pages of its own. `original` is the original's storage path when the run::
@@ -1393,6 +1395,9 @@ export function buildChatDisplayList(
 		}
 	}
 	stubList.sort(function (a, b) { return a.started - b.started; });
+	for (var pl = 0; pl < stubList.length; pl++) {
+		if (isFinite(stubList[pl].started)) stubList[pl].group.placedAt = stubList[pl].started;
+	}
 
 	var out: DisplayEntry[] = [];
 	var si = 0;
@@ -1425,4 +1430,13 @@ export function buildChatDisplayList(
 		si++;
 	}
 	return out;
+}
+
+/** When an entry of the display list happened, as far as it says. */
+export function displayEntryTime(entry: DisplayEntry): number | undefined {
+	var t: number | undefined;
+	if (entry.kind === 'message') t = typeof entry.msg._ts === 'number' ? entry.msg._ts : messageTimeMs(entry.msg);
+	else if (entry.group.placedAt !== undefined) t = entry.group.placedAt;
+	else if (entry.group.members.length) t = messageTimeMs(entry.group.members[0].msg);
+	return typeof t === 'number' && t > 0 && isFinite(t) ? t : undefined;
 }

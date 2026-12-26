@@ -3317,6 +3317,17 @@ function applyRetrievalNotes(messages, latestIndex) {
   }
   return { messages: out, notesUsed: used, noteTokens: tokens };
 }
+var UNANSWERED_TURN_NOTE = "(No answer here: this message is answered in a separate reply, or its request failed. It is context only.)";
+function closeUnansweredTurns(messages) {
+  var out = [];
+  for (var i = 0; i < messages.length; i++) {
+    out.push(messages[i]);
+    if (messages[i].role === "user" && i + 1 < messages.length && messages[i + 1].role === "user") {
+      out.push({ role: "assistant", content: UNANSWERED_TURN_NOTE });
+    }
+  }
+  return out;
+}
 function buildBoundedChatMessages(options) {
   var contextBasedBudget = contextBasedBudgetFor(options.platform, options.model, options.projectId);
   var availableInputBudget = getInputTokenBudget(options.platform, options.model, options.projectId);
@@ -3339,18 +3350,21 @@ function buildBoundedChatMessages(options) {
     var sanitized = sanitizeAttachmentLinksForHistory(stripped, options.projectId, m.role !== "user");
     return Object.assign({}, m, { content: sanitized });
   });
-  var bounded = [], used = 0;
-  for (var i = trimmed.length - 1; i >= 0; i--) {
-    var cost = estimateMessageTokens(trimmed[i]);
+  var turns = closeUnansweredTurns(trimmed);
+  var bounded = [], used = 0, kept = 0;
+  for (var i = turns.length - 1; i >= 0; i--) {
+    var cost = estimateMessageTokens(turns[i]);
     if (used + cost > budgetForHistory && bounded.length > 0) break;
-    bounded.unshift(trimmed[i]);
+    bounded.unshift(turns[i]);
     used += cost;
+    if (turns[i].content !== UNANSWERED_TURN_NOTE) kept++;
   }
+  if (bounded.length > 1 && bounded[0].content === UNANSWERED_TURN_NOTE) bounded.shift();
   return {
     messages: bounded.map(function(m) {
       return { role: m.role, content: m.content };
     }),
-    droppedCount: Math.max(0, options.history.length - bounded.length),
+    droppedCount: Math.max(0, options.history.length - kept),
     estimatedInputTokens: used + systemCost,
     estimatedBudget: availableInputBudget
   };
@@ -5434,6 +5448,9 @@ function buildChatDisplayList(messages, opts) {
   stubList.sort(function(a, b) {
     return a.started - b.started;
   });
+  for (var pl = 0; pl < stubList.length; pl++) {
+    if (isFinite(stubList[pl].started)) stubList[pl].group.placedAt = stubList[pl].started;
+  }
   var out = [];
   var si = 0;
   for (var j = 0; j < list.length; j++) {
@@ -5458,6 +5475,13 @@ function buildChatDisplayList(messages, opts) {
     si++;
   }
   return out;
+}
+function displayEntryTime(entry2) {
+  var t;
+  if (entry2.kind === "message") t = typeof entry2.msg._ts === "number" ? entry2.msg._ts : messageTimeMs(entry2.msg);
+  else if (entry2.group.placedAt !== void 0) t = entry2.group.placedAt;
+  else if (entry2.group.members.length) t = messageTimeMs(entry2.group.members[0].msg);
+  return typeof t === "number" && t > 0 && isFinite(t) ? t : void 0;
 }
 
 // src/engine/duplicates.ts
@@ -6051,6 +6075,212 @@ function previewLayoutBox(img) {
   var closest = img.closest;
   if (typeof closest !== "function") return img;
   return closest.call(img, PREVIEW_LAYOUT_BOX_SELECTOR) || img;
+}
+
+// src/engine/index_history.ts
+var INDEX_RUN_PAGE_LIMIT = 400;
+var INDEX_ROWS_STEP = 30;
+var INDEX_RUN_RECHECK_MAX = 20;
+function indexRunOf(rec) {
+  var uid = String(rec && rec.unique_id || "");
+  if (uid.indexOf("run::") !== 0) return null;
+  var path = uid.slice(5);
+  var d = rec && rec.data || {};
+  var st = String(d.status || "");
+  if (!path || st !== "working" && st !== "done" && st !== "error" && st !== "cancelled") return null;
+  var num = function(v) {
+    return typeof v === "number" ? v : void 0;
+  };
+  var str2 = function(v) {
+    return typeof v === "string" ? v : void 0;
+  };
+  return {
+    path,
+    info: {
+      status: st,
+      filename: str2(d.filename),
+      started: num(d.started),
+      finished: num(d.finished),
+      error: str2(d.error),
+      platform: isAiPlatform(d.platform) ? d.platform : void 0,
+      owner: str2(rec.user_id),
+      linked: d.linked === true ? true : void 0,
+      alias_of: d.linked === true ? str2(d.alias_of) : void 0,
+      link_ms: d.linked === true ? num(d.link_ms) : void 0,
+      missing: st === "done" ? missingContentOf(d) : void 0
+    }
+  };
+}
+function createIndexRunReader(io) {
+  var cursor;
+  var pages = 0;
+  var checkedAt = {};
+  var checkSeq = 0;
+  var tail = Promise.resolve();
+  function serial(job) {
+    var p = tail.then(job, job);
+    tail = p.catch(function() {
+    });
+    return p;
+  }
+  function take(part, res) {
+    var list = res && res.list || [];
+    for (var i = 0; i < list.length; i++) {
+      var rec = list[i];
+      var uid = String(rec && rec.unique_id || "");
+      if (uid.indexOf("done::") === 0) part.done[uid.slice(6)] = true;
+      var run = indexRunOf(rec);
+      if (run && !part.runs[run.path]) part.runs[run.path] = run.info;
+      if (rec && typeof rec.uploaded === "number" && rec.uploaded < part.readTo) part.readTo = rec.uploaded;
+    }
+    part.pages++;
+    part.cursor = res && res.startKey;
+    if (!res || res.endOfList !== false || !part.cursor || part.cursor === "end") {
+      part.whole = true;
+      part.readTo = 0;
+    }
+  }
+  function adopt(part) {
+    reader2.runs = part.runs;
+    reader2.done = part.done;
+    reader2.readTo = part.readTo;
+    reader2.whole = part.whole;
+    cursor = part.cursor;
+    pages = part.pages;
+    reader2.loaded = true;
+    reader2.reads++;
+  }
+  var reader2 = {
+    runs: {},
+    done: {},
+    loaded: false,
+    whole: false,
+    readTo: Infinity,
+    reads: 0,
+    refresh: function() {
+      return serial(async function() {
+        var goal = reader2.readTo;
+        var max = reader2.loaded ? pages + 1 : 1;
+        var part = { runs: {}, done: {}, readTo: Infinity, whole: false, cursor: void 0, pages: 0 };
+        while (part.pages < max && !part.whole && (part.pages === 0 || part.readTo > goal)) {
+          take(part, await io.readPage(part.cursor));
+        }
+        adopt(part);
+      });
+    },
+    older: function() {
+      return serial(async function() {
+        if (reader2.whole) return;
+        var res = await io.readPage(cursor);
+        var part = {
+          runs: Object.assign({}, reader2.runs),
+          done: Object.assign({}, reader2.done),
+          readTo: reader2.readTo,
+          whole: false,
+          cursor,
+          pages
+        };
+        take(part, res);
+        adopt(part);
+      });
+    },
+    recheck: function(paths) {
+      return serial(async function() {
+        var seen = {};
+        var want = (paths || []).filter(function(p) {
+          if (!p || seen[p]) return false;
+          seen[p] = true;
+          return true;
+        });
+        want.sort(function(a, b) {
+          var d = (checkedAt[a] || 0) - (checkedAt[b] || 0);
+          if (d) return d;
+          return (reader2.runs[a] && reader2.runs[a].started || 0) - (reader2.runs[b] && reader2.runs[b].started || 0);
+        });
+        want = want.slice(0, INDEX_RUN_RECHECK_MAX);
+        var stamp = ++checkSeq;
+        var next = Object.assign({}, reader2.runs);
+        await Promise.all(want.map(function(path) {
+          checkedAt[path] = stamp;
+          return io.readRun(path).then(function(rec) {
+            if (!rec) {
+              delete next[path];
+              return;
+            }
+            var run = indexRunOf(rec);
+            if (!run) return;
+            if (!next[path] && !reader2.whole && !(typeof rec.uploaded === "number" && rec.uploaded >= reader2.readTo)) return;
+            next[path] = run.info;
+          }, function() {
+          });
+        }));
+        reader2.runs = next;
+      });
+    },
+    note: function(path, patch) {
+      var next = Object.assign({}, reader2.runs);
+      next[path] = Object.assign({}, next[path], patch);
+      reader2.runs = next;
+    }
+  };
+  return reader2;
+}
+function chatWindowCut(entries, start) {
+  if (!start) return 0;
+  var cut = -1;
+  for (var i = 0; i < entries.length; i++) {
+    if (entries[i].kind !== "indexing") continue;
+    var t = displayEntryTime(entries[i]);
+    if (t === void 0 || t >= start) {
+      cut = i;
+      break;
+    }
+  }
+  if (cut < 0) return 0;
+  while (cut > 0 && entries[cut - 1].kind === "message") {
+    var mt = displayEntryTime(entries[cut - 1]);
+    if (mt !== void 0 && mt < start) break;
+    cut--;
+  }
+  for (var j = 0; j < cut; j++) {
+    var e = entries[j];
+    if (e.kind !== "message" || e.msg.isBackgroundTask) continue;
+    var m = e.msg;
+    if (m.isPending || m.isPendingQueued || m.isPendingInProcess || m.isSendingToServer) {
+      cut = j;
+      break;
+    }
+  }
+  var first = entries[cut];
+  if (cut > 0 && first.kind === "message" && first.msg.role === "assistant") {
+    var above = entries[cut - 1];
+    if (above.kind === "message" && above.msg.role === "user") cut--;
+  }
+  return cut;
+}
+function olderChatWindow(entries, opts) {
+  var from = opts.start === null ? entries.length : chatWindowCut(entries, opts.start);
+  var left = opts.step || INDEX_ROWS_STEP;
+  var next = 0;
+  for (var i = from - 1; i >= 0; i--) {
+    if (entries[i].kind !== "indexing") continue;
+    var t = displayEntryTime(entries[i]);
+    if (t === void 0 || opts.start !== null && t >= opts.start) continue;
+    if (--left > 0) continue;
+    next = t;
+    break;
+  }
+  next = Math.max(next, opts.readTo, opts.start === null ? 0 : opts.chatFrom || 0);
+  return opts.start === null ? next : Math.min(next, opts.start);
+}
+function oldestChatTime(messages) {
+  var oldest = 0;
+  for (var i = 0; i < (messages || []).length; i++) {
+    var m = messages[i];
+    if (!m || m.isBackgroundTask || typeof m._ts !== "number") continue;
+    if (!oldest || m._ts < oldest) oldest = m._ts;
+  }
+  return oldest;
 }
 
 // src/engine/ai_agent.ts
@@ -15568,6 +15798,9 @@ exports.HTML_HEAD_WINDOW = HTML_HEAD_WINDOW;
 exports.IMAGE_PREVIEWS_PER_MESSAGE = IMAGE_PREVIEWS_PER_MESSAGE;
 exports.INDEXING_COMPLETE_MARKER = INDEXING_COMPLETE_MARKER;
 exports.INDEXING_MAX_OUTPUT_TOKENS = INDEXING_MAX_OUTPUT_TOKENS;
+exports.INDEX_ROWS_STEP = INDEX_ROWS_STEP;
+exports.INDEX_RUN_PAGE_LIMIT = INDEX_RUN_PAGE_LIMIT;
+exports.INDEX_RUN_RECHECK_MAX = INDEX_RUN_RECHECK_MAX;
 exports.INLINE_LINK_GLYPH = INLINE_LINK_GLYPH;
 exports.INLINE_LINK_UNAVAILABLE_GLYPH = INLINE_LINK_UNAVAILABLE_GLYPH;
 exports.INLINE_LINK_UNAVAILABLE_SUFFIX = INLINE_LINK_UNAVAILABLE_SUFFIX;
@@ -15618,6 +15851,7 @@ exports.RUN_RECORD_WORKING_STALE_MS = RUN_RECORD_WORKING_STALE_MS;
 exports.SHARE_IDENTICAL_FILES_KEY = SHARE_IDENTICAL_FILES_KEY;
 exports.STREAM_POLL_INTERVAL = STREAM_POLL_INTERVAL;
 exports.TOOL_AND_RESPONSE_BUFFER = TOOL_AND_RESPONSE_BUFFER;
+exports.UNANSWERED_TURN_NOTE = UNANSWERED_TURN_NOTE;
 exports.UPLOAD_ACCESS_GROUPS = UPLOAD_ACCESS_GROUPS;
 exports.UPLOAD_ACCESS_HINTS = UPLOAD_ACCESS_HINTS;
 exports.UPLOAD_ACCESS_LABELS = UPLOAD_ACCESS_LABELS;
@@ -15667,6 +15901,7 @@ exports.chatEngineConfig = chatEngineConfig;
 exports.chatGreetingFrom = chatGreetingFrom;
 exports.chatStarterQuestions = chatStarterQuestions;
 exports.chatStreamWiring = chatStreamWiring;
+exports.chatWindowCut = chatWindowCut;
 exports.citationFileName = citationFileName;
 exports.citationLinkPart = citationLinkPart;
 exports.citationsFor = citationsFor;
@@ -15674,6 +15909,7 @@ exports.classifyInlineLink = classifyInlineLink;
 exports.clearAttachmentParsers = clearAttachmentParsers;
 exports.clearImagePreviewCache = clearImagePreviewCache;
 exports.clearProjectSettings = clearProjectSettings;
+exports.closeUnansweredTurns = closeUnansweredTurns;
 exports.composeUserMessage = composeUserMessage;
 exports.configureChatEngine = configureChatEngine;
 exports.configureProjectSettings = configureProjectSettings;
@@ -15684,6 +15920,7 @@ exports.copyCountLabel = copyCountLabel;
 exports.copyCountTitle = copyCountTitle;
 exports.copyStatusOf = copyStatusOf;
 exports.createHistoryFiller = createHistoryFiller;
+exports.createIndexRunReader = createIndexRunReader;
 exports.createInlineLinkRegex = createInlineLinkRegex;
 exports.createScrollAnchor = createScrollAnchor;
 exports.createSseParser = createSseParser;
@@ -15737,6 +15974,7 @@ exports.indexDoneUniqueId = indexDoneUniqueId;
 exports.indexGroupDurationLabel = indexGroupDurationLabel;
 exports.indexGroupLinkedLabel = indexGroupLinkedLabel;
 exports.indexGroupMissingText = indexGroupMissingText;
+exports.indexRunOf = indexRunOf;
 exports.indexScopeKey = indexScopeKey;
 exports.indexingAccessGroup = indexingAccessGroup;
 exports.indexingAccessGroupLiteral = indexingAccessGroupLiteral;
@@ -15812,6 +16050,8 @@ exports.normalizeUploadAccessGroup = normalizeUploadAccessGroup;
 exports.normalizeWebAccess = normalizeWebAccess;
 exports.noteChatActivity = noteChatActivity;
 exports.notifyAgentSaveAttachment = notifyAgentSaveAttachment;
+exports.olderChatWindow = olderChatWindow;
+exports.oldestChatTime = oldestChatTime;
 exports.parseAiAgentValue = parseAiAgentValue;
 exports.parseAttachmentContent = parseAttachmentContent;
 exports.parseIndexingLabel = parseIndexingLabel;

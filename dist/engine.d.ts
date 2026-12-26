@@ -1977,6 +1977,21 @@ declare function applyRetrievalNotes<T extends {
     notesUsed: number;
     noteTokens: number;
 };
+/**
+ * Stands where the answer to an earlier question is missing. A question sent while the one
+ * before it is still being answered, or after one whose request failed, used to go out as
+ * several user messages in a row, and the model answered all of them (Gemini nearly always).
+ * The earlier question stays, since the new one may refer to it.
+ */
+declare var UNANSWERED_TURN_NOTE: string;
+/** The turns with UNANSWERED_TURN_NOTE after every user turn directly followed by another one. */
+declare function closeUnansweredTurns<T extends {
+    role: string;
+    content: string;
+}>(messages: T[]): Array<T | {
+    role: string;
+    content: string;
+}>;
 declare function buildBoundedChatMessages(options: BoundedChatOptions): {
     messages: {
         role: string;
@@ -2828,347 +2843,6 @@ declare function isResponsesPlatform(value: any): boolean;
 declare function platformApiUrl(value: any): string;
 
 /**
- * The `ai_agent` service option, parsed and serialized in ONE place.
- *
- * Stored on the skapi service record as up to three '#'-delimited segments:
- *
- *   none                                  AI chat disabled
- *   claude                                platform chosen, no model saved yet
- *   claude#claude-sonnet-4-6              platform + model
- *   claude#claude-sonnet-4-6#400000       platform + model + context-window override
- *
- * The third segment is new and optional, so every value written before it
- * existed parses unchanged with `contextWindow: null`. Nothing writes a third
- * segment without a model, because the window is meaningless without one.
- *
- * This lived as four separate copies (agent.vue, dbfile.vue, service.vue, and
- * the widget's index.js), which is how the format drifts. New callers should
- * import from here rather than re-deriving the split.
- */
-
-type AiAgentPlatform = AiPlatformName | null;
-type ParsedAiAgent = {
-    /** null when unset or explicitly 'none'. */
-    platform: AiAgentPlatform;
-    /** '' when no model has been saved. */
-    model: string;
-    /** Per-project context-window override in tokens, or null to use the model's. */
-    contextWindow: number | null;
-    /** True when a real platform is configured (i.e. not unset and not 'none'). */
-    hasPlatform: boolean;
-};
-declare function parseAiAgentValue(value: string | null | undefined): ParsedAiAgent;
-declare function buildAiAgentValue(platform: string | null | undefined, model?: string | null, contextWindow?: number | null): string;
-
-/**
- * Streamed-turn parser: raw provider SSE bytes in, live answer text + the body a
- * buffered call would have returned out.
- *
- * WHY THIS FILE EXISTS, AND WHY IT IS HERE AND NOT IN SKAPI.
- * skapi's forwardRequest is a byte relay. On a streamed turn the worker reads
- * the destination's response incrementally and appends the raw bytes to a chunk
- * table; it settles the polling row with STATUS ONLY, no body, because the content
- * lives in the chunks. skapi therefore does not know that Anthropic or OpenAI
- * exist, has no dialect list, and parses nothing. BunnyQuery is the party that
- * knows which destination it dialled, so BunnyQuery is the party that parses, and
- * this module is the whole of that knowledge.
- *
- * WHAT ARRIVES. csr-poll hands back `chunks: [{seq, txt}]` (ascending, seq starts
- * at 1) plus `last_seq` to send back as the next `since`. A chunk is whatever the
- * worker's flush happened to contain: it flushes on a byte cap or a time interval,
- * so a chunk boundary lands wherever the socket broke, which is routinely in the
- * MIDDLE of an SSE frame. Half a frame is not data, so every partial is held in a
- * buffer until the rest arrives, and nothing is ever emitted from an incomplete
- * frame. That is what makes this a stateful object fed chunks rather than a
- * function over a whole transcript.
- *
- * REPLAY SAFETY. The parser is a pure function of the chunk SEQUENCE, so a reload
- * or a second tab that starts at seq 1 of a stream it did not initiate rebuilds
- * the identical state. Nothing here depends on having dispatched the request.
- *
- * THE TWO OUTPUTS, AND WHY BOTH ARE NEEDED.
- *   text        the assistant's answer ONLY, for rendering as it arrives. Not tool
- *               arguments, not thinking. Concatenating every delta into one string
- *               is how a half serialised tool call ends up in the middle of a
- *               user's sentence.
- *   finalBody() the assembled provider body, byte equivalent to the buffered
- *               response, so extractClaudeText / extractOpenAIText (requests.ts)
- *               produce the identical string whether the turn was read live or
- *               re-read from history later.
- *
- * THE BUG THIS IS SHAPED AROUND. extractClaudeText joins TEXT BLOCKS with '\n':
- *
- *     content.filter(b => b.type === 'text').map(b => b.text).join('\n')
- *
- * A server-tool turn has text at content index 0, the tool call at 1, its result
- * at 2, and text again at 3. Accumulate every text_delta into one string and those
- * two paragraphs fuse with no separator, so the answer the user watched arrive and
- * the same turn re-read from history are different strings. Blocks are therefore
- * keyed BY INDEX and never merged, and `text` is the join of the text blocks in
- * index order, which is exactly the extractor's rule and not an approximation of
- * it. See tests/sse-stream.cjs, "four separate blocks".
- *
- * NEVER THROWS FROM feed(). Chunks arrive on a poll tick, inside a timer the
- * consumer cannot reasonably wrap; a parse error there would take the whole poll
- * down over one malformed frame. Frames that cannot be understood are counted
- * (`malformedFrames`) and skipped.
- *
- * HONEST TERMINATION, AND WHY IT TAKES TWO FLAGS. `complete` means a terminal event
- * actually arrived. A stream that was cut (deadline, cancelled row, a worker crash
- * after some chunks landed) reports complete:false, and the caller must not present
- * it as a finished answer. A partial answer the reader can see beats an empty turn,
- * but only if it is labelled as partial.
- *
- * That flag alone used to be read as "the answer is whole", and it is not the same
- * claim. An `error` frame IS a terminal event: the provider said the stream is over
- * and nothing more is coming. But the text in hand is only whatever arrived before
- * the error, so the answer is TRUNCATED and the stream is FINISHED at the same
- * time. A caller whose finalize gate read `complete` therefore stored the
- * truncation as the turn's permanent history and, because finalize is also the only
- * way to release chunks, deleted the only copy of the bytes in the same call - for
- * a turn the provider had explicitly told it went wrong. So the two claims are two
- * fields:
- *
- *   complete        a terminal event arrived. Nothing more is coming; stop waiting.
- *   answerComplete  ...and it was a terminal event that means the answer FINISHED
- *                   (message_stop, response.completed, response.incomplete), not
- *                   one that means it DIED (an `error` frame, response.failed, a
- *                   terminal Response carrying an error payload).
- *
- * `response.incomplete` is deliberately on the finished side: the model stopped
- * short at max_output_tokens, but the terminal event carries the complete Response
- * document, so the chunks hold nothing the body does not. A caller deciding what to
- * keep reads `answerComplete`; a caller deciding whether to keep waiting reads
- * `complete`.
- *
- * WHEN THE BYTES ARE NOT SSE AT ALL. skapi's `stream: true` tells the RELAY to read
- * the response incrementally. It does not tell the destination to produce an event
- * stream: that is the caller's own request body. If the body never asked for one
- * (or something in front of the destination buffers the stream back into a single
- * document and drops the framing), the answer arrives as a plain JSON body with not
- * one `data:` line in it. Every frame test below then matches nothing, and the turn
- * used to end as an empty answer with malformedFrames 0, complete false and
- * finalBody() null: the entire reply lost, with nothing in the output saying so, so
- * a client draws an empty bubble and no error. That state is now reported as
- * `unframed`, and the bytes are handed back BOTH ways, because the parser cannot
- * tell an answer from a gateway's error page without knowing the vendor, and it
- * must not:
- *   unframedText  the bytes verbatim, for a body that is not JSON at all (an HTML
- *                 502 page), which finalBody() cannot represent.
- *   finalBody()   the parsed document when the bytes ARE JSON, because a buffered
- *                 body is exactly what finalBody() promises, so the caller's
- *                 existing buffered path (isErrorResponseBody, extractClaudeText,
- *                 extractOpenAIText) reads it with no new branch at all.
- * Noticing that a byte stream carries no SSE framing is framing, not parsing, and
- * JSON.parse is the same transport-level codec this file already runs on every
- * frame payload. Nothing about the document is interpreted: it is handed over
- * whole, and `provider` stays null because no event ever identified one.
- *
- * DOM-free and framework-free like the rest of the engine.
- */
-/** One row of csr-poll's `chunks`. */
-interface SseChunk {
-    seq: number;
-    txt: string;
-}
-/**
- * Which grammar the bytes turned out to be in. Detected, never declared: see
- * detectProvider() below for why the caller is not asked.
- */
-type SseProvider = 'claude' | 'openai' | 'gemini';
-/**
- * A tool the model reached for, in the order it appeared, so a "querying sales
- * table..." row can be drawn before a single character of answer text exists.
- * Duplicates are kept: two calls to the same tool are two rows, not one.
- */
-interface SseToolCall {
-    /** Anthropic content index, or OpenAI output index. Identifies the block. */
-    index: number;
-    /** The name as the provider wrote it, falling back to the block/item type for
-     *  a built-in that carries no name of its own (OpenAI's web_search_call). */
-    name: string;
-    /** The provider's own block/item type: tool_use, server_tool_use,
-     *  mcp_tool_use, function_call, mcp_call, web_search_call, ... */
-    type: string;
-    /** Present on Anthropic mcp_tool_use only. */
-    serverName?: string;
-    /** The provider's id for the call (Anthropic block id, OpenAI item id), when it
-     *  gave one. A result block names its call by this. */
-    id?: string;
-    /** The call's arguments, parsed, once they have fully arrived. Absent while they
-     *  are still streaming and when they would not parse. Render-only: it is what a
-     *  "searching for ..." line reads, never something to act on. */
-    input?: any;
-    /** The tool has answered (a result block or a finished item arrived for it, or
-     *  the model went back to writing after it). False while it is still running. */
-    done?: boolean;
-}
-interface SseSnapshot {
-    /** null until the first identifying event has been seen. */
-    provider: SseProvider | null;
-    /** The assistant's answer text so far, joined exactly as the extractor joins
-     *  it. Never contains tool arguments or thinking. */
-    text: string;
-    /** Extended-thinking text so far, for a "thinking..." affordance. Deliberately
-     *  a SEPARATE field: it must never be concatenated into `text`. Populated on
-     *  BOTH providers (Anthropic thinking blocks, OpenAI reasoning summary and
-     *  reasoning text deltas). It used to be Anthropic-only, which meant the field
-     *  read as "the model's thinking" on one provider and as "this model did not
-     *  think" on the other, and every consumer that did not branch on `provider`
-     *  drew the wrong thing. Absorbing exactly that branch is what this module is
-     *  for, so the field is filled rather than renamed. */
-    thinkingText: string;
-    /** Tools reached for, in order of appearance. */
-    toolCalls: SseToolCall[];
-    /** Convenience projection of toolCalls, same order, duplicates kept. */
-    toolNames: string[];
-    /** Anthropic stop_reason ('end_turn' | 'tool_use' | 'max_tokens' | ...), or for
-     *  OpenAI the terminal Response's status, or its incomplete_details.reason when
-     *  it stopped short ('max_output_tokens'). null until the stream says. */
-    stopReason: string | null;
-    /** A terminal event ARRIVED. False means the stream was cut and whatever is
-     *  here is partial: do not present it as a finished answer.
-     *
-     *  THIS IS NOT THE FLAG TO STORE BY. It answers "is anything more coming?", not
-     *  "is this the whole answer?" - see `answerComplete`. */
-    complete: boolean;
-    /** The terminal event that arrived means the answer FINISHED, not that it DIED.
-     *
-     *  True on message_stop, response.completed and response.incomplete; false while
-     *  the stream is still running, false when it was cut, and false when it ended
-     *  on an `error` frame, on response.failed, or on a terminal Response carrying
-     *  an error payload.
-     *
-     *  THE FAILURE THIS FIELD EXISTS FOR. An `error` frame sets `terminalEvent`, so
-     *  `complete` goes true while the text is only what arrived before the error. A
-     *  caller that finalizes on `complete` therefore writes that truncation into the
-     *  turn's permanent history AND releases the chunks it was assembled from, which
-     *  is the one loss in this feature that cannot be undone. Every keep/store gate
-     *  reads THIS field; `complete` is for deciding whether to keep waiting. Bytes
-     *  that were never SSE at all reach neither: see `unframed`, where it is the
-     *  polling row's status and not the parse that says the response finished. */
-    answerComplete: boolean;
-    /** The exact terminal event: 'message_stop', 'response.completed',
-     *  'response.incomplete', 'response.failed', 'error'. null while running. */
-    terminalEvent: string | null;
-    /** The stream ended in a provider error. */
-    errored: boolean;
-    /** The provider's error payload, in the shape isErrorResponseBody() detects. */
-    error: any;
-    /** Frames that could not be parsed, and tool-argument JSON that would not
-     *  parse at content_block_stop. Diagnostics: both are zero on a healthy turn. */
-    malformedFrames: number;
-    malformedToolJson: number;
-    /** Bytes were relayed, end() was called, and NOT ONE of them was SSE framing:
-     *  no `data:`, no `event:`, not even a comment. The destination answered with a
-     *  plain body instead of an event stream. This is NOT malformedFrames: there
-     *  were no frames to mangle. Nothing is lost, `unframedText` is the bytes and
-     *  finalBody() is the parsed document when they are JSON, so the caller can
-     *  either render them through its buffered path or surface a real error.
-     *  `complete` stays false here because no terminal EVENT arrived and none ever
-     *  will: on an unframed body it is the polling row's own status, not the bytes,
-     *  that says whether the response finished. */
-    unframed: boolean;
-    /** The relayed bytes verbatim when `unframed`, else null. */
-    unframedText: string | null;
-    /** Highest chunk seq accepted, for the caller's `since` cursor. 0 = none. */
-    lastSeq: number;
-}
-interface SseParser {
-    /** Feed raw bytes. Any prefix of a frame is held until the rest arrives. */
-    feed(text: string): void;
-    /** Feed csr-poll's `chunks` array. Chunks at or below the highest seq already
-     *  accepted are DROPPED, so a re-poll from a stale `since` cannot double-append
-     *  the same bytes into the answer. */
-    feedChunks(chunks: SseChunk[] | null | undefined): void;
-    /** No more bytes are coming. Flushes a final frame that arrived without its
-     *  terminating blank line. Does NOT mark the stream complete: only a terminal
-     *  event does that. It IS what decides `unframed`, because up to this call
-     *  "no framing seen yet" and "the first frame has not finished arriving" are
-     *  the same state, so a caller that never calls end() never learns the bytes
-     *  were not SSE. */
-    end(): void;
-    snapshot(): SseSnapshot;
-    /** The assembled provider body, byte equivalent to a buffered response, or
-     *  null when nothing has been assembled. See buildBody() for the two rules:
-     *  one about errors, one about bytes that were never SSE. */
-    finalBody(): any;
-}
-/** One Claude text block: its place among the answer's content blocks, and its text. */
-type ClaudeTextPart = {
-    at: number;
-    text: string;
-};
-/**
- * Claude's text blocks as one answer, shared by the live stream (currentText) and the
- * settled body (requests.ts extractClaudeText) so the two cannot drift.
- *
- * Blocks that FOLLOW EACH OTHER DIRECTLY are one running text: Claude splits a cited
- * answer (web_search always cites, web_fetch when asked) at every citation, in the
- * middle of a sentence, so nothing goes between them. Where a tool block stood between
- * two text blocks (a gap in `at`) they are separate passages, joined with a line break.
- */
-declare function joinClaudeText(parts: ClaudeTextPart[]): string;
-declare function createSseParser(): SseParser;
-
-/**
- * The progress line under a waiting chat turn: "Searching your files for "oil leak"...".
- *
- * A turn takes about 20 s, and until its first word of answer arrives the bubble
- * used to show nothing but a dot trail. The stream already says what the model is
- * doing (which tool, with what input, whether it answered), so this turns that into
- * one sentence. Both clients render the sentence and nothing else, so they cannot
- * describe the same moment differently.
- *
- * HOW THE SENTENCE IS PICKED
- *   - The step comes from the latest stream snapshot (noteChatActivity, called by
- *     the session on every live paint): thinking (no tool yet), a tool running,
- *     between tools (the last one answered, the model is deciding), or writing.
- *   - Each step has a short list of sentences. The list advances every
- *     ROTATE_MS while the step lasts and loops after its end, so a slow search
- *     or a long first think reads as progress instead of a frozen label.
- *   - A turn with no stream yet (before the first chunk, or a client that does not
- *     stream) is "thinking", timed from when the bubble was first asked about.
- *
- * The trailing dots are NOT part of the sentence: each client draws its own
- * animated dot trail after it (.bq-loader), so they keep moving even when nothing
- * new arrives for a while.
- *
- * Render-only, DOM-free and framework-free like the rest of the engine. Nothing
- * here reads or writes chat state; the two maps below are display memory only and
- * forget entries on their own.
- */
-
-/** How long one sentence stays before the next one in its list. */
-declare const CHAT_ACTIVITY_ROTATE_MS = 4000;
-type ChatActivityStep = 'thinking' | 'tool' | 'between' | 'writing';
-interface ChatActivity {
-    step: ChatActivityStep;
-    /** The running tool's name ('tool' step only). */
-    tool?: string;
-    /** The running tool's input, parsed, when it has arrived ('tool' step only). */
-    input?: any;
-    /** Wall-clock ms when this step began. */
-    since: number;
-    /** Identifies the step, so a repeat snapshot of the same step keeps `since`. */
-    key: string;
-}
-/**
- * Record what a streaming turn is doing now. Called by the session with every
- * snapshot it paints; cheap, and a repeat of the same step keeps its start time
- * (only a newly arrived input is taken).
- */
-declare function noteChatActivity(serverItemId: string, snap: SseSnapshot | null | undefined, now?: number): void;
-/** The recorded activity for a bubble, by its server item id. */
-declare function chatActivityOf(msg: any): ChatActivity | null;
-/**
- * The sentence for a waiting assistant bubble right now, WITHOUT trailing dots.
- * Call it again about once a second to rotate; `lang` is a BCP 47 tag such as
- * navigator.language ("ko-KR" picks Korean, anything else English).
- */
-declare function chatActivityLine(msg: any, now?: number, lang?: string): string;
-
-/**
  * ChatSession host adapter + state types.
  *
  * ChatSession is DOM-free and Vue-free; the consumer (bunnyquery widget or the
@@ -3701,6 +3375,845 @@ interface ChatHost {
     /** Enable/disable composer controls during an upload batch. */
     updateComposerControls(): void;
 }
+
+/**
+ * Background file-indexing turns, collapsed into ONE row per file.
+ *
+ * A single upload can produce many chat turns: the first "Indexing: <file>" pass
+ * plus up to MAX_INDEXING_RESUME_PASSES CONTINUE passes, each with its own
+ * request AND response bubble. Rendered flat, that reads as the same task
+ * repeating forever, and any real question the user asks in between gets buried.
+ *
+ * buildChatDisplayList turns the flat message array into a DISPLAY list in which
+ * every message belonging to one run of one file (however far apart the passes
+ * sit, and whatever else is interleaved between them) is represented by a single
+ * group entry, rendered at the position of that run's FIRST loaded pass.
+ *
+ * First, not newest. The message array is ordered by request CREATION time, and
+ * a run's later passes are created one at a time as the previous one resolves —
+ * by the client for the paged text path, and by the WORKER itself for the
+ * rendered-page (PDF) path, which the client only learns about on its next
+ * first-page history fetch. So a pass is routinely created minutes after the
+ * upload, on a queue that runs in parallel with the foreground chat. Anchoring
+ * at the newest pass meant one such late pass dragged the whole run — every
+ * earlier pass with it — below any question the user had asked in the meantime,
+ * and made a run that had visibly finished before the question render after it.
+ * Anchoring at the first pass puts the row where the run actually began, which
+ * is a position no later pass can change:
+ *   - a new pass never relocates the row, so nothing under the reader shifts;
+ *   - a question asked after the upload always renders below the row, which is
+ *     the order it happened in.
+ * The cost is that a long-running index does not follow the conversation to the
+ * bottom: once the user has chatted past the upload, the spinner and the Stop
+ * button sit above their newest turns. That is a scroll away, and the row no
+ * longer lies about when the work started.
+ *
+ * Paging older history is the one thing that CAN move the row: an older page
+ * carrying earlier passes of a run already on screen moves it up into that page.
+ * That happens at most once per run, only for a run whose start was never
+ * loaded (`mayHaveOlder`), and it is the same event that already re-derives
+ * `runKey` — so the view treats it as a new row either way.
+ *
+ * One row per FILE, not per run. A file indexed and later indexed again (a
+ * re-upload, an explicit Reindex, a retry after a failure) has several RUNS in
+ * the transcript, each opened by its own "A new file has just been uploaded"
+ * pass. They are attributed as separate groups (mixing their passes would let an
+ * old failure be painted over by a new success, or a new run inherit an old
+ * stop), but only the NEWEST run of a file is rendered once the older ones have
+ * settled. Two green "Indexed" rows for one file read as a duplicate, not as
+ * history, and a superseded run's verdict is not the file's state. An older run
+ * that is still working stays visible until it settles, so a double dispatch is
+ * never hidden while both chains are live and its Stop button stays reachable.
+ *
+ * The group deliberately reports no authoritative pass TOTAL. History is paged
+ * newest-first, so any total computed from loaded messages is a lower bound that
+ * a later scroll-up would contradict. It reports STATE (indexing / indexed /
+ * failed), how many passes are currently loaded, and `mayHaveOlder` when the
+ * file's first pass is not among them.
+ *
+ * For the same reason it also reports NOT KNOWING. A run whose start is still
+ * being paged in, and a worker-driven run whose queue state has not been asked
+ * for yet, are both rows whose state is a moving target — and on a chatbox that
+ * was just opened, that is most of them. `resolving` marks those, so the view can
+ * say which wait it is waiting on rather than committing to "indexing" or
+ * "indexed" on a fraction of the evidence.
+ *
+ * Pure and view-agnostic: agent.vue and the BunnyQuery widget both render from
+ * this, so the two stay identical.
+ */
+
+type IndexingGroupStatus = 'active' | 'done' | 'error' | 'cancelled';
+type IndexingGroup = {
+    /** The FILE this row is about: storage path when known (a file can be
+     *  re-uploaded under a name that already exists elsewhere), else name. Shared
+     *  by every run of that file, and what ChatSession.cancelIndexingGroup and
+     *  _indexKeyOf match on — never use it as a render key.
+     *
+     *  It IS the key for persistent view state, above all the expansion state. That
+     *  used to be keyed by runKey, which is renamed the moment a run's true first
+     *  pass loads (see below) — so a row the user had opened silently closed itself
+     *  mid-indexing, every time a pass arrived ahead of the earlier ones. This never
+     *  changes for the life of a file. The cost is that two runs OF THE SAME FILE
+     *  (an index and a later re-index) open and close together, which is a fair
+     *  reading of "show me this file's steps" and is not a state the user can be
+     *  surprised out of. */
+    key: string;
+    /** Identity of this ROW: one indexing RUN of that file. A file indexed on
+     *  Monday and re-indexed on Wednesday is two runs, and merging them into one
+     *  group claimed Monday's passes for Wednesday and let Monday's failure be
+     *  overwritten by Wednesday's success. They stay separate groups; what the
+     *  view gets is only the newest of them once the rest have settled (see the
+     *  file docstring). Named after the run's FIRST loaded pass (see where it is
+     *  assigned below), so passes appended to the run and other runs appearing on
+     *  either side of it never rename a row already on screen.
+     *
+     *  This is the RENDER key, and only that. It is renamed when the run's true
+     *  first pass finally loads — routine while a worker-driven chain is running,
+     *  since a pass adopted from the queue can reach the client before the earlier
+     *  ones are paged in — and a rename is exactly right for a DOM key (the row did
+     *  change identity) but wrong for anything the USER set. Key that on `key`. */
+    runKey: string;
+    name: string;
+    path?: string;
+    mime?: string;
+    size?: number;
+    /** True when any loaded pass was a re-index of an already-stored file. */
+    isReindex: boolean;
+    /** Every message of this file, in chat order, with its index in the source
+     *  array (so cancel/typewriter paths keep addressing the real message). */
+    members: {
+        msg: ChatMessage;
+        index: number;
+    }[];
+    /** Indexing passes LOADED (request bubbles), never a server-side total. */
+    passCount: number;
+    status: IndexingGroupStatus;
+    /** Server item ids of the passes that are still queued/running, so the row can
+     *  offer a stop button (ChatSession.cancelIndexingGroup cancels each). Empty
+     *  when nothing is cancellable — a finished file, or a live pass whose server
+     *  id has not come back yet. */
+    cancellableIds: string[];
+    /** This row is in the middle of stopping: a cancel request is in flight for one
+     *  of its passes, or the user stopped the run and a pass is still running. Both
+     *  mean the same thing to a view — the Stop has been spent, so the button reads
+     *  "Stopping..." and is not offered again. */
+    cancelling: boolean;
+    /** The user stopped this run.
+     *
+     *  NOT the same as `status === 'cancelled'`, and the difference is the whole
+     *  reason it exists: a stop landing on a pass that is already RUNNING cannot
+     *  un-run it, so the row stays `active` until that pass settles. `status` then
+     *  describes the work (something is still running) and this describes the user's
+     *  decision (no more of it will be started). */
+    stopped: boolean;
+    /** Why the last cancel attempt failed (e.g. the pass had already finished). */
+    cancelError?: string;
+    /** The file's first pass is not among the loaded messages, so earlier passes
+     *  exist in history that has not been paged in yet. */
+    mayHaveOlder: boolean;
+    /** Position in the source array this collapsed row renders at: the index of
+     *  the run's FIRST loaded pass (see the file docstring for why not the last). */
+    anchorIndex: number;
+    /** Identity of the turn at `anchorIndex` — its server item id, or its local id
+     *  while it has none, or `''` when it has neither. The views stamp this on the
+     *  row (`data-row-pos`) so the scroll anchor can tell a row that RELOCATED (an
+     *  older page moved the run's start) from one that merely gained a pass. They
+     *  must not re-derive it from `members`: which member the row renders at is
+     *  this module's decision, and the two silently disagreed once already. */
+    anchorId: string;
+    /** `members` minus the turns an EXPANDED row should not show: every CONTINUE
+     *  request, and the running pass's empty placeholder.
+     *
+     *  A continuation's request bubble says "Indexing (continuing) <file>" and
+     *  nothing else — it repeats the row's own header once per pass, so a long file
+     *  read as the same line over and over with the actual findings buried between
+     *  them. The pass is still represented, by its RESPONSE. The placeholder goes
+     *  for a different reason: the row now carries one loader of its own for as long
+     *  as work remains, and two spinners in one open row is noise.
+     *
+     *  Additive. `members` is untouched and is still what every count, status,
+     *  cancel and anchor decision reads — several of them are only correct on the
+     *  full list (a `mayHaveOlder` run's members[0] IS a continuation). */
+    visibleMembers: {
+        msg: ChatMessage;
+        index: number;
+    }[];
+    /** Who advances this file's chain, which decides what can confirm it is over:
+     *  'single' one pass and done; 'client' this client dispatches each CONTINUE
+     *  pass and stops on the model's completion marker; 'worker' the server advances
+     *  the loop off the renderer's page count and the client is only a spectator. */
+    driver: 'single' | 'client' | 'worker';
+    /** Positively established that no further indexing work will happen for this
+     *  run. NOT "the file was fully read" — a cap-out, a failure and a stop are all
+     *  finished, and the row's own status says which.
+     *
+     *  False means "not established", which includes "still running" AND "we have
+     *  not been able to find out". The view shows a loader for both, deliberately:
+     *  the alternative default is the failure this exists to prevent, a row that
+     *  reads "Indexed" between two passes of a file still being read. */
+    finished: boolean;
+    /** This row cannot honestly claim a state yet, because something it is derived
+     *  FROM is still being fetched. Both `status` and `finished` are read off the
+     *  passes that happen to be LOADED, and on a freshly opened chatbox that is a
+     *  moving target: history pages newest-first, so a long run arrives as a tail
+     *  of CONTINUE passes while its beginning is still being paged in. The row was
+     *  picking a side through that window — a spinner reading "Indexing" for a file
+     *  that finished last week, or a green "Indexed" for one still being read — and
+     *  both are verdicts drawn from a fraction of the run.
+     *
+     *  Only ever set from status 'done'. A loaded pending pass PROVES the run is
+     *  live, and an error or a stop is the newest pass's own outcome, which
+     *  newest-first paging always has in hand — none of those is a guess, and
+     *  hiding any of them behind a loader would lose something the user needs.
+     *
+     *  For the 'history' reason this means "a fetch is IN FLIGHT", not "the picture
+     *  is incomplete". Older history is paged in by explicit triggers only (the
+     *  viewport fill, the user scrolling to the top) and nothing auto-fetches on a
+     *  row's behalf, so a run whose start is still unloaded once the paging stops
+     *  has to go back to reporting what it does know — `mayHaveOlder` and the `+` on
+     *  the pass count carry the rest. A "loading..." that never ends is the same lie
+     *  pointing the other way.
+     *
+     *  The 'status' reason is weaker on purpose: "the queue has not answered", which
+     *  a permanently failing query never resolves. That is deliberate, because it is
+     *  the SAME question as what the row should say when it cannot find out, and
+     *  every alternative is worse: a grey clock reading "checking" claims less than
+     *  the yellow spinner reading "Indexing" that it replaced. It also self-heals in
+     *  practice — the answer is re-sought on every first-page history load and every
+     *  settling pass — and gating it on an in-flight query instead would mean
+     *  threading a second liveness flag through a retry ladder with nine exit
+     *  points, i.e. trading this for a flag that can stick in the other direction. */
+    resolving: boolean;
+    /** Which wait, so the row can name it instead of just spinning. 'history':
+     *  older pages are being fetched and this run's first pass is not among the
+     *  loaded ones. 'status': the queue has not yet said whether this file is still
+     *  being worked on, which is the only thing that can end a worker-driven run. */
+    resolvingReason?: 'history' | 'status';
+    /** Synthesized from a durable run:: record: none of the run's passes are
+     *  among the loaded messages (bg history still deferred, or the run is older
+     *  than the paging cap). Header-and-status only — members/visibleMembers are
+     *  empty and there is nothing to cancel; the row is replaced by the real
+     *  group the moment actual passes load (same `key`, so expansion state
+     *  carries over). */
+    stub?: boolean;
+    /** The run:: record's stored error text, for a stub row's meta line. */
+    stubError?: string;
+    /** Why the run failed, in the worker's own words, for the line under a failed row
+     *  (a DRM-protected file, a damaged one...). Loaded rows take it from the failed
+     *  pass's error bubble, falling back to this run's run:: record; a stub takes it
+     *  from its record. Read only while status is 'error'. */
+    errorReason?: string;
+    /** A run:: row that is live with no pass running yet: waiting in the queue. */
+    queued?: boolean;
+    /** How long the file took to index (ms), from the run:: record's `started` to its
+     *  `finished`. Set only when the record is 'done' and describes THIS run (a stub, or
+     *  the newest run of a file whose loaded passes fall inside the record's span; there
+     *  the first pass's server time stands in for a `started` it disagrees with). Read
+     *  it through indexGroupDurationLabel, which also holds it back from any row that is
+     *  not a finished 'done'. */
+    durationMs?: number;
+    /** When the run started (ms), from its run:: record: the time the row is placed by. */
+    placedAt?: number;
+    /** This run LINKED the file to an already indexed file with the same content (one
+     *  shared index for identical files, identical.ts): no AI ran and the file has no
+     *  rows or pages of its own. `original` is the original's storage path when the run::
+     *  record named it, else the file name the linked pass's answer gave; `ms` how long
+     *  the link took. Read it through indexGroupLinkedLabel. */
+    linked?: {
+        original: string;
+        ms?: number;
+    };
+    /** The run finished but could not read all of the file (its run:: record says what is
+     *  missing). Read it through indexGroupMissingText. */
+    missing?: MissingContent;
+};
+/** What a finished run could not read, from its run:: (or done::) record: the file is searchable
+ *  but INCOMPLETE. Written by the worker when a run reaches the end of the file with windows it
+ *  had to give up on (an AI provider that will not answer about copyrighted pages...). */
+type MissingContent = {
+    /** [first, last] page ranges, 1-based. */
+    ranges: [number, number][];
+    /** How many pages that is (the ranges may be cut short, this is not). */
+    pages: number;
+    /** Parts with no page number: a stretch of text, some rows, a piece of a recording. */
+    parts: number;
+    /** The AI provider's own words, when it gave any. */
+    reason?: string;
+};
+/** The missing content a record's `data` describes, or undefined for a whole file. */
+declare function missingContentOf(data?: any): MissingContent | undefined;
+/** "Missing pages 5-6, 20 (3 pages). The AI provider answered: ..." */
+declare function missingContentText(m?: MissingContent | null): string;
+type DisplayEntry = {
+    kind: 'message';
+    msg: ChatMessage;
+    index: number;
+} | {
+    kind: 'indexing';
+    group: IndexingGroup;
+    index: number;
+};
+type BuildDisplayListOptions = {
+    /** True while older history remains unpaged, which is what makes a group
+     *  with no first pass genuinely incomplete rather than merely odd. */
+    hasMoreHistory?: boolean;
+    /** An OLDER-history fetch is in flight right now — a single page, or the whole
+     *  viewport-fill loop (createHistoryFiller's onRunningChange, which spans the
+     *  pages between which a per-request flag keeps dropping to false).
+     *
+     *  Older specifically. A first-page refresh cannot bring in a run's earlier
+     *  passes, so counting it here would flip every incomplete row to "still
+     *  loading" for the length of a poll that could never have answered it. */
+    loadingOlderHistory?: boolean;
+    /** Files the SERVER still has unresolved indexing work for, keyed exactly like
+     *  IndexingGroup.key (ChatSession.getLiveIndexState). */
+    liveIndexKeys?: {
+        [fileKey: string]: boolean;
+    };
+    /** Whether `liveIndexKeys` has been answered at least once for this chat. False
+     *  is "we do not know", and a worker-driven run stays unfinished on it. */
+    liveIndexChecked?: boolean;
+    /** Files of liveIndexKeys with a pass RUNNING (same keys). A live run:: row whose file
+     *  is missing here has only waiting passes and is marked `queued`. Absent: unknown, and
+     *  no row is marked. */
+    liveIndexRunningKeys?: {
+        [fileKey: string]: boolean;
+    };
+    /** The running half of the queue look is complete (liveIndexRunningChecked). With the
+     *  pending half cut off (liveIndexChecked false), a file whose run:: record is still
+     *  'working' and that is not running is waiting: its row says "Queued" instead of
+     *  "Fetching status" until the queue is small enough to list whole. */
+    liveIndexRunningChecked?: boolean;
+    /** Files carrying the durable done:: completion marker (one prefix sweep),
+     *  keyed like IndexingGroup.key (storage path; the bare-name fallback keys
+     *  of very old prompts simply never match — they keep the queue inference).
+     *  A marker is PROOF the file was read to the end: it settles a worker-run
+     *  green without waiting for the queue answer, and it is never withheld by
+     *  the resolving logic. A live queue hit still outranks it (a re-index in
+     *  flight whose marker-cascade delete lagged). */
+    doneKeys?: {
+        [fileKey: string]: boolean;
+    };
+    /** Server item ids of passes that were on a row when the user STOPPED it
+     *  (ChatSession.state.stoppedIndexIds). A run holding any of them is a run the
+     *  user stopped — see the status derivation for why a stop usually leaves no
+     *  other trace in the messages. Ids rather than a file key on purpose: they name
+     *  one RUN, so a later re-index of the same file cannot inherit the stop. */
+    stoppedIndexIds?: {
+        [serverItemId: string]: boolean;
+    };
+    /** Whether the WORKER drives the windowed text/grid loop (chatEngineConfig's
+     *  windowedIndexing). Passed in rather than read from config so this stays a
+     *  pure function of its inputs and can be exercised for both settings. */
+    windowedIndexing?: boolean;
+    /** Durable run:: records, keyed by STORAGE PATH (the consumer's marker
+     *  sweep). Each key with no real group in the loaded messages gets a
+     *  synthesized header-only row (see IndexingGroup.stub), placed by its
+     *  `started` timestamp. A real group for the same file — matched by key,
+     *  path, or name — always suppresses the stub: loaded passes are evidence,
+     *  the record is only a summary. */
+    runStubs?: {
+        [storagePath: string]: RunStubInfo;
+    };
+    /** The platform whose chat this list is for. run:: records are per-FILE,
+     *  but a chat is per (project, platform): a run started under Claude has
+     *  its passes in the Claude conversation and is invisible to the
+     *  OpenAI-scoped queue probe, so its stub could never be covered and never
+     *  be confirmed — it just sat there, in a chat it did not belong to.
+     *  Records minted before this was stamped carry no platform and are shown
+     *  in both, which keeps the leak to the historical set. */
+    stubPlatform?: AiPlatformName;
+    /** The chat's clear-history horizon (ms epoch). Run records are service-
+     *  wide and know nothing about a cleared chat, so without this every
+     *  "Clear chat history" resurrects one row per indexed file. A stub whose
+     *  run ended (or, unfinished, began) at or before this moment is dropped —
+     *  unless the queue says the file is live RIGHT NOW, which no horizon can
+     *  make untrue. */
+    stubClearedAt?: number;
+    /** Finished runs come with their part of the chat: while older history is not loaded
+     *  (hasMoreHistory), a run:: row that started and ended before the oldest loaded message
+     *  is left out, and appears with the page it belongs to. Without this every file ever
+     *  indexed piles up above the oldest loaded message. A run still working, one with no
+     *  time, and a chat with no message loaded are never held back. Off by default. */
+    stubsWithHistory?: boolean;
+    /** Clock injection for tests; defaults to Date.now(). Only run-stub
+     *  staleness reads it. */
+    now?: number;
+};
+/** The display-relevant fields of a run:: record (see requests.ts
+ *  runIndexUniqueId for the record's contract). */
+type RunStubInfo = {
+    status: 'working' | 'done' | 'error' | 'cancelled';
+    filename?: string;
+    started?: number;
+    finished?: number;
+    error?: string;
+    /** Chat that owns this run. Absent on records minted before it was
+     *  stamped; see BuildDisplayListOptions.stubPlatform. */
+    platform?: AiPlatformName;
+    /** The run linked the file to an identical file's index (identical.ts): the record's
+     *  `linked: true` and the original's storage path (`alias_of`). */
+    linked?: boolean;
+    alias_of?: string;
+    /** What the finished run could not read (missingContentOf). */
+    missing?: MissingContent;
+    /** How long the link itself took on the server (ms); the record's started..finished
+     *  span also holds the time the pass waited in the queue, so it is not used. */
+    link_ms?: number;
+};
+/** A 'working' run record older than this with no live-queue confirmation is
+ *  treated as unknown rather than live: a chain that died without reaching any
+ *  error path leaves 'working' dangling, and a row must not spin forever on a
+ *  claim nothing can end. */
+declare const RUN_RECORD_WORKING_STALE_MS: number;
+declare function parseIndexingLabel(content: string): {
+    name: string;
+    path?: string;
+    continued: boolean;
+    isReindex: boolean;
+} | null;
+/** A 'done' run:: record's span in ms (`finished - started`), or undefined when the
+ *  record is not 'done' or either stamp is missing, non-finite, or out of order. The
+ *  files page reads the same records, so it uses this too. */
+declare function runRecordDurationMs(rec?: {
+    status?: string;
+    started?: number;
+    finished?: number;
+} | null): number | undefined;
+/**
+ * The time a row's file took to index ("12 min 5 s"), or '' when the row should not
+ * say one: only a finished, settled 'done' row with a duration from its own run::
+ * record. Active, queued, error and cancelled rows get nothing. Shared so agent.vue
+ * and the widget print the same text in the same place.
+ */
+declare function indexGroupDurationLabel(group?: IndexingGroup | null): string;
+/**
+ * A linked copy's row line ("Same content as A.tif: linked in 0.4 s, no AI used"), or ''
+ * for any other row. Shared so agent.vue and the widget print the same text in the same
+ * place (they show it instead of the pass count and duration).
+ */
+declare function indexGroupLinkedLabel(group?: IndexingGroup | null): string;
+/** What an INCOMPLETE row's file is missing ("Missing pages 5-6."), or '' for any other row.
+ *  Shared so agent.vue and the widget agree on which rows are incomplete. */
+declare function indexGroupMissingText(group?: IndexingGroup | null): string;
+declare function buildChatDisplayList(messages: ChatMessage[], opts?: BuildDisplayListOptions): DisplayEntry[];
+
+/** Records per page. Up to four per file, so a page is 100 files or more. Deliberately not the
+ *  1000 the project-wide sweeps use: skapi-js keys its cursors by the request, and an equal
+ *  request would reset the cursor of a sweep under way on another page. */
+declare const INDEX_RUN_PAGE_LIMIT = 400;
+/** Indexing rows shown when the chat opens, and added by each scroll to the top. */
+declare const INDEX_ROWS_STEP = 30;
+/** Files re-read by id in one recheck. */
+declare const INDEX_RUN_RECHECK_MAX = 20;
+/** A run:: record as the chat reads it; `owner` is the record's author. */
+type IndexRunInfo = RunStubInfo & {
+    owner?: string;
+};
+/** The storage path and fields of a run:: record, or null when it is not one. */
+declare function indexRunOf(rec: any): {
+    path: string;
+    info: IndexRunInfo;
+} | null;
+type IndexRunReader = {
+    /** Storage path -> newest run record, of what was read so far. */
+    runs: {
+        [path: string]: IndexRunInfo;
+    };
+    /** Storage paths with a done:: marker, of what was read so far. */
+    done: {
+        [path: string]: boolean;
+    };
+    /** At least one page was read. */
+    loaded: boolean;
+    /** The table was read to its end: only then does a missing file mean "no record". */
+    whole: boolean;
+    /** Everything newer than this (ms) was read. 0 once `whole`. */
+    readTo: number;
+    /** Counts up with every page read. */
+    reads: number;
+    /** First call: the newest page. Later: that part of the table again, as far as it was read. */
+    refresh: () => Promise<void>;
+    /** One older page (the newest one when nothing could be read yet). */
+    older: () => Promise<void>;
+    /** Read these files' run records again (at most INDEX_RUN_RECHECK_MAX, the ones not
+     *  looked at for longest first). A file never read before is added only when it is newer
+     *  than readTo: an older one comes with its page. */
+    recheck: (paths: string[]) => Promise<void>;
+    /** This client just wrote a run record: show it without asking. */
+    note: (path: string, patch: Partial<IndexRunInfo> & {
+        status: IndexRunInfo['status'];
+    }) => void;
+};
+declare function createIndexRunReader(io: {
+    /** One page of the __INDEXING__ table, newest first, after `startKey` (undefined: the first).
+     *  Pass `limit: INDEX_RUN_PAGE_LIMIT` and the cursor as startKey, never fetchMore. */
+    readPage: (startKey: any) => Promise<any>;
+    /** One file's run:: record, null when it has none. Rejects when it could not be read. */
+    readRun: (path: string) => Promise<any | null>;
+}): IndexRunReader;
+/**
+ * Index of the first entry to draw. `start` is the window's oldest time (null or 0: the whole
+ * list). The cut falls on an indexing row, so a chat with none is never cut, and what is held
+ * back is always one piece at the top: nothing goes missing between two rows on screen.
+ */
+declare function chatWindowCut(entries: DisplayEntry[], start: number | null): number;
+/**
+ * The window's next, older start: `step` more indexing rows than now, never past what was read
+ * (`readTo`) and never past the oldest loaded chat message (`chatFrom`, 0 when the conversation
+ * is loaded to its beginning), so rows and messages always arrive in their order. The same
+ * value as `start` back means there is nothing more to show until a page is read. `start` null:
+ * the first window. 0: everything.
+ */
+declare function olderChatWindow(entries: DisplayEntry[], opts: {
+    start: number | null;
+    readTo: number;
+    chatFrom?: number;
+    step?: number;
+}): number;
+/** Time of the oldest loaded message of the conversation (0: none has one). */
+declare function oldestChatTime(messages: any[]): number;
+
+/**
+ * The `ai_agent` service option, parsed and serialized in ONE place.
+ *
+ * Stored on the skapi service record as up to three '#'-delimited segments:
+ *
+ *   none                                  AI chat disabled
+ *   claude                                platform chosen, no model saved yet
+ *   claude#claude-sonnet-4-6              platform + model
+ *   claude#claude-sonnet-4-6#400000       platform + model + context-window override
+ *
+ * The third segment is new and optional, so every value written before it
+ * existed parses unchanged with `contextWindow: null`. Nothing writes a third
+ * segment without a model, because the window is meaningless without one.
+ *
+ * This lived as four separate copies (agent.vue, dbfile.vue, service.vue, and
+ * the widget's index.js), which is how the format drifts. New callers should
+ * import from here rather than re-deriving the split.
+ */
+
+type AiAgentPlatform = AiPlatformName | null;
+type ParsedAiAgent = {
+    /** null when unset or explicitly 'none'. */
+    platform: AiAgentPlatform;
+    /** '' when no model has been saved. */
+    model: string;
+    /** Per-project context-window override in tokens, or null to use the model's. */
+    contextWindow: number | null;
+    /** True when a real platform is configured (i.e. not unset and not 'none'). */
+    hasPlatform: boolean;
+};
+declare function parseAiAgentValue(value: string | null | undefined): ParsedAiAgent;
+declare function buildAiAgentValue(platform: string | null | undefined, model?: string | null, contextWindow?: number | null): string;
+
+/**
+ * Streamed-turn parser: raw provider SSE bytes in, live answer text + the body a
+ * buffered call would have returned out.
+ *
+ * WHY THIS FILE EXISTS, AND WHY IT IS HERE AND NOT IN SKAPI.
+ * skapi's forwardRequest is a byte relay. On a streamed turn the worker reads
+ * the destination's response incrementally and appends the raw bytes to a chunk
+ * table; it settles the polling row with STATUS ONLY, no body, because the content
+ * lives in the chunks. skapi therefore does not know that Anthropic or OpenAI
+ * exist, has no dialect list, and parses nothing. BunnyQuery is the party that
+ * knows which destination it dialled, so BunnyQuery is the party that parses, and
+ * this module is the whole of that knowledge.
+ *
+ * WHAT ARRIVES. csr-poll hands back `chunks: [{seq, txt}]` (ascending, seq starts
+ * at 1) plus `last_seq` to send back as the next `since`. A chunk is whatever the
+ * worker's flush happened to contain: it flushes on a byte cap or a time interval,
+ * so a chunk boundary lands wherever the socket broke, which is routinely in the
+ * MIDDLE of an SSE frame. Half a frame is not data, so every partial is held in a
+ * buffer until the rest arrives, and nothing is ever emitted from an incomplete
+ * frame. That is what makes this a stateful object fed chunks rather than a
+ * function over a whole transcript.
+ *
+ * REPLAY SAFETY. The parser is a pure function of the chunk SEQUENCE, so a reload
+ * or a second tab that starts at seq 1 of a stream it did not initiate rebuilds
+ * the identical state. Nothing here depends on having dispatched the request.
+ *
+ * THE TWO OUTPUTS, AND WHY BOTH ARE NEEDED.
+ *   text        the assistant's answer ONLY, for rendering as it arrives. Not tool
+ *               arguments, not thinking. Concatenating every delta into one string
+ *               is how a half serialised tool call ends up in the middle of a
+ *               user's sentence.
+ *   finalBody() the assembled provider body, byte equivalent to the buffered
+ *               response, so extractClaudeText / extractOpenAIText (requests.ts)
+ *               produce the identical string whether the turn was read live or
+ *               re-read from history later.
+ *
+ * THE BUG THIS IS SHAPED AROUND. extractClaudeText joins TEXT BLOCKS with '\n':
+ *
+ *     content.filter(b => b.type === 'text').map(b => b.text).join('\n')
+ *
+ * A server-tool turn has text at content index 0, the tool call at 1, its result
+ * at 2, and text again at 3. Accumulate every text_delta into one string and those
+ * two paragraphs fuse with no separator, so the answer the user watched arrive and
+ * the same turn re-read from history are different strings. Blocks are therefore
+ * keyed BY INDEX and never merged, and `text` is the join of the text blocks in
+ * index order, which is exactly the extractor's rule and not an approximation of
+ * it. See tests/sse-stream.cjs, "four separate blocks".
+ *
+ * NEVER THROWS FROM feed(). Chunks arrive on a poll tick, inside a timer the
+ * consumer cannot reasonably wrap; a parse error there would take the whole poll
+ * down over one malformed frame. Frames that cannot be understood are counted
+ * (`malformedFrames`) and skipped.
+ *
+ * HONEST TERMINATION, AND WHY IT TAKES TWO FLAGS. `complete` means a terminal event
+ * actually arrived. A stream that was cut (deadline, cancelled row, a worker crash
+ * after some chunks landed) reports complete:false, and the caller must not present
+ * it as a finished answer. A partial answer the reader can see beats an empty turn,
+ * but only if it is labelled as partial.
+ *
+ * That flag alone used to be read as "the answer is whole", and it is not the same
+ * claim. An `error` frame IS a terminal event: the provider said the stream is over
+ * and nothing more is coming. But the text in hand is only whatever arrived before
+ * the error, so the answer is TRUNCATED and the stream is FINISHED at the same
+ * time. A caller whose finalize gate read `complete` therefore stored the
+ * truncation as the turn's permanent history and, because finalize is also the only
+ * way to release chunks, deleted the only copy of the bytes in the same call - for
+ * a turn the provider had explicitly told it went wrong. So the two claims are two
+ * fields:
+ *
+ *   complete        a terminal event arrived. Nothing more is coming; stop waiting.
+ *   answerComplete  ...and it was a terminal event that means the answer FINISHED
+ *                   (message_stop, response.completed, response.incomplete), not
+ *                   one that means it DIED (an `error` frame, response.failed, a
+ *                   terminal Response carrying an error payload).
+ *
+ * `response.incomplete` is deliberately on the finished side: the model stopped
+ * short at max_output_tokens, but the terminal event carries the complete Response
+ * document, so the chunks hold nothing the body does not. A caller deciding what to
+ * keep reads `answerComplete`; a caller deciding whether to keep waiting reads
+ * `complete`.
+ *
+ * WHEN THE BYTES ARE NOT SSE AT ALL. skapi's `stream: true` tells the RELAY to read
+ * the response incrementally. It does not tell the destination to produce an event
+ * stream: that is the caller's own request body. If the body never asked for one
+ * (or something in front of the destination buffers the stream back into a single
+ * document and drops the framing), the answer arrives as a plain JSON body with not
+ * one `data:` line in it. Every frame test below then matches nothing, and the turn
+ * used to end as an empty answer with malformedFrames 0, complete false and
+ * finalBody() null: the entire reply lost, with nothing in the output saying so, so
+ * a client draws an empty bubble and no error. That state is now reported as
+ * `unframed`, and the bytes are handed back BOTH ways, because the parser cannot
+ * tell an answer from a gateway's error page without knowing the vendor, and it
+ * must not:
+ *   unframedText  the bytes verbatim, for a body that is not JSON at all (an HTML
+ *                 502 page), which finalBody() cannot represent.
+ *   finalBody()   the parsed document when the bytes ARE JSON, because a buffered
+ *                 body is exactly what finalBody() promises, so the caller's
+ *                 existing buffered path (isErrorResponseBody, extractClaudeText,
+ *                 extractOpenAIText) reads it with no new branch at all.
+ * Noticing that a byte stream carries no SSE framing is framing, not parsing, and
+ * JSON.parse is the same transport-level codec this file already runs on every
+ * frame payload. Nothing about the document is interpreted: it is handed over
+ * whole, and `provider` stays null because no event ever identified one.
+ *
+ * DOM-free and framework-free like the rest of the engine.
+ */
+/** One row of csr-poll's `chunks`. */
+interface SseChunk {
+    seq: number;
+    txt: string;
+}
+/**
+ * Which grammar the bytes turned out to be in. Detected, never declared: see
+ * detectProvider() below for why the caller is not asked.
+ */
+type SseProvider = 'claude' | 'openai' | 'gemini';
+/**
+ * A tool the model reached for, in the order it appeared, so a "querying sales
+ * table..." row can be drawn before a single character of answer text exists.
+ * Duplicates are kept: two calls to the same tool are two rows, not one.
+ */
+interface SseToolCall {
+    /** Anthropic content index, or OpenAI output index. Identifies the block. */
+    index: number;
+    /** The name as the provider wrote it, falling back to the block/item type for
+     *  a built-in that carries no name of its own (OpenAI's web_search_call). */
+    name: string;
+    /** The provider's own block/item type: tool_use, server_tool_use,
+     *  mcp_tool_use, function_call, mcp_call, web_search_call, ... */
+    type: string;
+    /** Present on Anthropic mcp_tool_use only. */
+    serverName?: string;
+    /** The provider's id for the call (Anthropic block id, OpenAI item id), when it
+     *  gave one. A result block names its call by this. */
+    id?: string;
+    /** The call's arguments, parsed, once they have fully arrived. Absent while they
+     *  are still streaming and when they would not parse. Render-only: it is what a
+     *  "searching for ..." line reads, never something to act on. */
+    input?: any;
+    /** The tool has answered (a result block or a finished item arrived for it, or
+     *  the model went back to writing after it). False while it is still running. */
+    done?: boolean;
+}
+interface SseSnapshot {
+    /** null until the first identifying event has been seen. */
+    provider: SseProvider | null;
+    /** The assistant's answer text so far, joined exactly as the extractor joins
+     *  it. Never contains tool arguments or thinking. */
+    text: string;
+    /** Extended-thinking text so far, for a "thinking..." affordance. Deliberately
+     *  a SEPARATE field: it must never be concatenated into `text`. Populated on
+     *  BOTH providers (Anthropic thinking blocks, OpenAI reasoning summary and
+     *  reasoning text deltas). It used to be Anthropic-only, which meant the field
+     *  read as "the model's thinking" on one provider and as "this model did not
+     *  think" on the other, and every consumer that did not branch on `provider`
+     *  drew the wrong thing. Absorbing exactly that branch is what this module is
+     *  for, so the field is filled rather than renamed. */
+    thinkingText: string;
+    /** Tools reached for, in order of appearance. */
+    toolCalls: SseToolCall[];
+    /** Convenience projection of toolCalls, same order, duplicates kept. */
+    toolNames: string[];
+    /** Anthropic stop_reason ('end_turn' | 'tool_use' | 'max_tokens' | ...), or for
+     *  OpenAI the terminal Response's status, or its incomplete_details.reason when
+     *  it stopped short ('max_output_tokens'). null until the stream says. */
+    stopReason: string | null;
+    /** A terminal event ARRIVED. False means the stream was cut and whatever is
+     *  here is partial: do not present it as a finished answer.
+     *
+     *  THIS IS NOT THE FLAG TO STORE BY. It answers "is anything more coming?", not
+     *  "is this the whole answer?" - see `answerComplete`. */
+    complete: boolean;
+    /** The terminal event that arrived means the answer FINISHED, not that it DIED.
+     *
+     *  True on message_stop, response.completed and response.incomplete; false while
+     *  the stream is still running, false when it was cut, and false when it ended
+     *  on an `error` frame, on response.failed, or on a terminal Response carrying
+     *  an error payload.
+     *
+     *  THE FAILURE THIS FIELD EXISTS FOR. An `error` frame sets `terminalEvent`, so
+     *  `complete` goes true while the text is only what arrived before the error. A
+     *  caller that finalizes on `complete` therefore writes that truncation into the
+     *  turn's permanent history AND releases the chunks it was assembled from, which
+     *  is the one loss in this feature that cannot be undone. Every keep/store gate
+     *  reads THIS field; `complete` is for deciding whether to keep waiting. Bytes
+     *  that were never SSE at all reach neither: see `unframed`, where it is the
+     *  polling row's status and not the parse that says the response finished. */
+    answerComplete: boolean;
+    /** The exact terminal event: 'message_stop', 'response.completed',
+     *  'response.incomplete', 'response.failed', 'error'. null while running. */
+    terminalEvent: string | null;
+    /** The stream ended in a provider error. */
+    errored: boolean;
+    /** The provider's error payload, in the shape isErrorResponseBody() detects. */
+    error: any;
+    /** Frames that could not be parsed, and tool-argument JSON that would not
+     *  parse at content_block_stop. Diagnostics: both are zero on a healthy turn. */
+    malformedFrames: number;
+    malformedToolJson: number;
+    /** Bytes were relayed, end() was called, and NOT ONE of them was SSE framing:
+     *  no `data:`, no `event:`, not even a comment. The destination answered with a
+     *  plain body instead of an event stream. This is NOT malformedFrames: there
+     *  were no frames to mangle. Nothing is lost, `unframedText` is the bytes and
+     *  finalBody() is the parsed document when they are JSON, so the caller can
+     *  either render them through its buffered path or surface a real error.
+     *  `complete` stays false here because no terminal EVENT arrived and none ever
+     *  will: on an unframed body it is the polling row's own status, not the bytes,
+     *  that says whether the response finished. */
+    unframed: boolean;
+    /** The relayed bytes verbatim when `unframed`, else null. */
+    unframedText: string | null;
+    /** Highest chunk seq accepted, for the caller's `since` cursor. 0 = none. */
+    lastSeq: number;
+}
+interface SseParser {
+    /** Feed raw bytes. Any prefix of a frame is held until the rest arrives. */
+    feed(text: string): void;
+    /** Feed csr-poll's `chunks` array. Chunks at or below the highest seq already
+     *  accepted are DROPPED, so a re-poll from a stale `since` cannot double-append
+     *  the same bytes into the answer. */
+    feedChunks(chunks: SseChunk[] | null | undefined): void;
+    /** No more bytes are coming. Flushes a final frame that arrived without its
+     *  terminating blank line. Does NOT mark the stream complete: only a terminal
+     *  event does that. It IS what decides `unframed`, because up to this call
+     *  "no framing seen yet" and "the first frame has not finished arriving" are
+     *  the same state, so a caller that never calls end() never learns the bytes
+     *  were not SSE. */
+    end(): void;
+    snapshot(): SseSnapshot;
+    /** The assembled provider body, byte equivalent to a buffered response, or
+     *  null when nothing has been assembled. See buildBody() for the two rules:
+     *  one about errors, one about bytes that were never SSE. */
+    finalBody(): any;
+}
+/** One Claude text block: its place among the answer's content blocks, and its text. */
+type ClaudeTextPart = {
+    at: number;
+    text: string;
+};
+/**
+ * Claude's text blocks as one answer, shared by the live stream (currentText) and the
+ * settled body (requests.ts extractClaudeText) so the two cannot drift.
+ *
+ * Blocks that FOLLOW EACH OTHER DIRECTLY are one running text: Claude splits a cited
+ * answer (web_search always cites, web_fetch when asked) at every citation, in the
+ * middle of a sentence, so nothing goes between them. Where a tool block stood between
+ * two text blocks (a gap in `at`) they are separate passages, joined with a line break.
+ */
+declare function joinClaudeText(parts: ClaudeTextPart[]): string;
+declare function createSseParser(): SseParser;
+
+/**
+ * The progress line under a waiting chat turn: "Searching your files for "oil leak"...".
+ *
+ * A turn takes about 20 s, and until its first word of answer arrives the bubble
+ * used to show nothing but a dot trail. The stream already says what the model is
+ * doing (which tool, with what input, whether it answered), so this turns that into
+ * one sentence. Both clients render the sentence and nothing else, so they cannot
+ * describe the same moment differently.
+ *
+ * HOW THE SENTENCE IS PICKED
+ *   - The step comes from the latest stream snapshot (noteChatActivity, called by
+ *     the session on every live paint): thinking (no tool yet), a tool running,
+ *     between tools (the last one answered, the model is deciding), or writing.
+ *   - Each step has a short list of sentences. The list advances every
+ *     ROTATE_MS while the step lasts and loops after its end, so a slow search
+ *     or a long first think reads as progress instead of a frozen label.
+ *   - A turn with no stream yet (before the first chunk, or a client that does not
+ *     stream) is "thinking", timed from when the bubble was first asked about.
+ *
+ * The trailing dots are NOT part of the sentence: each client draws its own
+ * animated dot trail after it (.bq-loader), so they keep moving even when nothing
+ * new arrives for a while.
+ *
+ * Render-only, DOM-free and framework-free like the rest of the engine. Nothing
+ * here reads or writes chat state; the two maps below are display memory only and
+ * forget entries on their own.
+ */
+
+/** How long one sentence stays before the next one in its list. */
+declare const CHAT_ACTIVITY_ROTATE_MS = 4000;
+type ChatActivityStep = 'thinking' | 'tool' | 'between' | 'writing';
+interface ChatActivity {
+    step: ChatActivityStep;
+    /** The running tool's name ('tool' step only). */
+    tool?: string;
+    /** The running tool's input, parsed, when it has arrived ('tool' step only). */
+    input?: any;
+    /** Wall-clock ms when this step began. */
+    since: number;
+    /** Identifies the step, so a repeat snapshot of the same step keeps `since`. */
+    key: string;
+}
+/**
+ * Record what a streaming turn is doing now. Called by the session with every
+ * snapshot it paints; cheap, and a repeat of the same step keeps its start time
+ * (only a newly arrived input is taken).
+ */
+declare function noteChatActivity(serverItemId: string, snap: SseSnapshot | null | undefined, now?: number): void;
+/** The recorded activity for a bubble, by its server item id. */
+declare function chatActivityOf(msg: any): ChatActivity | null;
+/**
+ * The sentence for a waiting assistant bubble right now, WITHOUT trailing dots.
+ * Call it again about once a second to rotate; `lang` is a BCP 47 tag such as
+ * navigator.language ("ko-KR" picks Korean, anything else English).
+ */
+declare function chatActivityLine(msg: any, now?: number, lang?: string): string;
 
 /**
  * AI request builders + dispatch transport (framework-agnostic).
@@ -4720,426 +5233,6 @@ declare function createHistoryFiller(base: Omit<FillHistoryViewportOptions, 'isS
     fill: (isSatisfied: () => boolean | Promise<boolean>) => Promise<void>;
     isRunning: () => boolean;
 };
-
-/**
- * Background file-indexing turns, collapsed into ONE row per file.
- *
- * A single upload can produce many chat turns: the first "Indexing: <file>" pass
- * plus up to MAX_INDEXING_RESUME_PASSES CONTINUE passes, each with its own
- * request AND response bubble. Rendered flat, that reads as the same task
- * repeating forever, and any real question the user asks in between gets buried.
- *
- * buildChatDisplayList turns the flat message array into a DISPLAY list in which
- * every message belonging to one run of one file (however far apart the passes
- * sit, and whatever else is interleaved between them) is represented by a single
- * group entry, rendered at the position of that run's FIRST loaded pass.
- *
- * First, not newest. The message array is ordered by request CREATION time, and
- * a run's later passes are created one at a time as the previous one resolves —
- * by the client for the paged text path, and by the WORKER itself for the
- * rendered-page (PDF) path, which the client only learns about on its next
- * first-page history fetch. So a pass is routinely created minutes after the
- * upload, on a queue that runs in parallel with the foreground chat. Anchoring
- * at the newest pass meant one such late pass dragged the whole run — every
- * earlier pass with it — below any question the user had asked in the meantime,
- * and made a run that had visibly finished before the question render after it.
- * Anchoring at the first pass puts the row where the run actually began, which
- * is a position no later pass can change:
- *   - a new pass never relocates the row, so nothing under the reader shifts;
- *   - a question asked after the upload always renders below the row, which is
- *     the order it happened in.
- * The cost is that a long-running index does not follow the conversation to the
- * bottom: once the user has chatted past the upload, the spinner and the Stop
- * button sit above their newest turns. That is a scroll away, and the row no
- * longer lies about when the work started.
- *
- * Paging older history is the one thing that CAN move the row: an older page
- * carrying earlier passes of a run already on screen moves it up into that page.
- * That happens at most once per run, only for a run whose start was never
- * loaded (`mayHaveOlder`), and it is the same event that already re-derives
- * `runKey` — so the view treats it as a new row either way.
- *
- * One row per FILE, not per run. A file indexed and later indexed again (a
- * re-upload, an explicit Reindex, a retry after a failure) has several RUNS in
- * the transcript, each opened by its own "A new file has just been uploaded"
- * pass. They are attributed as separate groups (mixing their passes would let an
- * old failure be painted over by a new success, or a new run inherit an old
- * stop), but only the NEWEST run of a file is rendered once the older ones have
- * settled. Two green "Indexed" rows for one file read as a duplicate, not as
- * history, and a superseded run's verdict is not the file's state. An older run
- * that is still working stays visible until it settles, so a double dispatch is
- * never hidden while both chains are live and its Stop button stays reachable.
- *
- * The group deliberately reports no authoritative pass TOTAL. History is paged
- * newest-first, so any total computed from loaded messages is a lower bound that
- * a later scroll-up would contradict. It reports STATE (indexing / indexed /
- * failed), how many passes are currently loaded, and `mayHaveOlder` when the
- * file's first pass is not among them.
- *
- * For the same reason it also reports NOT KNOWING. A run whose start is still
- * being paged in, and a worker-driven run whose queue state has not been asked
- * for yet, are both rows whose state is a moving target — and on a chatbox that
- * was just opened, that is most of them. `resolving` marks those, so the view can
- * say which wait it is waiting on rather than committing to "indexing" or
- * "indexed" on a fraction of the evidence.
- *
- * Pure and view-agnostic: agent.vue and the BunnyQuery widget both render from
- * this, so the two stay identical.
- */
-
-type IndexingGroupStatus = 'active' | 'done' | 'error' | 'cancelled';
-type IndexingGroup = {
-    /** The FILE this row is about: storage path when known (a file can be
-     *  re-uploaded under a name that already exists elsewhere), else name. Shared
-     *  by every run of that file, and what ChatSession.cancelIndexingGroup and
-     *  _indexKeyOf match on — never use it as a render key.
-     *
-     *  It IS the key for persistent view state, above all the expansion state. That
-     *  used to be keyed by runKey, which is renamed the moment a run's true first
-     *  pass loads (see below) — so a row the user had opened silently closed itself
-     *  mid-indexing, every time a pass arrived ahead of the earlier ones. This never
-     *  changes for the life of a file. The cost is that two runs OF THE SAME FILE
-     *  (an index and a later re-index) open and close together, which is a fair
-     *  reading of "show me this file's steps" and is not a state the user can be
-     *  surprised out of. */
-    key: string;
-    /** Identity of this ROW: one indexing RUN of that file. A file indexed on
-     *  Monday and re-indexed on Wednesday is two runs, and merging them into one
-     *  group claimed Monday's passes for Wednesday and let Monday's failure be
-     *  overwritten by Wednesday's success. They stay separate groups; what the
-     *  view gets is only the newest of them once the rest have settled (see the
-     *  file docstring). Named after the run's FIRST loaded pass (see where it is
-     *  assigned below), so passes appended to the run and other runs appearing on
-     *  either side of it never rename a row already on screen.
-     *
-     *  This is the RENDER key, and only that. It is renamed when the run's true
-     *  first pass finally loads — routine while a worker-driven chain is running,
-     *  since a pass adopted from the queue can reach the client before the earlier
-     *  ones are paged in — and a rename is exactly right for a DOM key (the row did
-     *  change identity) but wrong for anything the USER set. Key that on `key`. */
-    runKey: string;
-    name: string;
-    path?: string;
-    mime?: string;
-    size?: number;
-    /** True when any loaded pass was a re-index of an already-stored file. */
-    isReindex: boolean;
-    /** Every message of this file, in chat order, with its index in the source
-     *  array (so cancel/typewriter paths keep addressing the real message). */
-    members: {
-        msg: ChatMessage;
-        index: number;
-    }[];
-    /** Indexing passes LOADED (request bubbles), never a server-side total. */
-    passCount: number;
-    status: IndexingGroupStatus;
-    /** Server item ids of the passes that are still queued/running, so the row can
-     *  offer a stop button (ChatSession.cancelIndexingGroup cancels each). Empty
-     *  when nothing is cancellable — a finished file, or a live pass whose server
-     *  id has not come back yet. */
-    cancellableIds: string[];
-    /** This row is in the middle of stopping: a cancel request is in flight for one
-     *  of its passes, or the user stopped the run and a pass is still running. Both
-     *  mean the same thing to a view — the Stop has been spent, so the button reads
-     *  "Stopping..." and is not offered again. */
-    cancelling: boolean;
-    /** The user stopped this run.
-     *
-     *  NOT the same as `status === 'cancelled'`, and the difference is the whole
-     *  reason it exists: a stop landing on a pass that is already RUNNING cannot
-     *  un-run it, so the row stays `active` until that pass settles. `status` then
-     *  describes the work (something is still running) and this describes the user's
-     *  decision (no more of it will be started). */
-    stopped: boolean;
-    /** Why the last cancel attempt failed (e.g. the pass had already finished). */
-    cancelError?: string;
-    /** The file's first pass is not among the loaded messages, so earlier passes
-     *  exist in history that has not been paged in yet. */
-    mayHaveOlder: boolean;
-    /** Position in the source array this collapsed row renders at: the index of
-     *  the run's FIRST loaded pass (see the file docstring for why not the last). */
-    anchorIndex: number;
-    /** Identity of the turn at `anchorIndex` — its server item id, or its local id
-     *  while it has none, or `''` when it has neither. The views stamp this on the
-     *  row (`data-row-pos`) so the scroll anchor can tell a row that RELOCATED (an
-     *  older page moved the run's start) from one that merely gained a pass. They
-     *  must not re-derive it from `members`: which member the row renders at is
-     *  this module's decision, and the two silently disagreed once already. */
-    anchorId: string;
-    /** `members` minus the turns an EXPANDED row should not show: every CONTINUE
-     *  request, and the running pass's empty placeholder.
-     *
-     *  A continuation's request bubble says "Indexing (continuing) <file>" and
-     *  nothing else — it repeats the row's own header once per pass, so a long file
-     *  read as the same line over and over with the actual findings buried between
-     *  them. The pass is still represented, by its RESPONSE. The placeholder goes
-     *  for a different reason: the row now carries one loader of its own for as long
-     *  as work remains, and two spinners in one open row is noise.
-     *
-     *  Additive. `members` is untouched and is still what every count, status,
-     *  cancel and anchor decision reads — several of them are only correct on the
-     *  full list (a `mayHaveOlder` run's members[0] IS a continuation). */
-    visibleMembers: {
-        msg: ChatMessage;
-        index: number;
-    }[];
-    /** Who advances this file's chain, which decides what can confirm it is over:
-     *  'single' one pass and done; 'client' this client dispatches each CONTINUE
-     *  pass and stops on the model's completion marker; 'worker' the server advances
-     *  the loop off the renderer's page count and the client is only a spectator. */
-    driver: 'single' | 'client' | 'worker';
-    /** Positively established that no further indexing work will happen for this
-     *  run. NOT "the file was fully read" — a cap-out, a failure and a stop are all
-     *  finished, and the row's own status says which.
-     *
-     *  False means "not established", which includes "still running" AND "we have
-     *  not been able to find out". The view shows a loader for both, deliberately:
-     *  the alternative default is the failure this exists to prevent, a row that
-     *  reads "Indexed" between two passes of a file still being read. */
-    finished: boolean;
-    /** This row cannot honestly claim a state yet, because something it is derived
-     *  FROM is still being fetched. Both `status` and `finished` are read off the
-     *  passes that happen to be LOADED, and on a freshly opened chatbox that is a
-     *  moving target: history pages newest-first, so a long run arrives as a tail
-     *  of CONTINUE passes while its beginning is still being paged in. The row was
-     *  picking a side through that window — a spinner reading "Indexing" for a file
-     *  that finished last week, or a green "Indexed" for one still being read — and
-     *  both are verdicts drawn from a fraction of the run.
-     *
-     *  Only ever set from status 'done'. A loaded pending pass PROVES the run is
-     *  live, and an error or a stop is the newest pass's own outcome, which
-     *  newest-first paging always has in hand — none of those is a guess, and
-     *  hiding any of them behind a loader would lose something the user needs.
-     *
-     *  For the 'history' reason this means "a fetch is IN FLIGHT", not "the picture
-     *  is incomplete". Older history is paged in by explicit triggers only (the
-     *  viewport fill, the user scrolling to the top) and nothing auto-fetches on a
-     *  row's behalf, so a run whose start is still unloaded once the paging stops
-     *  has to go back to reporting what it does know — `mayHaveOlder` and the `+` on
-     *  the pass count carry the rest. A "loading..." that never ends is the same lie
-     *  pointing the other way.
-     *
-     *  The 'status' reason is weaker on purpose: "the queue has not answered", which
-     *  a permanently failing query never resolves. That is deliberate, because it is
-     *  the SAME question as what the row should say when it cannot find out, and
-     *  every alternative is worse: a grey clock reading "checking" claims less than
-     *  the yellow spinner reading "Indexing" that it replaced. It also self-heals in
-     *  practice — the answer is re-sought on every first-page history load and every
-     *  settling pass — and gating it on an in-flight query instead would mean
-     *  threading a second liveness flag through a retry ladder with nine exit
-     *  points, i.e. trading this for a flag that can stick in the other direction. */
-    resolving: boolean;
-    /** Which wait, so the row can name it instead of just spinning. 'history':
-     *  older pages are being fetched and this run's first pass is not among the
-     *  loaded ones. 'status': the queue has not yet said whether this file is still
-     *  being worked on, which is the only thing that can end a worker-driven run. */
-    resolvingReason?: 'history' | 'status';
-    /** Synthesized from a durable run:: record: none of the run's passes are
-     *  among the loaded messages (bg history still deferred, or the run is older
-     *  than the paging cap). Header-and-status only — members/visibleMembers are
-     *  empty and there is nothing to cancel; the row is replaced by the real
-     *  group the moment actual passes load (same `key`, so expansion state
-     *  carries over). */
-    stub?: boolean;
-    /** The run:: record's stored error text, for a stub row's meta line. */
-    stubError?: string;
-    /** Why the run failed, in the worker's own words, for the line under a failed row
-     *  (a DRM-protected file, a damaged one...). Loaded rows take it from the failed
-     *  pass's error bubble, falling back to this run's run:: record; a stub takes it
-     *  from its record. Read only while status is 'error'. */
-    errorReason?: string;
-    /** A run:: row that is live with no pass running yet: waiting in the queue. */
-    queued?: boolean;
-    /** How long the file took to index (ms), from the run:: record's `started` to its
-     *  `finished`. Set only when the record is 'done' and describes THIS run (a stub, or
-     *  the newest run of a file whose loaded passes fall inside the record's span; there
-     *  the first pass's server time stands in for a `started` it disagrees with). Read
-     *  it through indexGroupDurationLabel, which also holds it back from any row that is
-     *  not a finished 'done'. */
-    durationMs?: number;
-    /** This run LINKED the file to an already indexed file with the same content (one
-     *  shared index for identical files, identical.ts): no AI ran and the file has no
-     *  rows or pages of its own. `original` is the original's storage path when the run::
-     *  record named it, else the file name the linked pass's answer gave; `ms` how long
-     *  the link took. Read it through indexGroupLinkedLabel. */
-    linked?: {
-        original: string;
-        ms?: number;
-    };
-    /** The run finished but could not read all of the file (its run:: record says what is
-     *  missing). Read it through indexGroupMissingText. */
-    missing?: MissingContent;
-};
-/** What a finished run could not read, from its run:: (or done::) record: the file is searchable
- *  but INCOMPLETE. Written by the worker when a run reaches the end of the file with windows it
- *  had to give up on (an AI provider that will not answer about copyrighted pages...). */
-type MissingContent = {
-    /** [first, last] page ranges, 1-based. */
-    ranges: [number, number][];
-    /** How many pages that is (the ranges may be cut short, this is not). */
-    pages: number;
-    /** Parts with no page number: a stretch of text, some rows, a piece of a recording. */
-    parts: number;
-    /** The AI provider's own words, when it gave any. */
-    reason?: string;
-};
-/** The missing content a record's `data` describes, or undefined for a whole file. */
-declare function missingContentOf(data?: any): MissingContent | undefined;
-/** "Missing pages 5-6, 20 (3 pages). The AI provider answered: ..." */
-declare function missingContentText(m?: MissingContent | null): string;
-type DisplayEntry = {
-    kind: 'message';
-    msg: ChatMessage;
-    index: number;
-} | {
-    kind: 'indexing';
-    group: IndexingGroup;
-    index: number;
-};
-type BuildDisplayListOptions = {
-    /** True while older history remains unpaged, which is what makes a group
-     *  with no first pass genuinely incomplete rather than merely odd. */
-    hasMoreHistory?: boolean;
-    /** An OLDER-history fetch is in flight right now — a single page, or the whole
-     *  viewport-fill loop (createHistoryFiller's onRunningChange, which spans the
-     *  pages between which a per-request flag keeps dropping to false).
-     *
-     *  Older specifically. A first-page refresh cannot bring in a run's earlier
-     *  passes, so counting it here would flip every incomplete row to "still
-     *  loading" for the length of a poll that could never have answered it. */
-    loadingOlderHistory?: boolean;
-    /** Files the SERVER still has unresolved indexing work for, keyed exactly like
-     *  IndexingGroup.key (ChatSession.getLiveIndexState). */
-    liveIndexKeys?: {
-        [fileKey: string]: boolean;
-    };
-    /** Whether `liveIndexKeys` has been answered at least once for this chat. False
-     *  is "we do not know", and a worker-driven run stays unfinished on it. */
-    liveIndexChecked?: boolean;
-    /** Files of liveIndexKeys with a pass RUNNING (same keys). A live run:: row whose file
-     *  is missing here has only waiting passes and is marked `queued`. Absent: unknown, and
-     *  no row is marked. */
-    liveIndexRunningKeys?: {
-        [fileKey: string]: boolean;
-    };
-    /** The running half of the queue look is complete (liveIndexRunningChecked). With the
-     *  pending half cut off (liveIndexChecked false), a file whose run:: record is still
-     *  'working' and that is not running is waiting: its row says "Queued" instead of
-     *  "Fetching status" until the queue is small enough to list whole. */
-    liveIndexRunningChecked?: boolean;
-    /** Files carrying the durable done:: completion marker (one prefix sweep),
-     *  keyed like IndexingGroup.key (storage path; the bare-name fallback keys
-     *  of very old prompts simply never match — they keep the queue inference).
-     *  A marker is PROOF the file was read to the end: it settles a worker-run
-     *  green without waiting for the queue answer, and it is never withheld by
-     *  the resolving logic. A live queue hit still outranks it (a re-index in
-     *  flight whose marker-cascade delete lagged). */
-    doneKeys?: {
-        [fileKey: string]: boolean;
-    };
-    /** Server item ids of passes that were on a row when the user STOPPED it
-     *  (ChatSession.state.stoppedIndexIds). A run holding any of them is a run the
-     *  user stopped — see the status derivation for why a stop usually leaves no
-     *  other trace in the messages. Ids rather than a file key on purpose: they name
-     *  one RUN, so a later re-index of the same file cannot inherit the stop. */
-    stoppedIndexIds?: {
-        [serverItemId: string]: boolean;
-    };
-    /** Whether the WORKER drives the windowed text/grid loop (chatEngineConfig's
-     *  windowedIndexing). Passed in rather than read from config so this stays a
-     *  pure function of its inputs and can be exercised for both settings. */
-    windowedIndexing?: boolean;
-    /** Durable run:: records, keyed by STORAGE PATH (the consumer's marker
-     *  sweep). Each key with no real group in the loaded messages gets a
-     *  synthesized header-only row (see IndexingGroup.stub), placed by its
-     *  `started` timestamp. A real group for the same file — matched by key,
-     *  path, or name — always suppresses the stub: loaded passes are evidence,
-     *  the record is only a summary. */
-    runStubs?: {
-        [storagePath: string]: RunStubInfo;
-    };
-    /** The platform whose chat this list is for. run:: records are per-FILE,
-     *  but a chat is per (project, platform): a run started under Claude has
-     *  its passes in the Claude conversation and is invisible to the
-     *  OpenAI-scoped queue probe, so its stub could never be covered and never
-     *  be confirmed — it just sat there, in a chat it did not belong to.
-     *  Records minted before this was stamped carry no platform and are shown
-     *  in both, which keeps the leak to the historical set. */
-    stubPlatform?: AiPlatformName;
-    /** The chat's clear-history horizon (ms epoch). Run records are service-
-     *  wide and know nothing about a cleared chat, so without this every
-     *  "Clear chat history" resurrects one row per indexed file. A stub whose
-     *  run ended (or, unfinished, began) at or before this moment is dropped —
-     *  unless the queue says the file is live RIGHT NOW, which no horizon can
-     *  make untrue. */
-    stubClearedAt?: number;
-    /** Finished runs come with their part of the chat: while older history is not loaded
-     *  (hasMoreHistory), a run:: row that started and ended before the oldest loaded message
-     *  is left out, and appears with the page it belongs to. Without this every file ever
-     *  indexed piles up above the oldest loaded message. A run still working, one with no
-     *  time, and a chat with no message loaded are never held back. Off by default. */
-    stubsWithHistory?: boolean;
-    /** Clock injection for tests; defaults to Date.now(). Only run-stub
-     *  staleness reads it. */
-    now?: number;
-};
-/** The display-relevant fields of a run:: record (see requests.ts
- *  runIndexUniqueId for the record's contract). */
-type RunStubInfo = {
-    status: 'working' | 'done' | 'error' | 'cancelled';
-    filename?: string;
-    started?: number;
-    finished?: number;
-    error?: string;
-    /** Chat that owns this run. Absent on records minted before it was
-     *  stamped; see BuildDisplayListOptions.stubPlatform. */
-    platform?: AiPlatformName;
-    /** The run linked the file to an identical file's index (identical.ts): the record's
-     *  `linked: true` and the original's storage path (`alias_of`). */
-    linked?: boolean;
-    alias_of?: string;
-    /** What the finished run could not read (missingContentOf). */
-    missing?: MissingContent;
-    /** How long the link itself took on the server (ms); the record's started..finished
-     *  span also holds the time the pass waited in the queue, so it is not used. */
-    link_ms?: number;
-};
-/** A 'working' run record older than this with no live-queue confirmation is
- *  treated as unknown rather than live: a chain that died without reaching any
- *  error path leaves 'working' dangling, and a row must not spin forever on a
- *  claim nothing can end. */
-declare const RUN_RECORD_WORKING_STALE_MS: number;
-declare function parseIndexingLabel(content: string): {
-    name: string;
-    path?: string;
-    continued: boolean;
-    isReindex: boolean;
-} | null;
-/** A 'done' run:: record's span in ms (`finished - started`), or undefined when the
- *  record is not 'done' or either stamp is missing, non-finite, or out of order. The
- *  files page reads the same records, so it uses this too. */
-declare function runRecordDurationMs(rec?: {
-    status?: string;
-    started?: number;
-    finished?: number;
-} | null): number | undefined;
-/**
- * The time a row's file took to index ("12 min 5 s"), or '' when the row should not
- * say one: only a finished, settled 'done' row with a duration from its own run::
- * record. Active, queued, error and cancelled rows get nothing. Shared so agent.vue
- * and the widget print the same text in the same place.
- */
-declare function indexGroupDurationLabel(group?: IndexingGroup | null): string;
-/**
- * A linked copy's row line ("Same content as A.tif: linked in 0.4 s, no AI used"), or ''
- * for any other row. Shared so agent.vue and the widget print the same text in the same
- * place (they show it instead of the pass count and duration).
- */
-declare function indexGroupLinkedLabel(group?: IndexingGroup | null): string;
-/** What an INCOMPLETE row's file is missing ("Missing pages 5-6."), or '' for any other row.
- *  Shared so agent.vue and the widget agree on which rows are incomplete. */
-declare function indexGroupMissingText(group?: IndexingGroup | null): string;
-declare function buildChatDisplayList(messages: ChatMessage[], opts?: BuildDisplayListOptions): DisplayEntry[];
 
 /**
  * ChatSession — framework-agnostic stateful chat orchestration.
@@ -7508,4 +7601,4 @@ declare function linkIdenticalFile(args: {
 /** Plain words for identical-link's refusal reasons. */
 declare function identicalLinkReasonText(reason?: string): string;
 
-export { AI_PLATFORMS, ANSWER_MODES, ANSWER_MODE_HINTS, ANSWER_MODE_LABELS, ANSWER_MODE_OPTIONS, ANSWER_MODE_SETTING_LABEL, type AiAgentPlatform, type AiPlatformName, type AnchorBoxEl, type AnchorRowEl, type AnswerMode, type AttachmentFailureGroup, type AttachmentParser, type AttachmentSaveInfo, BG_INDEXING_QUEUE_SUFFIX, BOM, BOM_EXTS, type BgTaskEntry, type BoundedChatOptions, type BuildDisplayListOptions, type BuildIndexingUserMessageOptions, CHAT_ACTIVITY_ROTATE_MS, CHAT_GREETING_MAX_LENGTH, CLAUDE_INPUT_CAP_RATIO, CLAUDE_PER_REQUEST_INPUT_CAP, CONTENT_CLAIM_PREFIX, CONTEXT_WINDOW_BY_MODEL, CONTEXT_WINDOW_DEFAULT, type CallClaudeWithMcpParams, type ChatActivity, type ChatActivityStep, type ChatEngineConfig, type ChatGreetingParams, type ChatGreetingParts, type ChatHost, type ChatIdentity, type ChatMessage, ChatSession, type ChatState, type ChatStreamWiring, type ChatSystemPromptParams, type ChatTurnContext, type Citation, type CitationLinkPart, type ClaudeMcpServerRequest, type ClaudeMcpToolConfig, type ClaudeMessage, type ClaudeRole, type ClaudeTextPart, type ComposedUserMessage, type CopyStatus, type CopyStatusKind, DATA_TOOL_NAMES, DEFAULT_ANSWER_MODE, DEFAULT_CLAUDE_MODEL, DEFAULT_CONTEXT_WINDOW, DEFAULT_GEMINI_MODEL, DEFAULT_GROK_MODEL, DEFAULT_MODEL_BY_PLATFORM, DEFAULT_OPENAI_MODEL, DEFAULT_SHARE_IDENTICAL_FILES, DEFAULT_SKIP_DUPLICATE_FILES, DEFAULT_UPLOAD_ACCESS_GROUP, DEFAULT_WEB_ACCESS, DUPLICATE_LOOKUP_LIMIT, DUPLICATE_LOOKUP_MAX_CANDIDATES, DUPLICATE_LOOKUP_TIMEOUT_MS, type DisplayEntry, type DuplicateUploadFile, type DuplicateUploadMatch, EMPTY_INDEXING_REPLY, EXPIRED_ATTACHMENT_URL_HOST, EXPIRED_ATTACHMENT_URL_ORIGIN, EXPIRED_LINK_REFRESH_EXPIRES_SECONDS, EXT_CONTENT_TYPES, type EncodingClass, type ExtractDirective, FILE_GROUP_HEADER, FOLDER_ACCESS_GROUPS_KEY, type FillHistoryViewportOptions, GEMINI_INTERACTIONS_API_URL, GROK_RESPONSES_API_URL, HISTORY_BUDGET_RATIO, HISTORY_FILL_SLACK_PX, HISTORY_TOKEN_BUDGET, HTML_EXTS, HTML_HEAD_WINDOW, IMAGE_PREVIEWS_PER_MESSAGE, INDEXING_COMPLETE_MARKER, INDEXING_MAX_OUTPUT_TOKENS, INLINE_LINK_GLYPH, INLINE_LINK_UNAVAILABLE_GLYPH, INLINE_LINK_UNAVAILABLE_SUFFIX, INPUT_CAP_RATIO, type IdenticalFileEntry, type IdenticalGroup, type IdenticalScan, type ImagePreviewContext, type IndexQueueIdentity, type IndexQueueSnapshot, type IndexQueueWatchHandle, type IndexQueueWatchOptions, type IndexResetResult, type IndexRunPatch, type IndexRunStatus, type IndexingAttachmentInfo, type IndexingFileRef, type IndexingGroup, type IndexingGroupStatus, type IndexingRequestRef, type IndexingSystemPromptParams, type InlineLinkContext, type InlineLinkMarkupOptions, type InlineLinkPart, LINKED_COPY_TAG, LINK_LABEL_MAX_DISPLAY_CHARS, LINK_REFRESH_WINDOW_MS, LOOK_DEADLINE_MS, LOOK_FAST_MS, LOOK_SLOW_MS, LOOK_STALE_MS, type LinkedMarker, type LiveStreamUpdate, type LookOutcome, type LookRequest, LookScheduler, type LookTrigger, MAX_CONCURRENT_BG_POLLS, MAX_HISTORY_FILL_PAGES, MAX_HISTORY_MESSAGES, MAX_OUTPUT_BY_MODEL, MAX_OUTPUT_TOKENS, MAX_PARSED_CONTENT_CHARS, MAX_UPLOAD_ACCESS_LEVEL, MCP_NAME, MINT_CACHE_GENERATION, MIN_INPUT_TOKEN_BUDGET, MIN_PER_REQUEST_INPUT_CAP, MIN_UPLOAD_ACCESS_LEVEL, type MapHistoryOptions, type MissingContent, NOT_SENT_TEXT, NO_DATA_TOOL_MARK, type NamedUploadAccessGroup, OUTPUT_TOKEN_RESERVE, type OpenAIMessage, type OpenItem, type OpenItemInit, type OriginalState, PAGE_TEXT_TABLE, POLL_INTERVAL, PRESIGN_SAFETY_MARGIN_MS, PREVIEWABLE_IMAGE_CONTENT_TYPES, PREVIEW_BROWSER_CACHE_SECONDS, PREVIEW_LAYOUT_BOX_SELECTOR, PREVIEW_URL_EXPIRES_SECONDS, PROJECT_SETTINGS_ACCESS_GROUP, PROJECT_SETTINGS_TABLE, PROJECT_SETTINGS_UNIQUE_ID, type ParsedAiAgent, type PinnedDispatchContext, type PreviewImageEl, type ProjectAccessSetting, type ProjectSettingsData, type ProjectSettingsReader, type PromotionActor, RENDER_FROM_TOKEN, REQUEST_GONE_TEXT, REQUEST_UNREACHABLE_TEXT, RETRIEVAL_NOTES_MAX, RETRIEVAL_NOTES_TOKEN_BUDGET, RETRIEVAL_NOTE_MAX_CHARS, RETRIEVAL_NOTE_MAX_ITEMS, RETRIEVAL_NOTE_PREFIX, RTF_EXTS, RUN_RECORD_WORKING_STALE_MS, type RenderableInlineLink, type RescueDecisionContext, type RetrievalHit, type RetrievalNote, type RowAnchor, type RunStubInfo, SHARE_IDENTICAL_FILES_KEY, STREAM_POLL_INTERVAL, type ScrollAnchor, type ScrollAnchorOptions, type SseChunk, type SseParser, type SseProvider, type SseSnapshot, type SseToolCall, type StoredCopyIndexing, type StreamDispatchContext, TOOL_AND_RESPONSE_BUFFER, type TerminalContext, UPLOAD_ACCESS_GROUPS, UPLOAD_ACCESS_HINTS, UPLOAD_ACCESS_LABELS, UPLOAD_ACCESS_OPTIONS, UPLOAD_CANCELLED_MESSAGE, type UploadAccessGroup, type VisionProfile, XML_EXTS, __resetSplitHistoryState, accessSettingForPathFrom, accessSettingFrom, adoptLiveTextIntoRunningRow, adoptLocalAnswerIntoPage, answerModeFrom, answerUsedNoDataTool, applyEncodingDeclaration, applyRetrievalNotes, asAiPlatform, asksUploadAccessForPathFrom, asksUploadAccessFrom, bgIndexingQueueName, buildAiAgentValue, buildBoundedChatMessages, buildChatDisplayList, buildChatGreeting, buildChatSystemPrompt, buildDisplayExpiredAttachmentHref, buildHistoryItemFullId, buildIndexingContinueMessage, buildIndexingMediaContinueTemplate, buildIndexingMediaMessage, buildIndexingRenderContinueTemplate, buildIndexingRenderMessage, buildIndexingSystemPrompt, buildIndexingUserMessage, buildIndexingWindowMessage, cachedProjectSettings, callClaudeWithMcp, callClaudeWithPublicMcp, callOpenAIWithPublicMcp, callWirePlatformWithPublicMcp, canUploadAtAccessGroup, canonicalizePathForm, chatActivityLine, chatActivityOf, chatCacheKey, chatEffortFields, chatEngineConfig, chatGreetingFrom, chatStarterQuestions, chatStreamWiring, citationFileName, citationLinkPart, citationsFor, classifyInlineLink, clearAttachmentParsers, clearImagePreviewCache, clearProjectSettings, composeUserMessage, configureChatEngine, configureProjectSettings, contentTypeForExt, copiesByOriginal, copiesToPromote, copyCountLabel, copyCountTitle, copyStatusOf, createHistoryFiller, createInlineLinkRegex, createScrollAnchor, createSseParser, crefSupported, csrEnvelopeError, encodePathSegments, encodingClassForExt, ensureHtmlCharset, ensureXmlEncoding, escapeInlineHtml, escapeRtfNonAscii, estimateMessageTokens, estimateTextTokens, extOf, extractClaudeText, extractLastUserTextFromRequest, extractOpenAIText, extractRemotePathFromAttachmentHref, extractRetrievalNote, fetchLiveIndexingKeys, fileGroupHeader, fileNameOf, fillHistoryViewport, filterListByClearHorizon, findAttachmentParser, findDuplicateUpload, findIdenticalFiles, folderAccessGroupForPathFrom, folderAccessGroupsFrom, formatChatTimestamp, formatDuration, formatIndexDuration, formatLinkDuration, formatRetrievalNote, getAttachmentParsers, getChatHistory, getContextWindow, getErrorMessage, getExpiredAttachmentVisiblePath, getInputTokenBudget, getMaxOutputTokens, getModelContextWindow, getProjectContextWindow, getSplitChatHistory, getVisionProfile, groupAttachmentFailures, hasBom, hydrateImagePreviews, identicalLinkReasonText, indexDoneUniqueId, indexGroupDurationLabel, indexGroupLinkedLabel, indexGroupMissingText, indexScopeKey, indexingAccessGroup, indexingAccessGroupLiteral, isAiPlatform, isAuthExpiredError, isBgIndexingQueue, isCsrStatusEnvelope, isDataToolName, isDuplicateCandidateId, isErrorResponseBody, isHttpUrlLike, isImageVisionFile, isIndexingRequestText, isLinkUnavailable, isMediaFile, isNonRetryableRequestError, isNotExistsError, isOfficeFile, isPagedReadFile, isPreviewableImagePath, isProviderApiKeyError, isResponsesPlatform, isRetriedFailure, isRetrievalNote, isReturnTrigger, isServerExtractable, isServiceDbAttachmentHref, isTransportFailure, isTurnSubmitting, isUploadAccessLevel, isUploadCancelledError, isWindowedReadFile, joinClaudeText, leadingFileLink, linkIdenticalFile, linkUnavailableKeyForHref, linkUnavailableKeyForPath, linkUnavailableKeysForPath, linkedMarkerOf, linkedRowLabel, listClaudeModels, listContentClaims, listLinkedCopies, listOpenAIModels, listedRequestText, liveSafePrefix, loadProjectSettings, looksLikeRtf, makeExtractPlaceholder, mapHistoryListToMessages, markImagePreviewStale, mayKeepStreamedAnswer, mediaFileKind, mediaTimeFragment, messageTimeMs, mintCacheBustStamp, missingContentOf, missingContentText, needsBomForExt, newClientRef, normalizeAnswerMode, normalizeAttachmentPathCandidate, normalizeChatGreeting, normalizeExt, normalizeFolderPath, normalizeProjectAccessSetting, normalizeShareIdenticalFiles, normalizeSkipDuplicateFiles, normalizeStoredPathTarget, normalizeTextContent, normalizeTrailingInlineToken, normalizeUploadAccessGroup, normalizeWebAccess, noteChatActivity, notifyAgentSaveAttachment, parseAiAgentValue, parseAttachmentContent, parseIndexingLabel, parseIndexingRequestText, parseLinkedReply, patchProjectSettings, peekImagePreviewUrl, pendingLinkStart, platformApiUrl, prepareDownloadText, presignExpiryEpochMs, previewImageContentType, previewLayoutBox, previewMintCacheToken, previewableExtOf, primeProjectSettings, projectAccessSetting, projectAccessSettingForPath, projectAnswerMode, projectAsksUploadAccess, projectAsksUploadAccessForPath, projectChatGreeting, projectFolderAccessGroups, projectSettingsSettled, projectShareIdenticalFiles, projectSkipDuplicateFiles, projectUploadAccessGroup, projectUploadAccessGroupForPath, projectWebAccess, promotableCopies, providerBodyWasRead, providerDocument, readExpiredAttachmentHref, readyProjectSettings, reconcilerReadsEnabled, recordAccessGroupOf, registerAttachmentParser, registerModelContextWindows, renderInlineLinkHtml, repairUrlEntities, repairUrlWhitespace, requestIdTimeMs, resetFileIndexOnServer, resolveAnswerMode, resolveImagePreviewUrl, resolveSkipDuplicateFiles, resolveWebAccess, retrievalNoteFromText, retrievalNoteOfAnswer, runIndexUniqueId, runRecordDurationMs, runSettleSideEffect, safeDecodeURIComponent, sanitizeAttachmentLinksForHistory, setProjectContextWindow, setProjectSettings, sha1Hex, shareIdenticalFilesFrom, shouldRescueInFlightMessage, sideEffectDone, skapiSupportsStreaming, skipDuplicateFilesEnabled, skipDuplicateFilesFrom, splitLabelForFit, statusPushEnabled, statusPushLive, storedFileLink, streamRecoveryEnabled, streamRecoveryLabels, streamRecoveryPhase, stripFileBlocksFromHistory, transformContentWithImages, transformContentWithOpenAIImages, truncateLabelForDisplay, typewriterResumeIndex, uploadAccessGroupForPathFrom, uploadAccessGroupFrom, uploadAccessGroupOfRecord, uploadAccessHint, uploadAccessLabel, uploadAccessLevelOf, upsertIndexRunRecordSafe, wallClockNow, webAccessEnabled, webAccessFrom };
+export { AI_PLATFORMS, ANSWER_MODES, ANSWER_MODE_HINTS, ANSWER_MODE_LABELS, ANSWER_MODE_OPTIONS, ANSWER_MODE_SETTING_LABEL, type AiAgentPlatform, type AiPlatformName, type AnchorBoxEl, type AnchorRowEl, type AnswerMode, type AttachmentFailureGroup, type AttachmentParser, type AttachmentSaveInfo, BG_INDEXING_QUEUE_SUFFIX, BOM, BOM_EXTS, type BgTaskEntry, type BoundedChatOptions, type BuildDisplayListOptions, type BuildIndexingUserMessageOptions, CHAT_ACTIVITY_ROTATE_MS, CHAT_GREETING_MAX_LENGTH, CLAUDE_INPUT_CAP_RATIO, CLAUDE_PER_REQUEST_INPUT_CAP, CONTENT_CLAIM_PREFIX, CONTEXT_WINDOW_BY_MODEL, CONTEXT_WINDOW_DEFAULT, type CallClaudeWithMcpParams, type ChatActivity, type ChatActivityStep, type ChatEngineConfig, type ChatGreetingParams, type ChatGreetingParts, type ChatHost, type ChatIdentity, type ChatMessage, ChatSession, type ChatState, type ChatStreamWiring, type ChatSystemPromptParams, type ChatTurnContext, type Citation, type CitationLinkPart, type ClaudeMcpServerRequest, type ClaudeMcpToolConfig, type ClaudeMessage, type ClaudeRole, type ClaudeTextPart, type ComposedUserMessage, type CopyStatus, type CopyStatusKind, DATA_TOOL_NAMES, DEFAULT_ANSWER_MODE, DEFAULT_CLAUDE_MODEL, DEFAULT_CONTEXT_WINDOW, DEFAULT_GEMINI_MODEL, DEFAULT_GROK_MODEL, DEFAULT_MODEL_BY_PLATFORM, DEFAULT_OPENAI_MODEL, DEFAULT_SHARE_IDENTICAL_FILES, DEFAULT_SKIP_DUPLICATE_FILES, DEFAULT_UPLOAD_ACCESS_GROUP, DEFAULT_WEB_ACCESS, DUPLICATE_LOOKUP_LIMIT, DUPLICATE_LOOKUP_MAX_CANDIDATES, DUPLICATE_LOOKUP_TIMEOUT_MS, type DisplayEntry, type DuplicateUploadFile, type DuplicateUploadMatch, EMPTY_INDEXING_REPLY, EXPIRED_ATTACHMENT_URL_HOST, EXPIRED_ATTACHMENT_URL_ORIGIN, EXPIRED_LINK_REFRESH_EXPIRES_SECONDS, EXT_CONTENT_TYPES, type EncodingClass, type ExtractDirective, FILE_GROUP_HEADER, FOLDER_ACCESS_GROUPS_KEY, type FillHistoryViewportOptions, GEMINI_INTERACTIONS_API_URL, GROK_RESPONSES_API_URL, HISTORY_BUDGET_RATIO, HISTORY_FILL_SLACK_PX, HISTORY_TOKEN_BUDGET, HTML_EXTS, HTML_HEAD_WINDOW, IMAGE_PREVIEWS_PER_MESSAGE, INDEXING_COMPLETE_MARKER, INDEXING_MAX_OUTPUT_TOKENS, INDEX_ROWS_STEP, INDEX_RUN_PAGE_LIMIT, INDEX_RUN_RECHECK_MAX, INLINE_LINK_GLYPH, INLINE_LINK_UNAVAILABLE_GLYPH, INLINE_LINK_UNAVAILABLE_SUFFIX, INPUT_CAP_RATIO, type IdenticalFileEntry, type IdenticalGroup, type IdenticalScan, type ImagePreviewContext, type IndexQueueIdentity, type IndexQueueSnapshot, type IndexQueueWatchHandle, type IndexQueueWatchOptions, type IndexResetResult, type IndexRunInfo, type IndexRunPatch, type IndexRunReader, type IndexRunStatus, type IndexingAttachmentInfo, type IndexingFileRef, type IndexingGroup, type IndexingGroupStatus, type IndexingRequestRef, type IndexingSystemPromptParams, type InlineLinkContext, type InlineLinkMarkupOptions, type InlineLinkPart, LINKED_COPY_TAG, LINK_LABEL_MAX_DISPLAY_CHARS, LINK_REFRESH_WINDOW_MS, LOOK_DEADLINE_MS, LOOK_FAST_MS, LOOK_SLOW_MS, LOOK_STALE_MS, type LinkedMarker, type LiveStreamUpdate, type LookOutcome, type LookRequest, LookScheduler, type LookTrigger, MAX_CONCURRENT_BG_POLLS, MAX_HISTORY_FILL_PAGES, MAX_HISTORY_MESSAGES, MAX_OUTPUT_BY_MODEL, MAX_OUTPUT_TOKENS, MAX_PARSED_CONTENT_CHARS, MAX_UPLOAD_ACCESS_LEVEL, MCP_NAME, MINT_CACHE_GENERATION, MIN_INPUT_TOKEN_BUDGET, MIN_PER_REQUEST_INPUT_CAP, MIN_UPLOAD_ACCESS_LEVEL, type MapHistoryOptions, type MissingContent, NOT_SENT_TEXT, NO_DATA_TOOL_MARK, type NamedUploadAccessGroup, OUTPUT_TOKEN_RESERVE, type OpenAIMessage, type OpenItem, type OpenItemInit, type OriginalState, PAGE_TEXT_TABLE, POLL_INTERVAL, PRESIGN_SAFETY_MARGIN_MS, PREVIEWABLE_IMAGE_CONTENT_TYPES, PREVIEW_BROWSER_CACHE_SECONDS, PREVIEW_LAYOUT_BOX_SELECTOR, PREVIEW_URL_EXPIRES_SECONDS, PROJECT_SETTINGS_ACCESS_GROUP, PROJECT_SETTINGS_TABLE, PROJECT_SETTINGS_UNIQUE_ID, type ParsedAiAgent, type PinnedDispatchContext, type PreviewImageEl, type ProjectAccessSetting, type ProjectSettingsData, type ProjectSettingsReader, type PromotionActor, RENDER_FROM_TOKEN, REQUEST_GONE_TEXT, REQUEST_UNREACHABLE_TEXT, RETRIEVAL_NOTES_MAX, RETRIEVAL_NOTES_TOKEN_BUDGET, RETRIEVAL_NOTE_MAX_CHARS, RETRIEVAL_NOTE_MAX_ITEMS, RETRIEVAL_NOTE_PREFIX, RTF_EXTS, RUN_RECORD_WORKING_STALE_MS, type RenderableInlineLink, type RescueDecisionContext, type RetrievalHit, type RetrievalNote, type RowAnchor, type RunStubInfo, SHARE_IDENTICAL_FILES_KEY, STREAM_POLL_INTERVAL, type ScrollAnchor, type ScrollAnchorOptions, type SseChunk, type SseParser, type SseProvider, type SseSnapshot, type SseToolCall, type StoredCopyIndexing, type StreamDispatchContext, TOOL_AND_RESPONSE_BUFFER, type TerminalContext, UNANSWERED_TURN_NOTE, UPLOAD_ACCESS_GROUPS, UPLOAD_ACCESS_HINTS, UPLOAD_ACCESS_LABELS, UPLOAD_ACCESS_OPTIONS, UPLOAD_CANCELLED_MESSAGE, type UploadAccessGroup, type VisionProfile, XML_EXTS, __resetSplitHistoryState, accessSettingForPathFrom, accessSettingFrom, adoptLiveTextIntoRunningRow, adoptLocalAnswerIntoPage, answerModeFrom, answerUsedNoDataTool, applyEncodingDeclaration, applyRetrievalNotes, asAiPlatform, asksUploadAccessForPathFrom, asksUploadAccessFrom, bgIndexingQueueName, buildAiAgentValue, buildBoundedChatMessages, buildChatDisplayList, buildChatGreeting, buildChatSystemPrompt, buildDisplayExpiredAttachmentHref, buildHistoryItemFullId, buildIndexingContinueMessage, buildIndexingMediaContinueTemplate, buildIndexingMediaMessage, buildIndexingRenderContinueTemplate, buildIndexingRenderMessage, buildIndexingSystemPrompt, buildIndexingUserMessage, buildIndexingWindowMessage, cachedProjectSettings, callClaudeWithMcp, callClaudeWithPublicMcp, callOpenAIWithPublicMcp, callWirePlatformWithPublicMcp, canUploadAtAccessGroup, canonicalizePathForm, chatActivityLine, chatActivityOf, chatCacheKey, chatEffortFields, chatEngineConfig, chatGreetingFrom, chatStarterQuestions, chatStreamWiring, chatWindowCut, citationFileName, citationLinkPart, citationsFor, classifyInlineLink, clearAttachmentParsers, clearImagePreviewCache, clearProjectSettings, closeUnansweredTurns, composeUserMessage, configureChatEngine, configureProjectSettings, contentTypeForExt, copiesByOriginal, copiesToPromote, copyCountLabel, copyCountTitle, copyStatusOf, createHistoryFiller, createIndexRunReader, createInlineLinkRegex, createScrollAnchor, createSseParser, crefSupported, csrEnvelopeError, encodePathSegments, encodingClassForExt, ensureHtmlCharset, ensureXmlEncoding, escapeInlineHtml, escapeRtfNonAscii, estimateMessageTokens, estimateTextTokens, extOf, extractClaudeText, extractLastUserTextFromRequest, extractOpenAIText, extractRemotePathFromAttachmentHref, extractRetrievalNote, fetchLiveIndexingKeys, fileGroupHeader, fileNameOf, fillHistoryViewport, filterListByClearHorizon, findAttachmentParser, findDuplicateUpload, findIdenticalFiles, folderAccessGroupForPathFrom, folderAccessGroupsFrom, formatChatTimestamp, formatDuration, formatIndexDuration, formatLinkDuration, formatRetrievalNote, getAttachmentParsers, getChatHistory, getContextWindow, getErrorMessage, getExpiredAttachmentVisiblePath, getInputTokenBudget, getMaxOutputTokens, getModelContextWindow, getProjectContextWindow, getSplitChatHistory, getVisionProfile, groupAttachmentFailures, hasBom, hydrateImagePreviews, identicalLinkReasonText, indexDoneUniqueId, indexGroupDurationLabel, indexGroupLinkedLabel, indexGroupMissingText, indexRunOf, indexScopeKey, indexingAccessGroup, indexingAccessGroupLiteral, isAiPlatform, isAuthExpiredError, isBgIndexingQueue, isCsrStatusEnvelope, isDataToolName, isDuplicateCandidateId, isErrorResponseBody, isHttpUrlLike, isImageVisionFile, isIndexingRequestText, isLinkUnavailable, isMediaFile, isNonRetryableRequestError, isNotExistsError, isOfficeFile, isPagedReadFile, isPreviewableImagePath, isProviderApiKeyError, isResponsesPlatform, isRetriedFailure, isRetrievalNote, isReturnTrigger, isServerExtractable, isServiceDbAttachmentHref, isTransportFailure, isTurnSubmitting, isUploadAccessLevel, isUploadCancelledError, isWindowedReadFile, joinClaudeText, leadingFileLink, linkIdenticalFile, linkUnavailableKeyForHref, linkUnavailableKeyForPath, linkUnavailableKeysForPath, linkedMarkerOf, linkedRowLabel, listClaudeModels, listContentClaims, listLinkedCopies, listOpenAIModels, listedRequestText, liveSafePrefix, loadProjectSettings, looksLikeRtf, makeExtractPlaceholder, mapHistoryListToMessages, markImagePreviewStale, mayKeepStreamedAnswer, mediaFileKind, mediaTimeFragment, messageTimeMs, mintCacheBustStamp, missingContentOf, missingContentText, needsBomForExt, newClientRef, normalizeAnswerMode, normalizeAttachmentPathCandidate, normalizeChatGreeting, normalizeExt, normalizeFolderPath, normalizeProjectAccessSetting, normalizeShareIdenticalFiles, normalizeSkipDuplicateFiles, normalizeStoredPathTarget, normalizeTextContent, normalizeTrailingInlineToken, normalizeUploadAccessGroup, normalizeWebAccess, noteChatActivity, notifyAgentSaveAttachment, olderChatWindow, oldestChatTime, parseAiAgentValue, parseAttachmentContent, parseIndexingLabel, parseIndexingRequestText, parseLinkedReply, patchProjectSettings, peekImagePreviewUrl, pendingLinkStart, platformApiUrl, prepareDownloadText, presignExpiryEpochMs, previewImageContentType, previewLayoutBox, previewMintCacheToken, previewableExtOf, primeProjectSettings, projectAccessSetting, projectAccessSettingForPath, projectAnswerMode, projectAsksUploadAccess, projectAsksUploadAccessForPath, projectChatGreeting, projectFolderAccessGroups, projectSettingsSettled, projectShareIdenticalFiles, projectSkipDuplicateFiles, projectUploadAccessGroup, projectUploadAccessGroupForPath, projectWebAccess, promotableCopies, providerBodyWasRead, providerDocument, readExpiredAttachmentHref, readyProjectSettings, reconcilerReadsEnabled, recordAccessGroupOf, registerAttachmentParser, registerModelContextWindows, renderInlineLinkHtml, repairUrlEntities, repairUrlWhitespace, requestIdTimeMs, resetFileIndexOnServer, resolveAnswerMode, resolveImagePreviewUrl, resolveSkipDuplicateFiles, resolveWebAccess, retrievalNoteFromText, retrievalNoteOfAnswer, runIndexUniqueId, runRecordDurationMs, runSettleSideEffect, safeDecodeURIComponent, sanitizeAttachmentLinksForHistory, setProjectContextWindow, setProjectSettings, sha1Hex, shareIdenticalFilesFrom, shouldRescueInFlightMessage, sideEffectDone, skapiSupportsStreaming, skipDuplicateFilesEnabled, skipDuplicateFilesFrom, splitLabelForFit, statusPushEnabled, statusPushLive, storedFileLink, streamRecoveryEnabled, streamRecoveryLabels, streamRecoveryPhase, stripFileBlocksFromHistory, transformContentWithImages, transformContentWithOpenAIImages, truncateLabelForDisplay, typewriterResumeIndex, uploadAccessGroupForPathFrom, uploadAccessGroupFrom, uploadAccessGroupOfRecord, uploadAccessHint, uploadAccessLabel, uploadAccessLevelOf, upsertIndexRunRecordSafe, wallClockNow, webAccessEnabled, webAccessFrom };
