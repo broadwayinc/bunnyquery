@@ -311,6 +311,9 @@ export interface ChatState {
 	/** The running half of the last look came back whole (see liveIndexRunning), even when
 	 *  the pending half did not: a file with an open run that is not running is waiting. */
 	liveIndexRunningChecked?: boolean;
+	/** A second complete look, a moment after the first, agreed: one alone can fall between two
+	 *  passes of a live run. */
+	liveIndexConfirmed?: boolean;
 	/** Files a complete look saw leave the queue, kept until they are live again (same keys
 	 *  as liveIndexKeys). The display reads them like done:: markers. */
 	liveIndexSettled?: { [fileKey: string]: boolean };

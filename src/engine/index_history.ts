@@ -49,6 +49,7 @@ export function indexRunOf(rec: any): { path: string; info: IndexRunInfo } | nul
 			error: str(d.error),
 			platform: isAiPlatform(d.platform) ? d.platform : undefined,
 			owner: str(rec.user_id),
+			queue: str(d.queue),
 			linked: d.linked === true ? true : undefined,
 			alias_of: d.linked === true ? str(d.alias_of) : undefined,
 			link_ms: d.linked === true ? num(d.link_ms) : undefined,

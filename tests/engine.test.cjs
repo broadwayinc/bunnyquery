@@ -1,0 +1,191 @@
+// What broke for users in 1.24.0 - 1.28.6, one check each, so it cannot come back unnoticed.
+//   node tests/engine.test.cjs [engine.cjs] [name part]      a released engine as the first argument shows what it had wrong
+const assert = require('assert'), path = require('path'), fs = require('fs');
+const E = require(path.resolve(process.argv[2] || path.join(__dirname, '..', 'dist', 'engine.cjs')));
+const DEV = path.resolve(__dirname, '..', '..');
+const HOUR = 3600e3, now = Date.now();
+const tests = [];
+const test = (name, fn) => tests.push([name, fn]);
+const eq = assert.deepStrictEqual;
+
+// ---------------------------------------------------------------- file names (1.25.1, 1.28.6)
+test('a copy is read as the file it is, in any language', () => {
+    for (const [n, ext] of [['비용.xls의 사본', 'xls'], ['a.PDF (1)', 'pdf'], ['a.tar.gz', 'gz'], ['a.b/c', ''], ['report.xls copy', 'xls'], ['노래.mp3의 사본', 'mp3'], ['noext', '']]) eq(E.fileExt(n), ext, n);
+    eq(E.mediaFileKind('노래.mp3의 사본'), 'audio');
+    eq(E.mimeTypeOfName('노래.mp3의 사본'), 'audio/mpeg');
+    eq(E.mimeTypeOfName('constructor'), null); eq(E.mimeTypeOfName('a.constructor'), null);
+});
+test('a picture is sent under its whole address', () => {
+    eq(E.imageUrlsIn('see https://x.y/Lace.jpg_q50.jpg?v=1 and (https://x.y/b.png).'), ['https://x.y/Lace.jpg_q50.jpg?v=1', 'https://x.y/b.png']);
+});
+test('engine, MCP and worker know the same file types', () => {
+    const mcp = path.join(DEV, 'mcp/cloud-import/content-types.js'), worker = path.join(DEV, 'infra/admin/connect/client_secret_key_request_worker/media_index.py');
+    if (!fs.existsSync(mcp) || !fs.existsSync(worker)) return 'skipped: mcp / infra are not beside this folder';
+    const py = fs.readFileSync(worker, 'utf8');
+    const { knownTypeOf } = require(mcp);
+    const named = [...fs.readFileSync(mcp, 'utf8').split('module.exports')[0].matchAll(/['\s]([a-z0-9]+)'?: '(?:[a-z]+\/)/g)].map((m) => m[1]);
+    assert(named.length > 40);
+    for (const kind of ['VIDEO', 'AUDIO']) {
+        const list = [...py.split(`MEDIA_${kind}_EXTS = frozenset((`)[1].split('))')[0].matchAll(/^[^#\n]*/gm)].join(' ').match(/"([a-z0-9]+)"/g).map((s) => s.slice(1, -1));
+        assert(list.length > 10);
+        for (const ext of list) {
+            eq(E.mediaFileKind('a.' + ext), kind.toLowerCase(), 'engine misses .' + ext);
+            assert.match(String(E.mimeTypeOfName('a.' + ext)), new RegExp('^' + kind.toLowerCase()), 'no type for .' + ext);
+        }
+    }
+    for (const ext of named) eq(E.mimeTypeOfName('a.' + ext), knownTypeOf('a.' + ext), '.' + ext);
+    const mcpName = require(path.join(DEV, 'mcp/file-name.js')).plainFileName;
+    for (const n of ['비용.xls의 사본', 'a.pdf (1)', 'a.b/c.d e', 'x', 'a.jpg_q50.jpg']) eq(E.plainFileName(n), mcpName(n), n);
+});
+
+// ---------------------------------------------------------------- the question (1.28.2, 1.28.4)
+test('an earlier question without an answer is not asked again', () => {
+    for (const platform of ['claude', 'openai', 'gemini', 'grok']) {
+        const m = E.buildBoundedChatMessages({ platform, model: undefined, systemPrompt: 's', projectId: 'p', history: ['q1', 'q2', 'q3'].map((content) => ({ role: 'user', content })) }).messages;
+        eq(m.map((x) => x.role[0]).join(''), 'uauau', platform);
+    }
+});
+test('the assistant names no setting that is gone', () => {
+    const p = E.buildChatSystemPrompt({ projectId: 'p', serviceName: 'B', canUpload: true, client: 'console' });
+    assert(p.length > 2000); assert(!/base prompt/i.test(p));
+});
+
+// ---------------------------------------------------------------- the chat's rows (1.27.2, 1.28.4, 1.28.5)
+const msg = (t, i) => ({ role: i % 2 ? 'assistant' : 'user', content: 'x' + i, _ts: t, _localId: 'm' + i, _serverItemId: 'i' + i });
+const rows = (messages, runStubs, o = {}) => E.buildChatDisplayList(messages, { runStubs, now, liveIndexKeys: {}, doneKeys: {}, windowedIndexing: true, ...o });
+test('messages stay on screen when the first indexing row arrives', () => {
+    const ms = Array.from({ length: 10 }, (_, i) => msg(now - HOUR * (10 - i), i)), shown = { from: 0 }, start = now - 1000;
+    eq(E.chatWindowCut(rows(ms, {}), start, shown), 0);
+    const list = rows(ms, { 'a.txt': { status: 'working', started: now, filename: 'a.txt' } }, { liveIndexKeys: { 'a.txt': true } });
+    eq(list.length, 11);
+    eq(E.chatWindowCut(list, start, shown), 0);
+});
+test('a chat with files of another user reads one page of index records, not all', () => {
+    let pages = 0;
+    for (let i = 0; i < 50; i++) if (E.olderHistorySource({ chatWhole: true, chatFrom: now - HOUR, indexWhole: false, readTo: now - i, indexPages: 1 - pages, rowsShown: false }) === 'index') pages++;
+    assert(pages <= 1, pages + ' pages');
+});
+
+// ---------------------------------------------------------------- a run that stopped
+const stub = (o) => ({ status: 'working', started: now - 30 * 24 * HOUR, filename: 'a.pdf', ...o });
+const state = (run, o) => { const r = rows([], { 'a.pdf': run }, o).find((e) => e.kind === 'indexing').group; return [r.status, r.errorReason]; };
+test('a file whose indexing stopped long ago is not called indexed', () => {
+    const [st, why] = state(stub(), { liveIndexChecked: true });
+    eq(st, 'error'); assert.match(String(why), /stopped/);
+});
+test('one look at the queue is not enough to call it stopped', () => {
+    const g = rows([], { 'a.pdf': stub() }, { liveIndexChecked: true, liveIndexConfirmed: false }).find((e) => e.kind === 'indexing').group;
+    eq([g.status !== 'error', g.status !== 'done', g.resolving], [true, true, true]);
+    eq(state(stub(), { liveIndexChecked: true, liveIndexConfirmed: true })[0], 'error');
+});
+test('... but one with an end marker, a recent one, or one still in the queue is left as it was', () => {
+    eq(state(stub(), { liveIndexChecked: true, doneKeys: { 'a.pdf': true } })[0], 'done');
+    eq(state(stub({ started: now - HOUR }), { liveIndexChecked: true })[0], 'done');
+    eq(state(stub(), { liveIndexChecked: true, liveIndexKeys: { 'a.pdf': true } })[0], 'active');
+    // the queue is longer than one look at it: the file may be waiting there
+    const g = rows([], { 'a.pdf': stub({ started: now - 9 * HOUR }) }, { liveIndexChecked: false, liveIndexRunningChecked: true, liveIndexRunningKeys: {} }).find((e) => e.kind === 'indexing').group;
+    eq([g.status, g.queued], ['active', true]);
+    // another user's queue cannot be seen: it gets a day
+    eq([E.indexRunStopped(stub({ started: now - 9 * HOUR }), now, true), E.indexRunStopped(stub({ started: now - 25 * HOUR }), now, true)], [false, true]);
+    eq(E.indexRunStopped(stub({ started: undefined }), now), false);
+});
+
+// ---------------------------------------------------------------- Reindex and Overwrite
+/** A session on a fake skapi; `log` holds what went out, in order. */
+function world({ queued = true, stored = {} } = {}) {
+    const log = [], w = { log, uploads: [] };
+    global.fetch = async (u, o) => ({ ok: true, headers: { get: (h) => (h === 'content-length' ? String(stored.size || 777) : stored.type || 'application/pdf') } });
+    E.configureChatEngine({
+        poll: 0, mcpBaseUrl: 'https://mcp.test' + (world.n = (world.n || 0) + 1),
+        forwardRequest: async (form, o) => {
+            const r = o || form;
+            if (/index-reset/.test(r.url)) {
+                if (r.data.probe) { log.push('probe'); if (!queued) throw Object.assign(new Error('no'), { code: 'X' }); return { recreate: true }; }
+                log.push('reset'); w.reset = r; if (!r.queue) return { path: r.data.path, removed: 1 }; w.resetOptions = r; return { id: 'r1', poll: () => new Promise((d) => setTimeout(() => { log.push('reset ran'); d({}); }, 30)) };
+            }
+            if (w.fail) { log.push('index refused'); throw new Error('Network error'); }
+            log.push('index'); w.index = r; return { id: 'a' + log.length, status: 'pending', poll: () => new Promise(() => { }) };
+        },
+        forwardRequestHistory: async () => ({ list: [], endOfList: true }),
+        upsertIndexRunRecord: (x) => { log.push('run:' + x.patch.status); },
+    });
+    const pid = 'p' + world.n;
+    w.s = new E.ChatSession({
+        getIdentity: () => ({ projectId: pid, platform: 'claude', userId: 'u', owner: 'o', serviceName: 'B' }), notify() { }, isChatVisible: () => true, isViewMounted: () => false,
+        getMimeType: (n) => (E.mimeTypeOfName ? E.mimeTypeOfName(n) : null), renderAttachmentChips() { }, updateComposerControls() { }, storagePathFor: (p) => p,
+        getTemporaryUrl: async (p) => 'https://db.test/' + p, readFileAccessGroup: async () => { log.push('group'); return 'private'; },
+        deleteExistingFileRecord: async () => { log.push('delete'); }, ensureFileIndexRecord: async (p, meta, g) => { log.push('ensure'); w.ensured = { meta, g }; },
+        uploadAccessGroup: async () => 'authorized', scrollToBottomIfSticky() { }, resetOverwriteBatch() { },
+        uploadFile: async (a) => { if (a.checkExistence) throw Object.assign(new Error('exists'), { code: 'EXISTS' }); log.push('upload'); },
+        promptOverwrite: async () => w.choice || 'overwrite',
+    });
+    return w;
+}
+const att = (o) => ({ id: 1, kind: 'file', name: 'a.pdf', file: { name: 'a.pdf', size: 5, type: 'application/pdf' }, storagePath: 'a.pdf', status: 'pending', ...o });
+const order = (w) => w.log.filter((x) => /^(delete|ensure|reset|index|upload|run:working)$/.test(x));
+test('Reindex from the chat is cleared by the server, each file in a line of its own', async () => {
+    const w = world({ stored: { size: 4242 } });
+    eq(await w.s.reindexStoredFiles([{ storagePath: 'd/a.pdf', size: 1 }, { storagePath: 'b.pdf', size: 1 }]), 2);
+    eq(order(w), ['reset', 'index', 'reset', 'index']);
+    eq(w.log.filter((x) => x === 'probe').length, 1);
+    const h = 'x-bq-file-group';
+    assert(w.index.headers[h]); eq(w.reset.headers[h], w.index.headers[h]); eq(w.reset.queue, w.index.queue);
+    eq(w.reset.data.recreate.meta.size, 4242); eq(w.reset.data.recreate.access_group, 'private'); eq(w.reset.data.recreate.run.status, undefined);
+});
+test('a reset that is queued while the indexing request is lost ends as failed, not as working for good', async () => {
+    const w = world(); w.fail = true;
+    eq(await w.s.reindexStoredFiles([{ storagePath: 'a.pdf' }]), 0); await new Promise((r) => setTimeout(r, 80));
+    eq(w.log.filter((x) => /reset|refused|run/.test(x)), ['reset', 'index refused', 'reset ran', 'run:error']);
+    eq(w.resetOptions.poll, 0); // or the widget waits until the reset has run
+});
+test('... and by the page when the server cannot', async () => {
+    const w = world({ queued: false });
+    eq(await w.s.reindexStoredFiles([{ storagePath: 'a.pdf' }]), 1);
+    eq(order(w), ['delete', 'ensure', 'run:working', 'index']); eq(w.ensured.g, 'private');
+});
+test('Overwrite clears the old index right before the new one is sent', async () => {
+    const w = world(); await w.s.uploadSingleAttachment(att());
+    eq(order(w), ['upload', 'reset', 'index']); eq(w.reset.data.recreate.access_group, 'private'); eq(w.reset.data.recreate.meta.size, 5);
+    const k = world({ stored: { size: 99 } }); k.choice = 'reindex'; await k.s.uploadSingleAttachment(att());
+    eq(order(k), ['reset', 'index']); eq(k.reset.data.recreate.meta.size, 99);
+});
+test('an upload cancelled before it is sent to indexing leaves the old index alone', async () => {
+    const w = world(), a = att(); const host = w.s.host, real = host.readFileAccessGroup;
+    host.readFileAccessGroup = async (p) => { a._cancelled = true; return real(p); };
+    await w.s.uploadSingleAttachment(a).then(() => assert.fail('not cancelled'), () => { });
+    eq(order(w), ['upload']);
+});
+test('a new file is recorded first, then sent', async () => {
+    const w = world(); w.s.host.uploadFile = async () => { w.log.push('upload'); };
+    await w.s.uploadSingleAttachment(att()); eq(order(w), ['upload', 'ensure', 'run:working', 'index']);
+});
+
+// ---------------------------------------------------------------- lists read to the end
+/** skapi as it is: one place per query for fetchMore. */
+function lists(n, size) {
+    const items = Array.from({ length: n }, (_, i) => i); let place = 0;
+    return async (o) => {
+        const s = o.startKey ? o.startKey.i : o.fetchMore ? place : 0, e = s + size; place = e;
+        await new Promise((r) => setTimeout(r, Math.random() * 3));
+        return { list: items.slice(s, e), endOfList: e >= n, startKey: e >= n ? 'end' : { i: e } };
+    };
+}
+test('two reads of the same list at once both get all of it', async () => {
+    const read = lists(95, 10), got = [[], [], []];
+    const whole = await Promise.all(got.map((g) => E.readPages(read, (r) => { g.push(...r.list); })));
+    eq(whole, [true, true, true]); for (const g of got) eq(g, Array.from({ length: 95 }, (_, i) => i));
+    let n = 0; eq(await E.readPages(lists(95, 10), () => { n++; }, { maxPages: 4 }), false); eq(n, 4);
+    n = 0; eq(await E.readPages(async () => { n++; return { list: [1], endOfList: false }; }, () => { }), false); eq(n, 1);
+});
+
+(async () => {
+    const quiet = console.log; let bad = 0; const only = process.argv[3];
+    for (const [name, fn] of tests) {
+        if (only && !name.includes(only)) continue;
+        console.log = console.warn = console.error = () => { };
+        let r, err; try { r = await Promise.race([fn(), new Promise((_, j) => setTimeout(() => j(new Error('no answer in 8 s')), 8000))]); } catch (e) { err = e; }
+        console.log = quiet;
+        if (err) { bad++; console.log('FAIL ' + name + '\n       ' + String(err.message).split('\n').filter(Boolean).slice(0, 12).join('\n       ')); } else console.log('ok   ' + name + (r ? ' (' + r + ')' : ''));
+    }
+    console.log(bad ? bad + ' FAILED' : 'all ' + tests.length + ' passed'); process.exit(bad ? 1 : 0);
+})();

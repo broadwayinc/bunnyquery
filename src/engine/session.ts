@@ -37,6 +37,10 @@ import {
 	isBgIndexingQueue,
 	buildHistoryItemFullId,
 	upsertIndexRunRecordSafe,
+	queueFileIndexReset,
+	releaseServerRunMint,
+	readStoredFileMeta,
+	warmQueuedReset,
 	rememberMcpListTools,
 	forgetMcpListToolsOnFailure,
 	noteClaudeWebSearchRefusal,
@@ -64,6 +68,7 @@ import { chatCacheKey, indexScopeKey, mapHistoryListToMessages, extractLastUserT
 import { wallClockNow, requestIdTimeMs, messageTimeMs } from './time';
 import { parseAttachmentContent } from './attachment_parsers';
 import { copiesToPromote } from './identical';
+import { mimeTypeOfFile } from './file_name';
 import type { ChatHost, ChatState, ChatMessage, ChatIdentity, PinnedDispatchContext, IndexQueueSnapshot } from './host';
 import type { IndexingGroup } from './indexing_groups';
 import type { UploadAccessGroup } from './project_settings';
@@ -991,6 +996,7 @@ export class ChatSession {
 			liveIndexRunning: {},
 			liveIndexRunningChecked: false,
 			liveIndexSettled: {},
+			liveIndexConfirmed: false,
 			stoppedIndexIds: {},
 			reconnecting: false,
 			signInNeeded: false,
@@ -1024,8 +1030,9 @@ export class ChatSession {
 	/** What the display layer needs to decide whether a run is finished. `keys` holds
 	 *  every file the server still has indexing work for; `checked` is false until the
 	 *  first answer for this chat, and false means "we do not know yet". */
-	getLiveIndexState(): { keys: { [fileKey: string]: boolean }; checked: boolean; running: { [fileKey: string]: boolean }; runningChecked: boolean; settled: { [fileKey: string]: boolean } } {
-		return { keys: this.state.liveIndexKeys, checked: this.state.liveIndexChecked, running: this.state.liveIndexRunning || {}, runningChecked: !!this.state.liveIndexRunningChecked, settled: this.state.liveIndexSettled || {} };
+	private _firstIndexLookAt = 0;
+	getLiveIndexState(): { keys: { [fileKey: string]: boolean }; checked: boolean; running: { [fileKey: string]: boolean }; runningChecked: boolean; settled: { [fileKey: string]: boolean }; confirmed: boolean } {
+		return { keys: this.state.liveIndexKeys, checked: this.state.liveIndexChecked, running: this.state.liveIndexRunning || {}, runningChecked: !!this.state.liveIndexRunningChecked, settled: this.state.liveIndexSettled || {}, confirmed: !!this.state.liveIndexConfirmed };
 	}
 
 	/** Passes that were on a row when the user stopped it, so the display layer can
@@ -1256,6 +1263,7 @@ export class ChatSession {
 			if (!d || !d.storagePath) return;
 			var storagePath = d.storagePath;
 			var name = d.name || storagePath.split('/').filter(Boolean).pop() || storagePath;
+			var size = d.size;
 			var mime = d.mime || self.host.getMimeType(name) || undefined;
 			chain = chain.then(function () {
 				var claimed = false;
@@ -1272,19 +1280,35 @@ export class ChatSession {
 							: undefined;
 					}).then(function () {
 						if (!url) return;
-						if (typeof self.host.deleteExistingFileRecord === 'function') {
-							return Promise.resolve(self.host.deleteExistingFileRecord(storagePath)).catch(function () { });
-						}
-					}).then(function () {
-						if (!url) return;
-						if (typeof self.host.ensureFileIndexRecord === 'function') {
-							return Promise.resolve(self.host.ensureFileIndexRecord(storagePath, { name: name, mime: mime, size: d.size }, group)).catch(function () { });
-						}
+						// What is IN STORAGE: the picked file can have other bytes under the name.
+						return readStoredFileMeta(url).then(function (stored) {
+							if (typeof stored.size === 'number') size = stored.size;
+							if (stored.mime) mime = stored.mime;
+						});
 					}).then(function () {
 						if (!url || group || typeof self.host.uploadAccessGroup !== 'function') return;
-						// No stored group (the file record was gone): the group the
-						// re-created record was just written at.
+						// No stored group (the file record was gone): decided once, before the reset,
+						// for the re-created record and the prompt alike.
 						return Promise.resolve(self.host.uploadAccessGroup(storagePath)).then(function (g) { group = g || undefined; }).catch(function () { });
+					}).then(function () {
+						if (!url) return;
+						// Queued ahead of the first pass, not waited for, as on the Files page: the
+						// server clears and re-creates the records, also when this page is closed.
+						return queueFileIndexReset({
+							service: id.projectId, owner: id.owner, storagePath: storagePath,
+							userId: id.userId || id.projectId, accessGroup: group,
+							meta: { name: name, mime: mime, size: size },
+							run: { filename: name, started: Date.now(), platform: id.platform as AiPlatformName },
+							fileGroup: true,
+						}).then(function (queuedReset) {
+							if (queuedReset) return;
+							var cleared: Promise<any> = typeof self.host.deleteExistingFileRecord === 'function'
+								? Promise.resolve(self.host.deleteExistingFileRecord(storagePath)).catch(function () { }) : Promise.resolve();
+							return cleared.then(function () {
+								if (typeof self.host.ensureFileIndexRecord !== 'function') return;
+								return Promise.resolve(self.host.ensureFileIndexRecord(storagePath, { name: name, mime: mime, size: size }, group)).catch(function () { });
+							});
+						});
 					}).then(function () {
 						if (!url) { self.releaseIndexRun(storagePath); return; }
 						return self.trackIndexDispatch(notifyAgentSaveAttachment({
@@ -1296,7 +1320,9 @@ export class ChatSession {
 							userId: id.userId || id.projectId,
 							serviceName: id.serviceName,
 							serviceDescription: id.serviceDescription,
-							attachment: { name: name, storagePath: storagePath, mime: mime, size: d.size, url: url, accessGroup: group },
+							attachment: { name: name, storagePath: storagePath, mime: mime, size: size, url: url, accessGroup: group },
+							// a line of its own, so a batch is indexed side by side
+							fileGroup: true,
 						})).then(function (ack: any) {
 							if (ack && typeof ack.id === 'string') {
 								queued += 1;
@@ -1307,7 +1333,7 @@ export class ChatSession {
 									storagePath: storagePath,
 									isReindex: true,
 									mime: mime,
-									size: d.size,
+									size: size,
 									status: ack.status === 'running' ? 'running' : 'pending',
 									poll: ack.poll,
 								});
@@ -1321,6 +1347,7 @@ export class ChatSession {
 					});
 				}).catch(function (err: any) {
 					console.error('[chat-engine] reindex of a stored file failed', storagePath, err);
+					releaseServerRunMint(id.projectId, storagePath);
 					if (claimed) self.releaseIndexRun(storagePath);
 				});
 			});
@@ -1526,6 +1553,10 @@ export class ChatSession {
 		this.state.liveIndexRunning = running;
 		this.state.liveIndexRunningChecked = !runningTruncated;
 		this.state.liveIndexChecked = nowChecked;
+		if (nowChecked && !this.state.liveIndexConfirmed) {
+			if (!this._firstIndexLookAt) this._firstIndexLookAt = nowMs();
+			else if (nowMs() - this._firstIndexLookAt >= 1500) { this.state.liveIndexConfirmed = true; changed = true; }
+		}
 		this._liveIndexAt = nowMs();
 		// Claim the snapshot for the CURRENT chat. Both callers verify identity before
 		// recording, so this is always true - but only _refreshLiveIndexKeys used to say
@@ -1548,6 +1579,8 @@ export class ChatSession {
 		this.state.liveIndexRunning = {};
 		this.state.liveIndexRunningChecked = false;
 		this.state.liveIndexSettled = {};
+		this.state.liveIndexConfirmed = false;
+		this._firstIndexLookAt = 0;
 		this.state.liveIndexChecked = false;
 		this._liveIndexAt = 0;
 		// Steps loaded into rows belong to that chat too.
@@ -9964,7 +9997,7 @@ export class ChatSession {
 						if (duplicateOf || !refused || typeof self.host.ensureFileIndexRecord !== 'function') throw err;
 						madeRecord = !existedBefore;
 						return Promise.resolve(self.host.ensureFileIndexRecord(member.storagePath, {
-							name: member.file.name, mime: member.file.type || self.host.getMimeType(member.file.name), size: member.file.size,
+							name: member.file.name, mime: mimeTypeOfFile(member.file, function (n) { return self.host.getMimeType(n); }) || undefined, size: member.file.size,
 						})).then(function () { return self.host.getTemporaryUrl(member.storagePath); });
 					});
 				}).then(function (url: string) {
@@ -9986,7 +10019,7 @@ export class ChatSession {
 							storagePath: duplicateOf,
 							name: member.file.name,
 							size: member.file.size,
-							mime: member.file.type || self.host.getMimeType(member.file.name) || undefined,
+							mime: mimeTypeOfFile(member.file, function (n) { return self.host.getMimeType(n); }) || undefined,
 						});
 						reusedCount += 1;
 						if (att.kind !== 'folder') { att.uploadedUrl = url; att.storagePath = duplicateOf; att.reused = true; }
@@ -9996,7 +10029,7 @@ export class ChatSession {
 					}
 					urls.push({ name: member.relPath, url: url, storagePath: member.storagePath });
 					if (att.kind !== 'folder') { att.uploadedUrl = url; att.storagePath = member.storagePath; }
-					var mime = member.file.type || self.host.getMimeType(member.file.name);
+					var mime = mimeTypeOfFile(member.file, function (n) { return self.host.getMimeType(n); });
 					// Delete-then-repost: when the file already existed (Reindex or
 					// Overwrite), delete the stale "src::<storagePath>" index record
 					// first — the skapi backend cascades the delete to its
@@ -10021,13 +10054,11 @@ export class ChatSession {
 					// delete below destroys it: a re-index or an overwrite keeps the file's
 					// visibility instead of re-deciding it (host.readFileAccessGroup).
 					var existingGroup: UploadAccessGroup | null = null;
-					// True once the old index of a file that was already here has been
-					// cleared. A cancel that lands BEFORE that leaves the old index as it
-					// is (a file the user chose to keep and Reindex must not end up with
-					// no index at all because the reindex was cancelled); one that lands
-					// after it still re-creates the file record, which describes a file
-					// that is stored either way.
-					var clearedOld = false;
+					// A kept file ("Reindex"): the size and type of the copy in storage, not of the
+					// file that was picked, whose bytes can differ.
+					var size: number | undefined = member.file.size;
+					// Asked now, so the reset below does not wait for it.
+					if (existedBefore) warmQueuedReset(id.projectId, id.owner);
 					var preIndex = self.claimIndexRun(member.storagePath).then(function (claimed) {
 						alreadyIndexing = !claimed;
 						if (alreadyIndexing) {
@@ -10045,26 +10076,50 @@ export class ChatSession {
 							})
 							: Promise.resolve();
 						return readGroup.then(function () {
-							if (att._cancelled) return;
-							if (typeof self.host.deleteExistingFileRecord === 'function') {
-								clearedOld = true;
-								return Promise.resolve(self.host.deleteExistingFileRecord(member.storagePath)).catch(function () { });
-							}
+							if (!hadExists) return;
+							return readStoredFileMeta(url).then(function (stored) {
+								size = stored.size;
+								if (stored.mime) mime = stored.mime;
+							});
 						});
 					});
 					preIndex = preIndex.then(function () {
 						if (alreadyIndexing) return;
-						// Cancelled before anything was cleared: no record to make (the
-						// cancel below drops any made early for a new file).
-						if (att._cancelled && !clearedOld) return;
+						// Cancelled: no record to make (the cancel below drops any made early
+						// for a new file). A file that was already here keeps its old index
+						// until its new one is sent, see clearOldIndex.
+						if (att._cancelled || existedBefore) return;
 						if (typeof self.host.ensureFileIndexRecord !== 'function') return;
-						if (!existedBefore) madeRecord = true;
+						madeRecord = true;
 						return Promise.resolve(self.host.ensureFileIndexRecord(member.storagePath, {
 							name: member.file.name,
 							mime: mime || undefined,
 							size: member.file.size,
-						}, existingGroup || undefined)).catch(function () { });
+						})).catch(function () { });
 					});
+					// Delete-then-repost of a file that was already here, right before its first
+					// pass is sent and after the last moment a cancel is honoured: queued on the
+					// server ahead of that pass (a closed page leaves nothing half cleared), or
+					// done from here when the server cannot take it.
+					var clearOldIndex = function (): Promise<any> {
+						if (!existedBefore) return Promise.resolve();
+						return queueFileIndexReset({
+							service: id.projectId, owner: id.owner, storagePath: member.storagePath,
+							userId: id.userId || id.projectId, accessGroup: accessGroup,
+							meta: { name: member.file.name, mime: mime || undefined, size: size },
+							run: { filename: member.file.name, started: Date.now(), platform: id.platform as AiPlatformName },
+						}).then(function (queuedReset) {
+							if (queuedReset) return;
+							var cleared: Promise<any> = typeof self.host.deleteExistingFileRecord === 'function'
+								? Promise.resolve(self.host.deleteExistingFileRecord(member.storagePath)).catch(function () { }) : Promise.resolve();
+							return cleared.then(function () {
+								if (typeof self.host.ensureFileIndexRecord !== 'function') return;
+								return Promise.resolve(self.host.ensureFileIndexRecord(member.storagePath, {
+									name: member.file.name, mime: mime || undefined, size: size,
+								}, accessGroup)).catch(function () { });
+							});
+						});
+					};
 					// The access group the host actually recorded this file at. Read
 					// AFTER ensureFileIndexRecord so the value here is the one the
 					// "src::" record really carries, never a second guess at it.
@@ -10111,7 +10166,7 @@ export class ChatSession {
 					self.host.renderAttachmentChips();
 					// Tracked so a chat waiting on awaitIndexingDrained cannot be sent
 					// in the window between this call and the queue accepting it.
-					return self.trackIndexDispatch(notifyAgentSaveAttachment({
+					return self.trackIndexDispatch(clearOldIndex().then(function () { return notifyAgentSaveAttachment({
 						platform: id.platform as AiPlatformName,
 						model: id.model,
 						service: id.projectId,
@@ -10122,11 +10177,11 @@ export class ChatSession {
 						serviceDescription: id.serviceDescription,
 						attachment: {
 							name: member.file.name, storagePath: member.storagePath,
-							mime: mime || undefined, size: member.file.size, url: url,
+							mime: mime || undefined, size: size, url: url,
 							accessGroup: accessGroup,
 						},
 						parsedContent: parsedContent || undefined,
-					}).then(function (ack: any) {
+					}); }).then(function (ack: any) {
 						if (ack && typeof ack.id === 'string') {
 							self.bgTaskQueue.push({
 								projectId: id.projectId, platform: id.platform as AiPlatformName, id: ack.id,
@@ -10135,7 +10190,7 @@ export class ChatSession {
 								storagePath: member.storagePath,
 								isReindex: hadExists,
 								mime: mime || undefined,
-								size: member.file.size,
+								size: size,
 								status: ack.status === 'running' ? 'running' : 'pending',
 								poll: ack.poll,
 								// Puts this file's row directly above the chat turn it was

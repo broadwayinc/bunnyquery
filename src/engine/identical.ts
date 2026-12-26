@@ -27,6 +27,7 @@
  */
 import { chatEngineConfig, resolveForwardRequest } from './config';
 import { formatIndexDuration } from './time';
+import { readPages } from './paging';
 
 /** Tag on every linked copy's done:: marker. */
 export const LINKED_COPY_TAG = 'bq_linked';
@@ -275,21 +276,16 @@ export async function listContentClaims(skapi: any, service: string, maxPages = 
 	if (!skapi || typeof skapi.getUniqueId !== 'function' || !service) return null;
 	try {
 		var out = new Set<string>();
-		var fetchMore = false;
-		for (var page = 0; page < maxPages; page++) {
-			var res: any = await skapi.getUniqueId(
-				{ service: service, unique_id: CONTENT_CLAIM_PREFIX, condition: 'gte' },
-				{ limit: 1000, fetchMore: fetchMore },
-			);
+		var whole = await readPages(function (o) {
+			return skapi.getUniqueId({ service: service, unique_id: CONTENT_CLAIM_PREFIX, condition: 'gte' }, o);
+		}, function (res) {
 			var list = listOf(res);
 			for (var i = 0; i < list.length; i++) {
 				var id = typeof list[i] === 'string' ? list[i] : (list[i] && list[i].unique_id);
 				if (typeof id === 'string' && id.indexOf(CONTENT_CLAIM_PREFIX) === 0) out.add(id);
 			}
-			if (!res || res.endOfList !== false) return out;
-			fetchMore = true;
-		}
-		return null;
+		}, { maxPages: maxPages });
+		return whole ? out : null;
 	} catch (err: any) {
 		var msg = String((err && (err.code || err.message)) || err || '');
 		if (/NOT_EXISTS|not exist/i.test(msg)) return new Set<string>();
@@ -306,12 +302,9 @@ export async function listLinkedCopies(skapi: any, service: string, maxPages = 1
 	if (!skapi || typeof skapi.getRecords !== 'function' || !service) return null;
 	var out = new Map<string, LinkedMarker>();
 	try {
-		var fetchMore = false;
-		for (var page = 0; page < maxPages; page++) {
-			var res: any = await skapi.getRecords(
-				{ service: service, table: { name: '__INDEXING__', access_group: 'authorized' }, tag: LINKED_COPY_TAG },
-				{ limit: 1000, fetchMore: fetchMore },
-			);
+		await readPages(function (o) {
+			return skapi.getRecords({ service: service, table: { name: '__INDEXING__', access_group: 'authorized' }, tag: LINKED_COPY_TAG }, o);
+		}, function (res) {
 			var list = listOf(res);
 			for (var i = 0; i < list.length; i++) {
 				var r = list[i] || {};
@@ -320,9 +313,7 @@ export async function listLinkedCopies(skapi: any, service: string, maxPages = 1
 				var mk = linkedMarkerOf(r.data);
 				if (mk) out.set(uid.slice(6), mk);
 			}
-			if (!res || res.endOfList !== false) return out;
-			fetchMore = true;
-		}
+		}, { maxPages: maxPages });
 		return out;
 	} catch (err: any) {
 		var msg = String((err && (err.code || err.message)) || err || '');

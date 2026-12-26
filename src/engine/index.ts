@@ -152,6 +152,7 @@ export * from './image_preview';
 export * from './time';
 export * from './index_history';
 export * from './file_name';
+export * from './paging';
 export * from './ai_agent';
 export * from './platforms';
 // The SSE parser. skapi relays the provider's bytes without reading them, so this is
@@ -286,6 +287,8 @@ export {
 	type BuildDisplayListOptions,
 	type RunStubInfo,
 	RUN_RECORD_WORKING_STALE_MS,
+	INDEX_STOPPED_REASON,
+	indexRunStopped,
 } from './indexing_groups';
 
 export {
@@ -301,6 +304,10 @@ export {
 	indexDoneUniqueId,
 	runIndexUniqueId,
 	resetFileIndexOnServer,
+	queueFileIndexReset,
+	releaseServerRunMint,
+	warmQueuedReset,
+	readStoredFileMeta,
 	type IndexResetResult,
 	upsertIndexRunRecordSafe,
 	type IndexRunStatus,

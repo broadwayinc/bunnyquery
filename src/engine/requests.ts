@@ -17,7 +17,7 @@ import { buildIndexingSystemPrompt, buildIndexingUserMessage, buildIndexingConti
 import { fileExt, imageUrlsIn } from './file_name';
 import { isServerExtractable, isPagedReadFile, isImageVisionFile, mediaFileKind, isWindowedReadFile, makeExtractPlaceholder, makeRenderPlaceholder, makeWindowPlaceholder, RENDER_PAGES_PER_WINDOW, type ExtractDirective, type FileUrlDirective } from './office';
 import { chatEngineConfig, resolveForwardRequest, resolveForwardRequestHistory, pollOpt, windowedIndexingEnabled, liveStreamingEnabled, liveStreamingSocketEnabled, resolveWebAccess, resolveAnswerMode, statusPushEnabled } from './config';
-import { type AnswerMode, type UploadAccessGroup, projectShareIdenticalFiles } from './project_settings';
+import { type AnswerMode, type UploadAccessGroup, projectShareIdenticalFiles, normalizeUploadAccessGroup } from './project_settings';
 import { csrEnvelopeError } from './errors';
 import { joinClaudeText, type ClaudeTextPart } from './sse';
 import type { ChatIdentity } from './host';
@@ -1497,7 +1497,9 @@ export async function notifyAgentSaveAttachment(info: AttachmentSaveInfo) {
 	// BEFORE calling here, so the record's `reference: src::<path>` resolves. The
 	// dispatch promise is tapped below so an enqueue that never reached the queue
 	// closes the record as an error instead of leaving 'working' dangling.
-	if (!continuing) {
+	// Not when the server writes it: a queued reset makes the record after its deletes
+	// (queueFileIndexReset); one written here would land first and be deleted by it.
+	if (!continuing && !serverMintsRun.delete(runMintKey(service, attachment.storagePath))) {
 		upsertIndexRunRecordSafe(service, attachment.storagePath, {
 			status: 'working',
 			filename: attachment.name,
@@ -1509,13 +1511,14 @@ export async function notifyAgentSaveAttachment(info: AttachmentSaveInfo) {
 	const tapDispatchFailure = (p: Promise<any>): Promise<any> => {
 		if (continuing) return p;
 		return p.then(
-			(ack: any) => ack,
+			(ack: any) => { queuedResets.delete(runMintKey(service, attachment.storagePath)); return ack; },
 			(err: any) => {
-				upsertIndexRunRecordSafe(service, attachment.storagePath, {
+				// After the file's queued reset, which would write 'working' over it.
+				void queuedResetDone(runMintKey(service, attachment.storagePath)).then(() => upsertIndexRunRecordSafe(service, attachment.storagePath, {
 					status: 'error',
 					finished: Date.now(),
 					error: (err && (err.message || String(err))) || 'The indexing request could not be enqueued.',
-				});
+				}));
 				throw err;
 			},
 		);
@@ -2056,6 +2059,152 @@ export async function resetFileIndexOnServer(args: { service: string; owner?: st
 		return null;
 	} catch {
 		return null;
+	}
+}
+
+// Files whose next 'working' run record the SERVER writes, because their reset was queued.
+const serverMintsRun = new Set<string>();
+// The queued resets by the same key, for as long as their file's indexing request is not accepted.
+const queuedResets = new Map<string, any>();
+/** Resolves once this file's queued reset has run, or after a minute; at once when there is none. */
+function queuedResetDone(key: string): Promise<void> {
+	const ack = queuedResets.get(key);
+	queuedResets.delete(key);
+	if (!ack || typeof ack.poll !== 'function') return Promise.resolve();
+	return Promise.race([
+		Promise.resolve().then(() => ack.poll({ latency: 2000 })).then(() => undefined, () => undefined),
+		new Promise<void>((r) => { setTimeout(r, 60000); }),
+	]);
+}
+const runMintKey = (service: string, storagePath: string) => service + '\u0000' + storagePath;
+
+/** Give a queued-reset file's run record back to the client (its indexing request was not sent). */
+export function releaseServerRunMint(service: string, storagePath: string): void {
+	serverMintsRun.delete(runMintKey(service, storagePath));
+}
+
+// Whether the MCP re-creates the file and run records after a queued reset. Asked with
+// {probe: true}, which removes nothing; a server from before it answers 400. Only a yes is
+// kept: a no is asked again next time, so a restarted server is picked up without a reload.
+let queuedResetServer = '';
+// The probe in flight, shared: a batch of files asks once, not once each.
+let queuedResetProbe: Promise<boolean> | null = null;
+function mcpTakesQueuedReset(base: string, service: string, owner?: string): Promise<boolean> {
+	if (queuedResetServer === base) return Promise.resolve(true);
+	if (!queuedResetProbe) {
+		const probe = Promise.resolve().then(() => forwardRequest({
+			service,
+			...(owner ? { owner } : {}),
+			url: base + '/internal/index-reset',
+			method: 'POST',
+			headers: { 'content-type': 'application/json', Authorization: 'Bearer $ACCESS_TOKEN' },
+			data: { probe: true },
+		})).then((res: any) => {
+			const body = typeof res === 'string' ? JSON.parse(res) : res;
+			const yes = !!(body && body.recreate === true);
+			if (yes) queuedResetServer = base;
+			return yes;
+		}).catch(() => false);
+		queuedResetProbe = probe;
+		probe.then(() => { if (queuedResetProbe === probe) queuedResetProbe = null; });
+	}
+	return queuedResetProbe;
+}
+
+/** Ask now, without waiting for it, so the answer is ready when a Reindex or Overwrite queues its
+ *  reset. Asks nothing once a yes is known. Never rejects. */
+export function warmQueuedReset(service: string, owner?: string): void {
+	const base = String(mcpUrl() || '').replace(/\/+$/, '');
+	if (base && service) void mcpTakesQueuedReset(base, service, owner);
+}
+
+/**
+ * Reindex WITHOUT WAITING for the cleanup (owner, 2026-11-22). Puts the MCP's /internal/index-reset
+ * into the user's background indexing queue, the one the indexing request uses, and returns as soon
+ * as skapi has queued it. A queue starts an item only after the one before it has answered, so the
+ * reset is over before the file's first pass starts, and a closed page leaves nothing half cleared.
+ *
+ * The file record and the run record are made by the reset itself (`recreate`), after its deletes.
+ * The caller must send the indexing request only after this resolves: the order the two reach the
+ * queue is the order they run in.
+ *
+ * True when queued. False (never rejects) when it could not be: the caller clears the index itself.
+ */
+export async function queueFileIndexReset(args: {
+	service: string;
+	owner?: string;
+	storagePath: string;
+	/** The value notifyAgentSaveAttachment gets as info.userId: it names the queue. */
+	userId: string;
+	accessGroup?: UploadAccessGroup;
+	meta?: { name?: string; mime?: string; size?: number };
+	run: { filename: string; started: number; platform: AiPlatformName };
+	/** The file is indexed in a FIFO group of its own (AttachmentSaveInfo.fileGroup): the reset must
+	 *  go to that same group, or it would no longer run ahead of the pass. */
+	fileGroup?: boolean;
+}): Promise<boolean> {
+	const base = String(mcpUrl() || '').replace(/\/+$/, '');
+	if (!base || !args?.service || !args.storagePath) return false;
+	// An MCP from before `recreate` would run the reset and leave the file with no file record.
+	if (!(await mcpTakesQueuedReset(base, args.service, args.owner))) return false;
+	const queue = bgIndexingQueueName(args.userId, args.service);
+	const key = runMintKey(args.service, args.storagePath);
+	serverMintsRun.add(key);
+	try {
+		const ack: any = await forwardRequest({
+			service: args.service,
+			...(args.owner ? { owner: args.owner } : {}),
+			queue,
+			// As for the indexing request: with it the widget's skapi-js answers once it is queued.
+			...pollOpt(),
+			url: base + '/internal/index-reset',
+			method: 'POST',
+			headers: {
+				'content-type': 'application/json', Authorization: 'Bearer $ACCESS_TOKEN',
+				...(args.fileGroup ? fileGroupHeader(args.storagePath) : {}),
+			},
+			data: {
+				project_id: args.service,
+				path: args.storagePath,
+				recreate: {
+					access_group: normalizeUploadAccessGroup(args.accessGroup),
+					meta: {
+						name: args.meta?.name,
+						mime: args.meta?.mime,
+						size: typeof args.meta?.size === 'number' ? args.meta.size : undefined,
+					},
+					run: { ...args.run, queue },
+				},
+			},
+		});
+		queuedResets.set(key, ack);
+		return true;
+	} catch (err) {
+		serverMintsRun.delete(key);
+		console.warn('[chat-engine] queueFileIndexReset: could not queue the reset, clearing in the page instead', args.storagePath, err);
+		return false;
+	}
+}
+
+/**
+ * The size and type of the copy IN STORAGE, off a HEAD of its download URL. A Reindex keeps the
+ * stored file, so its record must describe that and not the file the user picked (same name,
+ * possibly other bytes): the duplicate check compares the record's size with later uploads. Fields
+ * the answer does not give are left out. Never rejects.
+ */
+export async function readStoredFileMeta(url: string): Promise<{ size?: number; mime?: string }> {
+	if (!url) return {};
+	try {
+		const res = await fetch(url, { method: 'HEAD' });
+		if (!res.ok) return {};
+		const out: { size?: number; mime?: string } = {};
+		const len = res.headers.get('content-length');
+		if (len !== null && /^\d+$/.test(len.trim())) out.size = Number(len);
+		const type = (res.headers.get('content-type') || '').split(';')[0].trim();
+		if (type && type !== 'application/octet-stream' && type !== 'binary/octet-stream') out.mime = type;
+		return out;
+	} catch {
+		return {};
 	}
 }
 

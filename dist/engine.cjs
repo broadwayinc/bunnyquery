@@ -973,6 +973,87 @@ function imageUrlsIn(text) {
   }
   return out;
 }
+var MIME_BY_EXT = {
+  txt: "text/plain",
+  md: "text/markdown",
+  csv: "text/csv",
+  tsv: "text/tab-separated-values",
+  json: "application/json",
+  html: "text/html",
+  htm: "text/html",
+  js: "text/javascript",
+  ts: "text/plain",
+  css: "text/css",
+  xml: "application/xml",
+  yaml: "text/yaml",
+  yml: "text/yaml",
+  rtf: "application/rtf",
+  pdf: "application/pdf",
+  doc: "application/msword",
+  docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+  xls: "application/vnd.ms-excel",
+  xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+  ppt: "application/vnd.ms-powerpoint",
+  pptx: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+  hwp: "application/x-hwp",
+  hwpx: "application/hwp+zip",
+  epub: "application/epub+zip",
+  eml: "message/rfc822",
+  zip: "application/zip",
+  png: "image/png",
+  jpg: "image/jpeg",
+  jpeg: "image/jpeg",
+  gif: "image/gif",
+  webp: "image/webp",
+  svg: "image/svg+xml",
+  bmp: "image/bmp",
+  tif: "image/tiff",
+  tiff: "image/tiff",
+  heic: "image/heic",
+  heif: "image/heif",
+  avif: "image/avif",
+  mp4: "video/mp4",
+  m4v: "video/x-m4v",
+  mov: "video/quicktime",
+  webm: "video/webm",
+  mkv: "video/x-matroska",
+  avi: "video/x-msvideo",
+  wmv: "video/x-ms-wmv",
+  flv: "video/x-flv",
+  mpg: "video/mpeg",
+  mpeg: "video/mpeg",
+  "3gp": "video/3gpp",
+  "3gpp": "video/3gpp",
+  "3g2": "video/3gpp2",
+  mts: "video/mp2t",
+  m2ts: "video/mp2t",
+  ogv: "video/ogg",
+  asf: "video/x-ms-asf",
+  mp3: "audio/mpeg",
+  m4a: "audio/mp4",
+  aac: "audio/aac",
+  wav: "audio/wav",
+  ogg: "audio/ogg",
+  oga: "audio/ogg",
+  opus: "audio/opus",
+  flac: "audio/flac",
+  wma: "audio/x-ms-wma",
+  amr: "audio/amr",
+  aiff: "audio/aiff",
+  aif: "audio/aiff",
+  caf: "audio/x-caf",
+  weba: "audio/webm",
+  mka: "audio/x-matroska"
+};
+function mimeTypeOfFile(file, byName = mimeTypeOfName) {
+  const type = String(file && file.type || "");
+  const generic = !type || /^(application|binary)\/octet-stream$/i.test(type);
+  return generic ? byName(String(file && file.name || "")) || type || null : type;
+}
+function mimeTypeOfName(name) {
+  const ext = fileExt(name);
+  return Object.prototype.hasOwnProperty.call(MIME_BY_EXT, ext) ? MIME_BY_EXT[ext] : null;
+}
 
 // src/engine/office.ts
 var OFFICE_FILE_EXTENSIONS = /* @__PURE__ */ new Set([
@@ -4056,7 +4137,7 @@ async function notifyAgentContinueIndexing(info) {
 async function notifyAgentSaveAttachment(info) {
   const { platform, service, owner, attachment, parsedContent } = info;
   const continuing = !!info.continueIndexing;
-  if (!continuing) {
+  if (!continuing && !serverMintsRun.delete(runMintKey(service, attachment.storagePath))) {
     upsertIndexRunRecordSafe(service, attachment.storagePath, {
       status: "working",
       filename: attachment.name,
@@ -4068,13 +4149,16 @@ async function notifyAgentSaveAttachment(info) {
   const tapDispatchFailure = (p) => {
     if (continuing) return p;
     return p.then(
-      (ack) => ack,
+      (ack) => {
+        queuedResets.delete(runMintKey(service, attachment.storagePath));
+        return ack;
+      },
       (err) => {
-        upsertIndexRunRecordSafe(service, attachment.storagePath, {
+        void queuedResetDone(runMintKey(service, attachment.storagePath)).then(() => upsertIndexRunRecordSafe(service, attachment.storagePath, {
           status: "error",
           finished: Date.now(),
           error: err && (err.message || String(err)) || "The indexing request could not be enqueued."
-        });
+        }));
         throw err;
       }
     );
@@ -4411,6 +4495,110 @@ async function resetFileIndexOnServer(args) {
     return null;
   }
 }
+var serverMintsRun = /* @__PURE__ */ new Set();
+var queuedResets = /* @__PURE__ */ new Map();
+function queuedResetDone(key) {
+  const ack = queuedResets.get(key);
+  queuedResets.delete(key);
+  if (!ack || typeof ack.poll !== "function") return Promise.resolve();
+  return Promise.race([
+    Promise.resolve().then(() => ack.poll({ latency: 2e3 })).then(() => void 0, () => void 0),
+    new Promise((r) => {
+      setTimeout(r, 6e4);
+    })
+  ]);
+}
+var runMintKey = (service, storagePath) => service + "\0" + storagePath;
+function releaseServerRunMint(service, storagePath) {
+  serverMintsRun.delete(runMintKey(service, storagePath));
+}
+var queuedResetServer = "";
+var queuedResetProbe = null;
+function mcpTakesQueuedReset(base, service, owner) {
+  if (queuedResetServer === base) return Promise.resolve(true);
+  if (!queuedResetProbe) {
+    const probe = Promise.resolve().then(() => forwardRequest({
+      service,
+      ...owner ? { owner } : {},
+      url: base + "/internal/index-reset",
+      method: "POST",
+      headers: { "content-type": "application/json", Authorization: "Bearer $ACCESS_TOKEN" },
+      data: { probe: true }
+    })).then((res) => {
+      const body = typeof res === "string" ? JSON.parse(res) : res;
+      const yes = !!(body && body.recreate === true);
+      if (yes) queuedResetServer = base;
+      return yes;
+    }).catch(() => false);
+    queuedResetProbe = probe;
+    probe.then(() => {
+      if (queuedResetProbe === probe) queuedResetProbe = null;
+    });
+  }
+  return queuedResetProbe;
+}
+function warmQueuedReset(service, owner) {
+  const base = String(mcpUrl() || "").replace(/\/+$/, "");
+  if (base && service) void mcpTakesQueuedReset(base, service, owner);
+}
+async function queueFileIndexReset(args) {
+  const base = String(mcpUrl() || "").replace(/\/+$/, "");
+  if (!base || !args?.service || !args.storagePath) return false;
+  if (!await mcpTakesQueuedReset(base, args.service, args.owner)) return false;
+  const queue = bgIndexingQueueName(args.userId, args.service);
+  const key = runMintKey(args.service, args.storagePath);
+  serverMintsRun.add(key);
+  try {
+    const ack = await forwardRequest({
+      service: args.service,
+      ...args.owner ? { owner: args.owner } : {},
+      queue,
+      // As for the indexing request: with it the widget's skapi-js answers once it is queued.
+      ...pollOpt(),
+      url: base + "/internal/index-reset",
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        Authorization: "Bearer $ACCESS_TOKEN",
+        ...args.fileGroup ? fileGroupHeader(args.storagePath) : {}
+      },
+      data: {
+        project_id: args.service,
+        path: args.storagePath,
+        recreate: {
+          access_group: normalizeUploadAccessGroup(args.accessGroup),
+          meta: {
+            name: args.meta?.name,
+            mime: args.meta?.mime,
+            size: typeof args.meta?.size === "number" ? args.meta.size : void 0
+          },
+          run: { ...args.run, queue }
+        }
+      }
+    });
+    queuedResets.set(key, ack);
+    return true;
+  } catch (err) {
+    serverMintsRun.delete(key);
+    console.warn("[chat-engine] queueFileIndexReset: could not queue the reset, clearing in the page instead", args.storagePath, err);
+    return false;
+  }
+}
+async function readStoredFileMeta(url) {
+  if (!url) return {};
+  try {
+    const res = await fetch(url, { method: "HEAD" });
+    if (!res.ok) return {};
+    const out = {};
+    const len = res.headers.get("content-length");
+    if (len !== null && /^\d+$/.test(len.trim())) out.size = Number(len);
+    const type = (res.headers.get("content-type") || "").split(";")[0].trim();
+    if (type && type !== "application/octet-stream" && type !== "binary/octet-stream") out.mime = type;
+    return out;
+  } catch {
+    return {};
+  }
+}
 function indexDoneUniqueId(storagePath) {
   return "done::" + storagePath;
 }
@@ -4590,6 +4778,30 @@ function messageTimeMs(m) {
   return typeof m._ts === "number" && m._ts > 0 ? m._ts : 0;
 }
 
+// src/engine/paging.ts
+function nextPlace(res) {
+  if (!res || res.endOfList !== false) return void 0;
+  const key = res.startKey;
+  return key && typeof key === "object" && Object.keys(key).length ? key : void 0;
+}
+function pageOptions(limit, place, ascending) {
+  const opts = { limit, fetchMore: false };
+  if (typeof ascending === "boolean") opts.ascending = ascending;
+  if (place) opts.startKey = place;
+  return opts;
+}
+async function readPages(read, onPage, o = {}) {
+  let place;
+  for (let page = 0; !(o.maxPages && page >= o.maxPages); page++) {
+    const res = await read(pageOptions(o.limit || 1e3, place, o.ascending));
+    const more = onPage(res) !== false;
+    if (!res || res.endOfList !== false) return true;
+    place = nextPlace(res);
+    if (!more || !place) return false;
+  }
+  return false;
+}
+
 // src/engine/identical.ts
 var LINKED_COPY_TAG = "bq_linked";
 var CONTENT_CLAIM_PREFIX = "cas::";
@@ -4746,21 +4958,16 @@ async function listContentClaims(skapi, service, maxPages = 5) {
   if (!skapi || typeof skapi.getUniqueId !== "function" || !service) return null;
   try {
     var out = /* @__PURE__ */ new Set();
-    var fetchMore = false;
-    for (var page = 0; page < maxPages; page++) {
-      var res = await skapi.getUniqueId(
-        { service, unique_id: CONTENT_CLAIM_PREFIX, condition: "gte" },
-        { limit: 1e3, fetchMore }
-      );
+    var whole = await readPages(function(o) {
+      return skapi.getUniqueId({ service, unique_id: CONTENT_CLAIM_PREFIX, condition: "gte" }, o);
+    }, function(res) {
       var list = listOf(res);
       for (var i = 0; i < list.length; i++) {
         var id = typeof list[i] === "string" ? list[i] : list[i] && list[i].unique_id;
         if (typeof id === "string" && id.indexOf(CONTENT_CLAIM_PREFIX) === 0) out.add(id);
       }
-      if (!res || res.endOfList !== false) return out;
-      fetchMore = true;
-    }
-    return null;
+    }, { maxPages });
+    return whole ? out : null;
   } catch (err) {
     var msg = String(err && (err.code || err.message) || err || "");
     if (/NOT_EXISTS|not exist/i.test(msg)) return /* @__PURE__ */ new Set();
@@ -4771,12 +4978,9 @@ async function listLinkedCopies(skapi, service, maxPages = 10) {
   if (!skapi || typeof skapi.getRecords !== "function" || !service) return null;
   var out = /* @__PURE__ */ new Map();
   try {
-    var fetchMore = false;
-    for (var page = 0; page < maxPages; page++) {
-      var res = await skapi.getRecords(
-        { service, table: { name: "__INDEXING__", access_group: "authorized" }, tag: LINKED_COPY_TAG },
-        { limit: 1e3, fetchMore }
-      );
+    await readPages(function(o) {
+      return skapi.getRecords({ service, table: { name: "__INDEXING__", access_group: "authorized" }, tag: LINKED_COPY_TAG }, o);
+    }, function(res) {
       var list = listOf(res);
       for (var i = 0; i < list.length; i++) {
         var r = list[i] || {};
@@ -4785,9 +4989,7 @@ async function listLinkedCopies(skapi, service, maxPages = 10) {
         var mk = linkedMarkerOf(r.data);
         if (mk) out.set(uid.slice(6), mk);
       }
-      if (!res || res.endOfList !== false) return out;
-      fetchMore = true;
-    }
+    }, { maxPages });
     return out;
   } catch (err) {
     var msg = String(err && (err.code || err.message) || err || "");
@@ -4934,6 +5136,10 @@ function canonIndexKey(s) {
   return typeof s === "string" && s ? s.trim() : "";
 }
 var RUN_RECORD_WORKING_STALE_MS = 6 * 60 * 60 * 1e3;
+var INDEX_STOPPED_REASON = "Indexing stopped before the file was confirmed as fully read. Reindex it.";
+function indexRunStopped(run, now, foreignQueue) {
+  return !!run && run.status === "working" && typeof run.started === "number" && (now === void 0 ? Date.now() : now) - run.started >= (foreignQueue ? 4 : 1) * RUN_RECORD_WORKING_STALE_MS;
+}
 var INDEXING_LABEL_RE = /^(Re)?[Ii]ndexing(\s*\(continuing\))?\s*:?\s+(.+)$/;
 function parseIndexingLabel(content) {
   if (typeof content !== "string" || !content) return null;
@@ -5277,6 +5483,14 @@ function buildChatDisplayList(messages, opts) {
       grp.finished = sawComplete || grp.status === "error" || grp.passCount >= MAX_INDEXING_RESUME_PASSES;
     } else {
       grp.finished = !newestRunOfKey[order[oi]] || !!grp.linked || !!doneKeys[grp.key] && !liveIndexKeys[grp.key] || liveIndexChecked && !liveIndexKeys[grp.key];
+      var ownRun = opts && opts.runStubs && (grp.path && opts.runStubs[grp.path] || opts.runStubs[grp.key]);
+      if (grp.status === "done" && grp.finished && !grp.linked && newestRunOfKey[order[oi]] && !doneKeys[grp.key] && !(grp.path && doneKeys[grp.path]) && !liveIndexKeys[grp.key] && indexRunStopped(ownRun, opts && typeof opts.now === "number" ? opts.now : void 0)) {
+        if (opts && opts.liveIndexConfirmed === false) grp.finished = false;
+        else {
+          grp.status = "error";
+          grp.errorReason = INDEX_STOPPED_REASON;
+        }
+      }
     }
     if (grp.status !== "done") {
       grp.resolving = false;
@@ -5392,14 +5606,22 @@ function buildChatDisplayList(messages, opts) {
         } else if (rec.status === "cancelled") {
           st = "cancelled";
           fin = true;
+        } else if (liveIndexChecked && indexRunStopped(rec, now)) {
+          if (opts && opts.liveIndexConfirmed === false) {
+            res = true;
+            reason = "status";
+          } else {
+            st = "error";
+            fin = true;
+          }
         } else if (liveIndexChecked) {
           st = "done";
           fin = true;
-        } else if (typeof rec.started === "number" && now - rec.started > RUN_RECORD_WORKING_STALE_MS) {
-          st = "error";
-          fin = true;
         } else if (runningChecked && rec.status === "working") {
           waitingStub = true;
+        } else if (indexRunStopped(rec, now)) {
+          st = "error";
+          fin = true;
         } else {
           res = true;
           reason = "status";
@@ -5434,8 +5656,8 @@ function buildChatDisplayList(messages, opts) {
         resolvingReason: reason,
         stub: true,
         queued: waitingStub || live && !!runningKeys && !runningKeys[sp] && !runningKeys[canonIndexKey(sp)] && !runningKeys[fname] ? true : void 0,
-        stubError: rec.error || (st === "error" && !rec.error ? "Indexing did not finish." : void 0),
-        errorReason: st === "error" ? typeof rec.error === "string" && rec.error.trim() || "Indexing did not finish." : void 0,
+        stubError: rec.error || (st === "error" && !rec.error ? rec.status === "working" ? INDEX_STOPPED_REASON : "Indexing did not finish." : void 0),
+        errorReason: st === "error" ? typeof rec.error === "string" && rec.error.trim() || (rec.status === "working" ? INDEX_STOPPED_REASON : "Indexing did not finish.") : void 0,
         // The stub IS the record, so a 'done' record's span is this run's.
         durationMs: st === "done" ? runRecordDurationMs(rec) : void 0,
         missing: rec.status === "done" && st === "done" ? rec.missing : void 0,
@@ -6127,6 +6349,7 @@ function indexRunOf(rec) {
       error: str2(d.error),
       platform: isAiPlatform(d.platform) ? d.platform : void 0,
       owner: str2(rec.user_id),
+      queue: str2(d.queue),
       linked: d.linked === true ? true : void 0,
       alias_of: d.linked === true ? str2(d.alias_of) : void 0,
       link_ms: d.linked === true ? num(d.link_ms) : void 0,
@@ -6748,7 +6971,7 @@ async function getSplitChatHistory(params, fetchOptions, _fetchImpl) {
   return p;
 }
 async function _getSplitChatHistoryLocked(key, params, fetchOptions, releaseLock, _fetchImpl) {
-  const fetch = _fetchImpl || getChatHistory;
+  const fetch2 = _fetchImpl || getChatHistory;
   const bgQueue = bgIndexingQueueName(params.userId, params.service);
   const base = { service: params.service, owner: params.owner, platform: params.platform };
   const surfaceScope = params.scopeSurfaceToQueue && params.userId ? { queue: params.userId, queue_exact: true } : { queue_exclude: bgQueue };
@@ -6784,13 +7007,13 @@ async function _getSplitChatHistoryLocked(key, params, fetchOptions, releaseLock
     } else {
       const sOpts = { fetchMore };
       if (limit) sOpts.limit = limit;
-      let s = await fetch({ ...base, ...surfaceScope }, sOpts);
+      let s = await fetch2({ ...base, ...surfaceScope }, sOpts);
       let hops = 0;
       while (s && !s.endOfList && !(s.list || []).length && hops < SURFACE_EMPTY_MAX_PAGES) {
         hops++;
         const nOpts = { fetchMore: true };
         if (limit) nOpts.limit = limit;
-        s = await fetch({ ...base, ...surfaceScope }, nOpts);
+        s = await fetch2({ ...base, ...surfaceScope }, nOpts);
       }
       state.pendingSurface = {
         list: s && Array.isArray(s.list) ? s.list : [],
@@ -6815,7 +7038,7 @@ async function _getSplitChatHistoryLocked(key, params, fetchOptions, releaseLock
         if (headRefresh) {
           const bOpts = { fetchMore: false };
           if (limit) bOpts.limit = limit;
-          const b = await fetch({ ...base, queue: bgQueue, queue_exact: true, compact: true }, bOpts);
+          const b = await fetch2({ ...base, queue: bgQueue, queue_exact: true, compact: true }, bOpts);
           const bList = b && Array.isArray(b.list) ? b.list : [];
           for (const it of bList) {
             if (it && typeof it === "object") it._fromBgChain = true;
@@ -6833,7 +7056,7 @@ async function _getSplitChatHistoryLocked(key, params, fetchOptions, releaseLock
             hops++;
             const bOpts = { fetchMore: state.bgStarted };
             if (limit) bOpts.limit = limit;
-            const b = await fetch({ ...base, queue: bgQueue, queue_exact: true, compact: true }, bOpts);
+            const b = await fetch2({ ...base, queue: bgQueue, queue_exact: true, compact: true }, bOpts);
             state.bgStarted = true;
             const bList = b && Array.isArray(b.list) ? b.list : [];
             for (const it of bList) {
@@ -6869,7 +7092,7 @@ async function _getSplitChatHistoryLocked(key, params, fetchOptions, releaseLock
   if (skipBg) ; else if (headRefresh) {
     const hOpts = { fetchMore: false };
     if (limit) hOpts.limit = limit;
-    const hb = await fetch({ ...base, queue: bgQueue, queue_exact: true, compact: true }, hOpts);
+    const hb = await fetch2({ ...base, queue: bgQueue, queue_exact: true, compact: true }, hOpts);
     const hbList = hb && Array.isArray(hb.list) ? hb.list : [];
     for (const it of hbList) {
       if (it && typeof it === "object") it._fromBgChain = true;
@@ -6889,7 +7112,7 @@ async function _getSplitChatHistoryLocked(key, params, fetchOptions, releaseLock
       hops++;
       const bOpts = { fetchMore: state.bgStarted };
       if (limit) bOpts.limit = limit;
-      const b = await fetch({ ...base, queue: bgQueue, queue_exact: true, compact: true }, bOpts);
+      const b = await fetch2({ ...base, queue: bgQueue, queue_exact: true, compact: true }, bOpts);
       state.bgStarted = true;
       const bList = b && Array.isArray(b.list) ? b.list : [];
       for (const it of bList) {
@@ -7750,6 +7973,10 @@ function isUploadCancelledError(err) {
 }
 var _ChatSession = class _ChatSession {
   constructor(host) {
+    /** What the display layer needs to decide whether a run is finished. `keys` holds
+     *  every file the server still has indexing work for; `checked` is false until the
+     *  first answer for this chat, and false means "we do not know yet". */
+    this._firstIndexLookAt = 0;
     // --- live streaming ----------------------------------------------------
     //
     // A streamed turn's answer NEVER reaches the polling row: the relay appends the
@@ -7926,6 +8153,7 @@ var _ChatSession = class _ChatSession {
       liveIndexRunning: {},
       liveIndexRunningChecked: false,
       liveIndexSettled: {},
+      liveIndexConfirmed: false,
       stoppedIndexIds: {},
       reconnecting: false,
       signInNeeded: false,
@@ -7955,11 +8183,8 @@ var _ChatSession = class _ChatSession {
     this._bgQueueIndexRebuilds = 0;
     this._watchVisibility();
   }
-  /** What the display layer needs to decide whether a run is finished. `keys` holds
-   *  every file the server still has indexing work for; `checked` is false until the
-   *  first answer for this chat, and false means "we do not know yet". */
   getLiveIndexState() {
-    return { keys: this.state.liveIndexKeys, checked: this.state.liveIndexChecked, running: this.state.liveIndexRunning || {}, runningChecked: !!this.state.liveIndexRunningChecked, settled: this.state.liveIndexSettled || {} };
+    return { keys: this.state.liveIndexKeys, checked: this.state.liveIndexChecked, running: this.state.liveIndexRunning || {}, runningChecked: !!this.state.liveIndexRunningChecked, settled: this.state.liveIndexSettled || {}, confirmed: !!this.state.liveIndexConfirmed };
   }
   /** Passes that were on a row when the user stopped it, so the display layer can
    *  still tell that this run was stopped once the stop has left no other trace.
@@ -8167,6 +8392,7 @@ var _ChatSession = class _ChatSession {
       if (!d || !d.storagePath) return;
       var storagePath = d.storagePath;
       var name = d.name || storagePath.split("/").filter(Boolean).pop() || storagePath;
+      var size = d.size;
       var mime = d.mime || self.host.getMimeType(name) || void 0;
       chain = chain.then(function() {
         var claimed = false;
@@ -8183,21 +8409,36 @@ var _ChatSession = class _ChatSession {
             }) : void 0;
           }).then(function() {
             if (!url) return;
-            if (typeof self.host.deleteExistingFileRecord === "function") {
-              return Promise.resolve(self.host.deleteExistingFileRecord(storagePath)).catch(function() {
-              });
-            }
-          }).then(function() {
-            if (!url) return;
-            if (typeof self.host.ensureFileIndexRecord === "function") {
-              return Promise.resolve(self.host.ensureFileIndexRecord(storagePath, { name, mime, size: d.size }, group)).catch(function() {
-              });
-            }
+            return readStoredFileMeta(url).then(function(stored) {
+              if (typeof stored.size === "number") size = stored.size;
+              if (stored.mime) mime = stored.mime;
+            });
           }).then(function() {
             if (!url || group || typeof self.host.uploadAccessGroup !== "function") return;
             return Promise.resolve(self.host.uploadAccessGroup(storagePath)).then(function(g) {
               group = g || void 0;
             }).catch(function() {
+            });
+          }).then(function() {
+            if (!url) return;
+            return queueFileIndexReset({
+              service: id.projectId,
+              owner: id.owner,
+              storagePath,
+              userId: id.userId || id.projectId,
+              accessGroup: group,
+              meta: { name, mime, size },
+              run: { filename: name, started: Date.now(), platform: id.platform },
+              fileGroup: true
+            }).then(function(queuedReset) {
+              if (queuedReset) return;
+              var cleared = typeof self.host.deleteExistingFileRecord === "function" ? Promise.resolve(self.host.deleteExistingFileRecord(storagePath)).catch(function() {
+              }) : Promise.resolve();
+              return cleared.then(function() {
+                if (typeof self.host.ensureFileIndexRecord !== "function") return;
+                return Promise.resolve(self.host.ensureFileIndexRecord(storagePath, { name, mime, size }, group)).catch(function() {
+                });
+              });
             });
           }).then(function() {
             if (!url) {
@@ -8213,7 +8454,9 @@ var _ChatSession = class _ChatSession {
               userId: id.userId || id.projectId,
               serviceName: id.serviceName,
               serviceDescription: id.serviceDescription,
-              attachment: { name, storagePath, mime, size: d.size, url, accessGroup: group }
+              attachment: { name, storagePath, mime, size, url, accessGroup: group },
+              // a line of its own, so a batch is indexed side by side
+              fileGroup: true
             })).then(function(ack) {
               if (ack && typeof ack.id === "string") {
                 queued += 1;
@@ -8227,7 +8470,7 @@ var _ChatSession = class _ChatSession {
                   storagePath,
                   isReindex: true,
                   mime,
-                  size: d.size,
+                  size,
                   status: ack.status === "running" ? "running" : "pending",
                   poll: ack.poll
                 });
@@ -8240,6 +8483,7 @@ var _ChatSession = class _ChatSession {
           });
         }).catch(function(err) {
           console.error("[chat-engine] reindex of a stored file failed", storagePath, err);
+          releaseServerRunMint(id.projectId, storagePath);
           if (claimed) self.releaseIndexRun(storagePath);
         });
       });
@@ -8436,6 +8680,13 @@ var _ChatSession = class _ChatSession {
     this.state.liveIndexRunning = running;
     this.state.liveIndexRunningChecked = !runningTruncated;
     this.state.liveIndexChecked = nowChecked;
+    if (nowChecked && !this.state.liveIndexConfirmed) {
+      if (!this._firstIndexLookAt) this._firstIndexLookAt = nowMs();
+      else if (nowMs() - this._firstIndexLookAt >= 1500) {
+        this.state.liveIndexConfirmed = true;
+        changed = true;
+      }
+    }
     this._liveIndexAt = nowMs();
     this._liveIndexKey = this.getHistoryCacheKey();
     if (changed) this.host.notify();
@@ -8447,6 +8698,8 @@ var _ChatSession = class _ChatSession {
     this.state.liveIndexRunning = {};
     this.state.liveIndexRunningChecked = false;
     this.state.liveIndexSettled = {};
+    this.state.liveIndexConfirmed = false;
+    this._firstIndexLookAt = 0;
     this.state.liveIndexChecked = false;
     this._liveIndexAt = 0;
     this.state.passPaging = {};
@@ -15555,7 +15808,9 @@ var _ChatSession = class _ChatSession {
             madeRecord = !existedBefore;
             return Promise.resolve(self.host.ensureFileIndexRecord(member.storagePath, {
               name: member.file.name,
-              mime: member.file.type || self.host.getMimeType(member.file.name),
+              mime: mimeTypeOfFile(member.file, function(n) {
+                return self.host.getMimeType(n);
+              }) || void 0,
               size: member.file.size
             })).then(function() {
               return self.host.getTemporaryUrl(member.storagePath);
@@ -15578,7 +15833,9 @@ var _ChatSession = class _ChatSession {
               storagePath: duplicateOf,
               name: member.file.name,
               size: member.file.size,
-              mime: member.file.type || self.host.getMimeType(member.file.name) || void 0
+              mime: mimeTypeOfFile(member.file, function(n) {
+                return self.host.getMimeType(n);
+              }) || void 0
             });
             reusedCount += 1;
             if (att.kind !== "folder") {
@@ -15594,10 +15851,13 @@ var _ChatSession = class _ChatSession {
             att.uploadedUrl = url;
             att.storagePath = member.storagePath;
           }
-          var mime = member.file.type || self.host.getMimeType(member.file.name);
+          var mime = mimeTypeOfFile(member.file, function(n) {
+            return self.host.getMimeType(n);
+          });
           var alreadyIndexing = false;
           var existingGroup = null;
-          var clearedOld = false;
+          var size = member.file.size;
+          if (existedBefore) warmQueuedReset(id.projectId, id.owner);
           var preIndex = self.claimIndexRun(member.storagePath).then(function(claimed) {
             alreadyIndexing = !claimed;
             if (alreadyIndexing) {
@@ -15612,26 +15872,50 @@ var _ChatSession = class _ChatSession {
               throw err;
             }) : Promise.resolve();
             return readGroup.then(function() {
-              if (att._cancelled) return;
-              if (typeof self.host.deleteExistingFileRecord === "function") {
-                clearedOld = true;
-                return Promise.resolve(self.host.deleteExistingFileRecord(member.storagePath)).catch(function() {
-                });
-              }
+              if (!hadExists) return;
+              return readStoredFileMeta(url).then(function(stored) {
+                size = stored.size;
+                if (stored.mime) mime = stored.mime;
+              });
             });
           });
           preIndex = preIndex.then(function() {
             if (alreadyIndexing) return;
-            if (att._cancelled && !clearedOld) return;
+            if (att._cancelled || existedBefore) return;
             if (typeof self.host.ensureFileIndexRecord !== "function") return;
-            if (!existedBefore) madeRecord = true;
+            madeRecord = true;
             return Promise.resolve(self.host.ensureFileIndexRecord(member.storagePath, {
               name: member.file.name,
               mime: mime || void 0,
               size: member.file.size
-            }, existingGroup || void 0)).catch(function() {
+            })).catch(function() {
             });
           });
+          var clearOldIndex = function() {
+            if (!existedBefore) return Promise.resolve();
+            return queueFileIndexReset({
+              service: id.projectId,
+              owner: id.owner,
+              storagePath: member.storagePath,
+              userId: id.userId || id.projectId,
+              accessGroup,
+              meta: { name: member.file.name, mime: mime || void 0, size },
+              run: { filename: member.file.name, started: Date.now(), platform: id.platform }
+            }).then(function(queuedReset) {
+              if (queuedReset) return;
+              var cleared = typeof self.host.deleteExistingFileRecord === "function" ? Promise.resolve(self.host.deleteExistingFileRecord(member.storagePath)).catch(function() {
+              }) : Promise.resolve();
+              return cleared.then(function() {
+                if (typeof self.host.ensureFileIndexRecord !== "function") return;
+                return Promise.resolve(self.host.ensureFileIndexRecord(member.storagePath, {
+                  name: member.file.name,
+                  mime: mime || void 0,
+                  size
+                }, accessGroup)).catch(function() {
+                });
+              });
+            });
+          };
           var accessGroup;
           preIndex = preIndex.then(function() {
             if (alreadyIndexing) return;
@@ -15670,24 +15954,26 @@ var _ChatSession = class _ChatSession {
               return p !== member.storagePath;
             });
             self.host.renderAttachmentChips();
-            return self.trackIndexDispatch(notifyAgentSaveAttachment({
-              platform: id.platform,
-              model: id.model,
-              service: id.projectId,
-              publicProjectId: id.publicProjectId,
-              owner: id.owner,
-              userId: id.userId || id.projectId,
-              serviceName: id.serviceName,
-              serviceDescription: id.serviceDescription,
-              attachment: {
-                name: member.file.name,
-                storagePath: member.storagePath,
-                mime: mime || void 0,
-                size: member.file.size,
-                url,
-                accessGroup
-              },
-              parsedContent: parsedContent || void 0
+            return self.trackIndexDispatch(clearOldIndex().then(function() {
+              return notifyAgentSaveAttachment({
+                platform: id.platform,
+                model: id.model,
+                service: id.projectId,
+                publicProjectId: id.publicProjectId,
+                owner: id.owner,
+                userId: id.userId || id.projectId,
+                serviceName: id.serviceName,
+                serviceDescription: id.serviceDescription,
+                attachment: {
+                  name: member.file.name,
+                  storagePath: member.storagePath,
+                  mime: mime || void 0,
+                  size,
+                  url,
+                  accessGroup
+                },
+                parsedContent: parsedContent || void 0
+              });
             }).then(function(ack) {
               if (ack && typeof ack.id === "string") {
                 self.bgTaskQueue.push({
@@ -15700,7 +15986,7 @@ var _ChatSession = class _ChatSession {
                   storagePath: member.storagePath,
                   isReindex: hadExists,
                   mime: mime || void 0,
-                  size: member.file.size,
+                  size,
                   status: ack.status === "running" ? "running" : "pending",
                   poll: ack.poll,
                   // Puts this file's row directly above the chat turn it was
@@ -15893,6 +16179,7 @@ exports.INDEX_PAGES_PER_PULL = INDEX_PAGES_PER_PULL;
 exports.INDEX_ROWS_STEP = INDEX_ROWS_STEP;
 exports.INDEX_RUN_PAGE_LIMIT = INDEX_RUN_PAGE_LIMIT;
 exports.INDEX_RUN_RECHECK_MAX = INDEX_RUN_RECHECK_MAX;
+exports.INDEX_STOPPED_REASON = INDEX_STOPPED_REASON;
 exports.INLINE_LINK_GLYPH = INLINE_LINK_GLYPH;
 exports.INLINE_LINK_UNAVAILABLE_GLYPH = INLINE_LINK_UNAVAILABLE_GLYPH;
 exports.INLINE_LINK_UNAVAILABLE_SUFFIX = INLINE_LINK_UNAVAILABLE_SUFFIX;
@@ -16070,6 +16357,7 @@ exports.indexGroupDurationLabel = indexGroupDurationLabel;
 exports.indexGroupLinkedLabel = indexGroupLinkedLabel;
 exports.indexGroupMissingText = indexGroupMissingText;
 exports.indexRunOf = indexRunOf;
+exports.indexRunStopped = indexRunStopped;
 exports.indexScopeKey = indexScopeKey;
 exports.indexingAccessGroup = indexingAccessGroup;
 exports.indexingAccessGroupLiteral = indexingAccessGroupLiteral;
@@ -16125,11 +16413,14 @@ exports.mayKeepStreamedAnswer = mayKeepStreamedAnswer;
 exports.mediaFileKind = mediaFileKind;
 exports.mediaTimeFragment = mediaTimeFragment;
 exports.messageTimeMs = messageTimeMs;
+exports.mimeTypeOfFile = mimeTypeOfFile;
+exports.mimeTypeOfName = mimeTypeOfName;
 exports.mintCacheBustStamp = mintCacheBustStamp;
 exports.missingContentOf = missingContentOf;
 exports.missingContentText = missingContentText;
 exports.needsBomForExt = needsBomForExt;
 exports.newClientRef = newClientRef;
+exports.nextPlace = nextPlace;
 exports.normalizeAnswerMode = normalizeAnswerMode;
 exports.normalizeAttachmentPathCandidate = normalizeAttachmentPathCandidate;
 exports.normalizeChatGreeting = normalizeChatGreeting;
@@ -16148,6 +16439,7 @@ exports.notifyAgentSaveAttachment = notifyAgentSaveAttachment;
 exports.olderChatWindow = olderChatWindow;
 exports.olderHistorySource = olderHistorySource;
 exports.oldestChatTime = oldestChatTime;
+exports.pageOptions = pageOptions;
 exports.parseAiAgentValue = parseAiAgentValue;
 exports.parseAttachmentContent = parseAttachmentContent;
 exports.parseIndexingLabel = parseIndexingLabel;
@@ -16181,12 +16473,16 @@ exports.projectWebAccess = projectWebAccess;
 exports.promotableCopies = promotableCopies;
 exports.providerBodyWasRead = providerBodyWasRead;
 exports.providerDocument = providerDocument;
+exports.queueFileIndexReset = queueFileIndexReset;
 exports.readExpiredAttachmentHref = readExpiredAttachmentHref;
+exports.readPages = readPages;
+exports.readStoredFileMeta = readStoredFileMeta;
 exports.readyProjectSettings = readyProjectSettings;
 exports.reconcilerReadsEnabled = reconcilerReadsEnabled;
 exports.recordAccessGroupOf = recordAccessGroupOf;
 exports.registerAttachmentParser = registerAttachmentParser;
 exports.registerModelContextWindows = registerModelContextWindows;
+exports.releaseServerRunMint = releaseServerRunMint;
 exports.renderInlineLinkHtml = renderInlineLinkHtml;
 exports.repairUrlEntities = repairUrlEntities;
 exports.repairUrlWhitespace = repairUrlWhitespace;
@@ -16232,6 +16528,7 @@ exports.uploadAccessLabel = uploadAccessLabel;
 exports.uploadAccessLevelOf = uploadAccessLevelOf;
 exports.upsertIndexRunRecordSafe = upsertIndexRunRecordSafe;
 exports.wallClockNow = wallClockNow;
+exports.warmQueuedReset = warmQueuedReset;
 exports.webAccessEnabled = webAccessEnabled;
 exports.webAccessFrom = webAccessFrom;
 //# sourceMappingURL=engine.cjs.map

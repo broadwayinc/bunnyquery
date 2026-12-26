@@ -159,6 +159,9 @@ import {
     INDEX_PAGES_PER_PULL,
     oldestChatTime,
     createIndexRunReader,
+    readPages,
+    mimeTypeOfName,
+    mimeTypeOfFile,
     INDEX_RUN_PAGE_LIMIT,
     INDEX_RUN_RECHECK_MAX,
     // "N passes · 12 min 5 s": a finished file's index time, same text as agent.vue.
@@ -2211,18 +2214,7 @@ import {
             requestAnimationFrame(function () { requestAnimationFrame(function () { res(); }); });
         });
     }
-    function mimeGetType(name) {
-        var ext = fileExt(name);
-        var map = {
-            txt: "text/plain", md: "text/markdown", csv: "text/csv", json: "application/json",
-            html: "text/html", htm: "text/html", js: "text/javascript", ts: "text/plain",
-            css: "text/css", xml: "application/xml", yaml: "text/yaml", yml: "text/yaml",
-            pdf: "application/pdf", png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg",
-            gif: "image/gif", webp: "image/webp", svg: "image/svg+xml",
-            eml: "message/rfc822",
-        };
-        return map[ext] || null;
-    }
+    function mimeGetType(name) { return mimeTypeOfName(name); }
     function loadMarked() {
         if (markedReady) return markedReady;
         if (window.marked && typeof window.marked.parse === "function") {
@@ -2901,7 +2893,7 @@ import {
             request: "db",
             key: storagePath,
             size: file.size || 0,
-            contentType: file.type || mimeGetType(file.name) || null,
+            contentType: mimeTypeOfFile(file),
         };
         if (checkExistence) params.check_existence = true;
         return S.skapi.util.request("get-signed-url", params, { auth: true }).then(function (signed) {
@@ -3847,7 +3839,7 @@ import {
                 : att.name;
             if (clickable) chip.addEventListener("click", function () { window.open(att.uploadedUrl, "_blank", "noopener,noreferrer"); });
             chip.appendChild(h("span", { class: "bq-attachment-icon", html: isFolder ? FOLDER_ICON_SVG : FILE_ICON_SVG }));
-            chip.appendChild(h("span", { class: "bq-attachment-name", text: att.name, title: att.name }));
+            chip.appendChild(h("span", { class: "bq-attachment-name", text: att.name, title: att.name, translate: "no" }));
             var meta = att.status === "error" ? "(Failed)"
                 : att.status === "indexError" ? "(Error)"
                 : preparing ? "Preparing"
@@ -5049,6 +5041,7 @@ import {
             loadingOlderHistory: !!(CS.loadingOlderHistory || CS.historyFilling),
             liveIndexKeys: liveIndex.keys,
             liveIndexChecked: liveIndex.checked,
+            liveIndexConfirmed: liveIndex.confirmed,
             // Which live files have a pass running: a live row without one says "Queued".
             liveIndexRunningKeys: liveIndex.running,
             liveIndexRunningChecked: liveIndex.runningChecked,
@@ -6826,25 +6819,20 @@ import {
             listIndexPasses: function (service, storagePath) {
                 var prefix = "pass::" + storagePath + "#";
                 var ids = [], seen = {};
-                var page = function (fetchMore) {
-                    return Promise.resolve(S.skapi.getUniqueId(
-                        { service: service, unique_id: prefix, condition: ">=" },
-                        { fetchMore: fetchMore, limit: 1000 }
-                    )).then(function (found) {
-                        var list = (found && found.list) || [];
-                        for (var i = 0; i < list.length; i++) {
-                            var u = String((list[i] && list[i].unique_id) || "");
-                            if (u.indexOf(prefix) !== 0) continue;
-                            var rid = u.slice(prefix.length);
-                            if (!/^[0-9A-V]{13}:[0-9A-V]{13}$/.test(rid) || seen[rid]) continue;
-                            seen[rid] = true;
-                            ids.push(rid);
-                        }
-                        if (found && found.endOfList === false && list.length) return page(true);
-                        return ids;
-                    });
-                };
-                return page(false);
+                return readPages(function (opts) {
+                    return S.skapi.getUniqueId({ service: service, unique_id: prefix, condition: ">=" }, opts);
+                }, function (found) {
+                    var list = (found && found.list) || [];
+                    for (var i = 0; i < list.length; i++) {
+                        var u = String((list[i] && list[i].unique_id) || "");
+                        if (u.indexOf(prefix) !== 0) continue;
+                        var rid = u.slice(prefix.length);
+                        if (!/^[0-9A-V]{13}:[0-9A-V]{13}$/.test(rid) || seen[rid]) continue;
+                        seen[rid] = true;
+                        ids.push(rid);
+                    }
+                    return list.length > 0;
+                }).then(function () { return ids; });
             },
             readIndexProgress: function (service, storagePath) {
                 return S.skapi.getRecords({ service: service, unique_id: "prog::" + storagePath })

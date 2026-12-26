@@ -323,6 +323,9 @@ export type BuildDisplayListOptions = {
 	/** Whether `liveIndexKeys` has been answered at least once for this chat. False
 	 *  is "we do not know", and a worker-driven run stays unfinished on it. */
 	liveIndexChecked?: boolean;
+	/** ChatState.liveIndexConfirmed. False: a run that looks stopped is still being checked. Not
+	 *  given: one look is taken for enough. */
+	liveIndexConfirmed?: boolean;
 	/** Files of liveIndexKeys with a pass RUNNING (same keys). A live run:: row whose file
 	 *  is missing here has only waiting passes and is marked `queued`. Absent: unknown, and
 	 *  no row is marked. */
@@ -391,6 +394,8 @@ export type RunStubInfo = {
 	started?: number;
 	finished?: number;
 	error?: string;
+	/** The queue its passes wait in ("<user>-bg"). */
+	queue?: string;
 	/** Chat that owns this run. Absent on records minted before it was
 	 *  stamped; see BuildDisplayListOptions.stubPlatform. */
 	platform?: AiPlatformName;
@@ -427,6 +432,24 @@ export function canonIndexKey(s?: string): string {
  *  error path leaves 'working' dangling, and a row must not spin forever on a
  *  claim nothing can end. */
 export const RUN_RECORD_WORKING_STALE_MS = 6 * 60 * 60 * 1000;
+
+/** Why such a file counts as failed (dev/CLAUDE.md, 2026-12-26: 3,127 production files were shown as
+ *  indexed on the strength of an empty queue; most had no data at all). */
+export const INDEX_STOPPED_REASON = 'Indexing stopped before the file was confirmed as fully read. Reindex it.';
+
+/**
+ * A run whose record still says 'working' long after any run ends. With no done:: marker and nothing
+ * in the queue (the caller checks both) its file is NOT indexed: nobody recorded that it was read to
+ * the end. The one rule for the chat rows and the Files page.
+ *
+ * `started` is when the file was SENT, so it can have waited in a long queue ever since. The caller
+ * sees its own queue; `foreignQueue`: this run's queue is another user's, which it cannot see, so
+ * the file gets a day.
+ */
+export function indexRunStopped(run: { status?: string; started?: number } | null | undefined, now?: number, foreignQueue?: boolean): boolean {
+	return !!run && run.status === 'working' && typeof run.started === 'number'
+		&& (now === undefined ? Date.now() : now) - run.started >= (foreignQueue ? 4 : 1) * RUN_RECORD_WORKING_STALE_MS;
+}
 
 // The indexing label is view-formatted (formatIndexingLabel), so parsing it is
 // the FALLBACK path only: it exists for bubbles restored from a history cache
@@ -1052,6 +1075,15 @@ export function buildChatDisplayList(
 			grp.finished = !newestRunOfKey[order[oi]] || !!grp.linked ||
 				(!!doneKeys[grp.key] && !liveIndexKeys[grp.key]) ||
 				(liveIndexChecked && !liveIndexKeys[grp.key]);
+			// Over, by the queue's word alone, and the run's own record was never closed: the same
+			// file as a row drawn from its record (indexRunStopped, below), so the same answer.
+			var ownRun = opts && opts.runStubs && ((grp.path && opts.runStubs[grp.path]) || opts.runStubs[grp.key]);
+			if (grp.status === 'done' && grp.finished && !grp.linked && newestRunOfKey[order[oi]] && !doneKeys[grp.key]
+				&& !(grp.path && doneKeys[grp.path]) && !liveIndexKeys[grp.key]
+				&& indexRunStopped(ownRun, opts && typeof opts.now === 'number' ? opts.now : undefined)) {
+				if (opts && opts.liveIndexConfirmed === false) grp.finished = false;
+				else { grp.status = 'error'; grp.errorReason = INDEX_STOPPED_REASON; }
+			}
 		}
 
 		// --- is any of that knowable YET? ------------------------------------------
@@ -1277,7 +1309,13 @@ export function buildChatDisplayList(
 					|| doneKeys[fname] || doneKeys[canonIndexKey(fname)]) { st = 'done'; fin = true; }
 				else if (rec.status === 'error') { st = 'error'; fin = true; }
 				else if (rec.status === 'cancelled') { st = 'cancelled'; fin = true; }
-				else if (liveIndexChecked) {
+				else if (liveIndexChecked && indexRunStopped(rec, now)) {
+					// Older than any run, and neither a marker nor the queue knows of it.
+					// Before the queue's "nothing here", which says that it is over, not that it
+					// was finished: such a file used to read "Indexed" with nothing saved.
+					if (opts && opts.liveIndexConfirmed === false) { res = true; reason = 'status'; }
+					else { st = 'error'; fin = true; }
+				} else if (liveIndexChecked) {
 					// 'working' is a CLAIM. The queue has now answered, untruncated,
 					// and holds nothing for this file — the same proof the real-group
 					// ladder settles on. Without this disjunct a stub had no
@@ -1285,14 +1323,13 @@ export function buildChatDisplayList(
 					// client, so the row sat grey forever (the reported "checking
 					// status that never resolves").
 					st = 'done'; fin = true;
-				} else if (typeof rec.started === 'number' && now - rec.started > RUN_RECORD_WORKING_STALE_MS) {
-					// Older than any real run and still unconfirmed: a dead claim, not
-					// an open question. Same horizon the files page applies.
-					st = 'error'; fin = true;
 				} else if (runningChecked && rec.status === 'working') {
 					// The pending half was cut off, the running half was not, and this
 					// file is not running: it is waiting behind the files that are.
 					waitingStub = true;
+				} else if (indexRunStopped(rec, now)) {
+					// The queue cannot be read at all: still not a row that waits forever.
+					st = 'error'; fin = true;
 				} else {
 					// Genuinely unanswered — the queue reply is one round trip away
 					// and this self-heals the moment it lands.
@@ -1332,9 +1369,9 @@ export function buildChatDisplayList(
 				queued: waitingStub || (live && !!runningKeys
 					&& !runningKeys[sp] && !runningKeys[canonIndexKey(sp)] && !runningKeys[fname]) ? true : undefined,
 				stubError: rec.error || (st === 'error' && !rec.error
-					? 'Indexing did not finish.' : undefined),
+					? (rec.status === 'working' ? INDEX_STOPPED_REASON : 'Indexing did not finish.') : undefined),
 				errorReason: st === 'error'
-					? ((typeof rec.error === 'string' && rec.error.trim()) || 'Indexing did not finish.') : undefined,
+					? ((typeof rec.error === 'string' && rec.error.trim()) || (rec.status === 'working' ? INDEX_STOPPED_REASON : 'Indexing did not finish.')) : undefined,
 				// The stub IS the record, so a 'done' record's span is this run's.
 				durationMs: st === 'done' ? runRecordDurationMs(rec) : undefined,
 				missing: rec.status === 'done' && st === 'done' ? rec.missing : undefined,

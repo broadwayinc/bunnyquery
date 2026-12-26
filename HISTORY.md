@@ -5,8 +5,8 @@ Changes to the widget (`bunnyquery.js` / `bunnyquery.css`) and the chat engine
 
 A few notes on how to read this:
 
-- **Published vs built.** The source tree is at **1.28.6**. The latest version on npm
-  when this was written is 1.28.5. Versions that never reached npm on their own: 1.6.1, 1.6.3 and 1.6.4 (their changes shipped inside 1.6.2
+- **Published vs built.** The source tree is at **1.28.7**. The latest version on npm
+  when this was written is 1.28.6. Versions that never reached npm on their own: 1.6.1, 1.6.3 and 1.6.4 (their changes shipped inside 1.6.2
   and 1.7.0) and the source bumps 1.8.7, 1.9.2, 1.9.12, 1.12.0, 1.14.0-beta.0 and
   1.15.0-beta.0. Two numbers were skipped outright and exist nowhere: 1.10.9 and 1.15.3.
 - **Gap between 1.8.0 and 1.10.0.** Versions 1.8.1 to 1.9.12 shipped without
@@ -25,7 +25,23 @@ A few notes on how to read this:
 
 ---
 
-## 1.28.6 (not published yet)
+## 1.28.7 (not published yet)
+
+- **A file whose indexing stopped is not called "Indexed".** Its record said "working" for good, and once nothing was
+  left in the queue the row turned to "Indexed", with nothing saved. After 6 hours it now reads "Indexing failed: Indexing
+  stopped before the file was confirmed as fully read. Reindex it." A file still waiting in a long queue is not touched.
+- **Reindex from the widget** clears the old index on the server, queued ahead of the new one, so a closed page leaves
+  nothing half cleared; several files are indexed side by side; and the record describes the stored file, not the one that
+  was picked. The same for Overwrite, and an upload cancelled before it is sent keeps the file's old index.
+- **Recordings and documents get their type from their name** in the widget, so a link to one plays it instead of
+  downloading it, copies ("song.mp3의 사본") included.
+- **Two reads of the same list at once** no longer leave each other's pages out (linked copies, content claims, a file's passes).
+- The name on an attachment is not translated by the browser.
+- Engine: `readPages`, `nextPlace`, `pageOptions` (`paging.ts`); `mimeTypeOfName`; `indexRunStopped`, `INDEX_STOPPED_REASON`;
+  `queueFileIndexReset`, `warmQueuedReset`, `releaseServerRunMint`, `readStoredFileMeta` (moved here from bunnyquery.com).
+- `npm test`: every failure of 1.24.0 to 1.28.6 replayed (`tests/`, not in the package).
+
+## 1.28.6 (2026-12-26)
 
 - **What follows a file's extension is ignored** ("report.xls의 사본", "report.xls (1)"): the file is read as what it is,
   recordings, pictures, previews and token estimates included.

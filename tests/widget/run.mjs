@@ -1,0 +1,41 @@
+// The real widget in a browser on a made-up skapi (fake-skapi.js).   node tests/widget/run.mjs [bunnyquery.js]
+import fs from 'node:fs'; import path from 'node:path'; import { fileURLToPath } from 'node:url'; import { createRequire } from 'node:module';
+const { chromium } = createRequire(import.meta.url)('playwright-core');
+const here = path.dirname(fileURLToPath(import.meta.url)), root = path.resolve(here, '../..');
+const noGrant = (s) => { if (s.split('mcpGrantNeedsRefresh(user)').length < 3) throw new Error('mcpGrantNeedsRefresh has moved'); return s.replace(/function mcpGrantNeedsRefresh\(user\)/, 'function __x(user)').replaceAll('mcpGrantNeedsRefresh(user)', 'false'); };
+const files = { '/fk.js': fs.readFileSync(here + '/fake-skapi.js', 'utf8'), '/bq.js': noGrant(fs.readFileSync(process.argv[2] || root + '/bunnyquery.js', 'utf8')), '/bq.css': fs.readFileSync(root + '/bunnyquery.css', 'utf8') };
+const html = `<!doctype html><meta charset=utf-8><link rel=stylesheet href=/bq.css><style>body{margin:0}#c{height:100vh}</style><div id=c></div>
+<script>window.marked={parse:s=>'<p>'+s+'</p>',use(){},setOptions(){}}</script><script src=/fk.js></script><script src=/bq.js></script><script>
+const s=FK.skapi,q=new URLSearchParams(location.search);s.service='svc1';s.owner='own1';s.version=()=>'2.9.8';window.out=[];
+s.getConnectionInfo=async()=>({service:'svc1',owner:'own1',ai_agent:'claude#claude-sonnet-4-5',service_name:'B'});
+s.forwardRequest=async(f,o)=>{const u=String(o.url);if(/index-reset/.test(u)){if(o.data.probe){out.push('probe');return{recreate:true}}out.push(o.queue?'queued reset':'reset');return o.queue?{id:'r'}:{path:o.data.path,removed:1}}
+ out.push((JSON.stringify(o.data).includes('storage path')?'index':'chat'));return{id:'x'+out.length,status:'pending',poll:()=>new Promise(()=>{})}};
+s.postRecord=async(f,c)=>{out.push('post '+String(c.unique_id||c.record_id).split('::')[0]);return{record_id:'r'}};s.deleteRecords=async c=>{out.push('delete '+String(c.unique_id).split('::')[0]);return'ok'};
+const real=s.util.request;s.util.request=async(u,d)=>{if(u==='get-signed-url'){if(d.request==='get-db'){out.push('url '+d.contentType);return{url:'x/y'}}if(d.check_existence)throw Object.assign(new Error('File already exists.'),{code:'EXISTS'});out.push('upload '+d.contentType);return{url:'http://w.test/store',fields:{}}}return real(u,d)};
+if(q.get('dead'))addFile('docs/file-7777.txt',Date.now()-30*864e5,'working');
+BunnyQuery.init(s,'c',{mcpBaseUrl:'http://w.test/mcp'})</script>`;
+const b = await chromium.launch({ executablePath: process.env.CHROME || process.env.HOME + '/.cache/ms-playwright/chromium-1140/chrome-linux/chrome' });
+const open = async (q, width = 900) => {
+    const p = await b.newPage({ viewport: { width, height: 800 } }); p.errs = [];
+    p.on('pageerror', (e) => p.errs.push(String(e).slice(0, 200)));
+    await p.route('**/*', (r) => { const u = new URL(r.request().url()); if (u.hostname !== 'w.test') return r.abort(); if (files[u.pathname]) return r.fulfill({ body: files[u.pathname], contentType: u.pathname.endsWith('css') ? 'text/css' : 'text/javascript' }); if (u.pathname === '/') return r.fulfill({ body: html, contentType: 'text/html' }); return r.fulfill({ status: u.pathname === '/store' ? 200 : 404, body: '{}' }); });
+    await p.goto('http://w.test/?' + q); return p;
+};
+const seen = (p) => p.evaluate(() => { const x = document.querySelector('.bq-messages'); const k = [...x.querySelectorAll('[data-row-key]')]; return { rows: k.length, messages: k.filter((e) => /(question|answer) \d/.test(e.innerText)).length, atEnd: Math.round(x.scrollHeight - x.scrollTop - x.clientHeight) < 5, pages: calls.filter((c) => c.k === 'page').length }; });
+const T = {
+    async 'a bucket of 3000 files opens at the newest rows with one page read'() { const p = await open('n=3000&chats=2&lag=100'); await p.waitForSelector('.bq-index-group'); await p.waitForTimeout(1200); const s = await seen(p); return [s.rows <= 45 && s.pages === 1 && s.atEnd && !p.errs.length, s, p.errs]; },
+    async 'files of another user do not read the whole table'() { const p = await open('n=5000&chats=2&lag=60&who=u2'); await p.waitForSelector('[data-row-key]'); await p.waitForTimeout(3000); const s = await seen(p); return [s.pages <= 2 && s.messages === 4, s, p.errs]; },
+    async 'indexing that stopped a month ago is not called indexed'() { const p = await open('n=0&chats=0&dead=1&lag=50'); await p.waitForSelector('.bq-index-group'); const first = Date.now(), seen = new Set(); while (Date.now() - first < 12000) { seen.add(await p.evaluate(() => document.querySelector('.bq-index-group').innerText.trim().split(/[:\s]/)[0])); if (seen.has('Indexing')) break; await p.waitForTimeout(100); } if (seen.has('Indexed')) return [false, [...seen]]; const t = await p.evaluate(() => document.querySelector('.bq-index-group').innerText.replace(/\s+/g, ' ')); return [/failed/i.test(t) && /stopped/.test(t), t, 'after ' + (Date.now() - first) + ' ms', p.errs]; },
+    async 'Overwrite: upload, then the server clears, then it is indexed; names are not translated'() {
+        const p = await open('n=0&chats=2&lag=50', 390); await p.waitForSelector('[data-row-key]');
+        await p.setInputFiles('input[type=file]', { name: '노래.mp3의 사본', mimeType: '', buffer: Buffer.from('abc') }); await p.waitForSelector('.bq-attachment-name');
+        const tr = await p.evaluate(() => document.querySelector('.bq-attachment-name').getAttribute('translate'));
+        await p.evaluate(() => { out.length = 0; }); await p.locator('.bq-send-btn, button[type=submit], button[aria-label*=Send]').first().click();
+        await p.locator('button', { hasText: 'Overwrite' }).first().click({ timeout: 6000 }); await p.waitForFunction(() => out.includes('index'), null, { timeout: 8000 }); await p.waitForTimeout(300);
+        const o = await p.evaluate(() => out.slice()); const i = (x) => o.findIndex((y) => y.startsWith(x));
+        return [tr === 'no' && i('upload audio/mpeg') >= 0 && i('upload') < i('queued reset') && i('queued reset') < i('index') && i('delete') < 0, { translate: tr, sent: o }, p.errs];
+    },
+};
+const res = await Promise.all(Object.entries(T).map(async ([n, f]) => { try { return [n, ...(await f())]; } catch (e) { return [n, false, String(e).slice(0, 500), []]; } }));
+for (const [n, ok, ...rest] of res) console.log((ok ? 'ok   ' : 'FAIL ') + n + '\n       ' + JSON.stringify(rest));
+await b.close(); process.exit(res.every((r) => r[1]) ? 0 : 1);
