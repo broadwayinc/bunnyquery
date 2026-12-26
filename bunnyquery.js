@@ -5061,6 +5061,7 @@ Project description: """${serviceDescription}"""`;
         var trec = tg.path && (runStubs[tg.path] || stubByCanon[canonIndexKey(tg.path)]) || runStubs[tg.key] || stubByCanon[canonIndexKey(tg.key)];
         if (!trec || typeof trec.started !== "number") continue;
         if (stubPlatform && trec.platform && trec.platform !== stubPlatform) continue;
+        if (trec.status !== "working" && !tg.mayHaveOlder && typeof trec.finished === "number" && trec.finished < (messageTimeMs(tg.members[0].msg) || 0)) continue;
         suppressAnchor[order[ti2]] = true;
         tg.runKey = "run:" + (tg.path || tg.key) + "#" + trec.started;
         stubList.push({ started: trec.started, group: tg });
@@ -5740,6 +5741,7 @@ Project description: """${serviceDescription}"""`;
       });
       return p;
     }
+    var at = {};
     function take(part, res) {
       var list = res && res.list || [];
       for (var i = 0; i < list.length; i++) {
@@ -5747,6 +5749,7 @@ Project description: """${serviceDescription}"""`;
         var uid = String(rec && rec.unique_id || "");
         if (uid.indexOf("done::") === 0) part.done[uid.slice(6)] = true;
         var run = indexRunOf(rec);
+        if ((run || uid.indexOf("done::") === 0) && rec && typeof rec.uploaded === "number" && part.at[uid] === void 0) part.at[uid] = rec.uploaded;
         if (run && !part.runs[run.path]) part.runs[run.path] = run.info;
         if (rec && typeof rec.uploaded === "number" && rec.uploaded < part.readTo) part.readTo = rec.uploaded;
       }
@@ -5762,6 +5765,7 @@ Project description: """${serviceDescription}"""`;
       reader2.done = part.done;
       reader2.readTo = part.readTo;
       reader2.whole = part.whole;
+      at = part.at;
       cursor = part.cursor;
       pages = part.pages;
       reader2.loaded = true;
@@ -5776,11 +5780,31 @@ Project description: """${serviceDescription}"""`;
       reads: 0,
       refresh: function() {
         return serial(async function() {
-          var goal = reader2.readTo;
+          var newest = 0, goal = Infinity;
+          for (var uid in at) {
+            if (at[uid] > newest) newest = at[uid];
+            var known = uid.indexOf("run::") === 0 ? reader2.runs[uid.slice(5)] : null;
+            if (known && known.status === "working" && at[uid] < goal) goal = at[uid];
+          }
+          goal = Math.min(goal, newest);
           var max = reader2.loaded ? pages + 1 : 1;
-          var part = { runs: {}, done: {}, readTo: Infinity, whole: false, cursor: void 0, pages: 0 };
+          var part = { runs: {}, done: {}, at: {}, readTo: Infinity, whole: false, cursor: void 0, pages: 0 };
           while (part.pages < max && !part.whole && (part.pages === 0 || part.readTo > goal)) {
             take(part, await io.readPage(part.cursor));
+          }
+          if (!part.whole && part.readTo <= newest && reader2.readTo < part.readTo) {
+            for (var old in at) {
+              if (at[old] > part.readTo || part.at[old] !== void 0) continue;
+              var path = old.slice(old.indexOf("::") + 2);
+              if (old.indexOf("done::") === 0) part.done[path] = true;
+              else if (part.runs[path] || !reader2.runs[path]) continue;
+              else part.runs[path] = reader2.runs[path];
+              part.at[old] = at[old];
+            }
+            part.readTo = reader2.readTo;
+            part.whole = reader2.whole;
+            part.cursor = cursor;
+            part.pages = pages;
           }
           adopt(part);
         });
@@ -5792,6 +5816,7 @@ Project description: """${serviceDescription}"""`;
           var part = {
             runs: Object.assign({}, reader2.runs),
             done: Object.assign({}, reader2.done),
+            at: Object.assign({}, at),
             readTo: reader2.readTo,
             whole: false,
             cursor,
@@ -5828,6 +5853,7 @@ Project description: """${serviceDescription}"""`;
               if (!run) return;
               if (!next[path] && !reader2.whole && !(typeof rec.uploaded === "number" && rec.uploaded >= reader2.readTo)) return;
               next[path] = run.info;
+              if (typeof rec.uploaded === "number") at["run::" + path] = rec.uploaded;
             }, function() {
             });
           }));
@@ -5842,7 +5868,7 @@ Project description: """${serviceDescription}"""`;
     };
     return reader2;
   }
-  function chatWindowCut(entries, start) {
+  function chatWindowCut(entries, start, shown) {
     if (!start) return 0;
     var cut = -1;
     for (var i = 0; i < entries.length; i++) {
@@ -5853,7 +5879,22 @@ Project description: """${serviceDescription}"""`;
         break;
       }
     }
-    if (cut < 0) return 0;
+    if (cut < 0) {
+      if (shown) for (var k = 0; k < entries.length; k++) {
+        if (entries[k].kind !== "message") continue;
+        var kt = displayEntryTime(entries[k]);
+        if (kt !== void 0 && (!shown.from || kt < shown.from)) shown.from = kt;
+      }
+      return 0;
+    }
+    if (shown && shown.from) for (var s = 0; s < cut; s++) {
+      if (entries[s].kind !== "message") continue;
+      var st = displayEntryTime(entries[s]);
+      if (st !== void 0 && st >= shown.from) {
+        cut = s;
+        break;
+      }
+    }
     while (cut > 0 && entries[cut - 1].kind === "message") {
       var mt = displayEntryTime(entries[cut - 1]);
       if (mt !== void 0 && mt < start) break;
@@ -5889,6 +5930,34 @@ Project description: """${serviceDescription}"""`;
     }
     next = Math.max(next, opts.readTo, opts.start === null ? 0 : opts.chatFrom || 0);
     return opts.start === null ? next : Math.min(next, opts.start);
+  }
+  var INDEX_PAGES_PER_PULL = 3;
+  function olderHistorySource(o) {
+    if (!o.indexWhole && o.readTo >= (o.chatWhole ? 0 : o.chatFrom || Infinity)) {
+      if (o.indexPages > 0) return "index";
+      if (o.rowsShown) return "none";
+    }
+    return o.chatWhole ? "none" : "chat";
+  }
+  function createTopPull() {
+    var lastWheel = 0;
+    var touched = false;
+    return {
+      wheel: function(deltaY, atTop) {
+        if (!(deltaY < 0)) return false;
+        var now = Date.now(), fresh = now - lastWheel > 300;
+        lastWheel = now;
+        return fresh && atTop;
+      },
+      touchStart: function() {
+        touched = false;
+      },
+      touchMove: function(down, atTop) {
+        if (touched || down < 24 || !atTop) return false;
+        touched = true;
+        return true;
+      }
+    };
   }
   function oldestChatTime(messages) {
     var oldest = 0;
@@ -15352,7 +15421,7 @@ Project description: """${serviceDescription}"""`;
   (function() {
     var MCP_PROD = "https://mcp.skapi.com";
     var MCP_DEV = "https://mcp-dev.broadwayinc.computer";
-    var BQ_VERSION = "1.28.4" ;
+    var BQ_VERSION = "1.28.5" ;
     var ATTACHMENT_URL_EXPIRES_SECONDS = 600;
     var GOOGLE_AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth";
     var GOOGLE_TOKEN_URL = "https://oauth2.googleapis.com/token";
@@ -17661,9 +17730,10 @@ Project description: """${serviceDescription}"""`;
       anchorWroteSinceScroll = false;
       if (!atBottom) CS.stickToBottom = false;
       else if (!ours && el.scrollTop >= lastHistoryScrollTop) CS.stickToBottom = true;
+      var movedUp = !ours && el.scrollTop < lastHistoryScrollTop;
       lastHistoryScrollTop = el.scrollTop;
       chatScrollAnchor.remember();
-      if (el.scrollTop <= 60) pageOlderHistoryUntilTaller();
+      if (el.scrollTop <= 60) pageOlderHistoryUntilTaller(movedUp);
     }
     function onMessagesFontsSettled() {
       chatScrollAnchor.hold();
@@ -17675,15 +17745,22 @@ Project description: """${serviceDescription}"""`;
       chatScrollAnchor.absorb(previewLayoutBox(t));
     }
     var _touchStartY = 0;
+    var topPull = createTopPull();
+    function messagesAtTop() {
+      return !!CS.messagesBox && CS.messagesBox.scrollTop <= 0;
+    }
     function onMessagesWheel(e) {
       if (e.deltaY < 0) CS.stickToBottom = false;
+      if (topPull.wheel(e.deltaY, messagesAtTop())) pageOlderHistoryUntilTaller(true);
     }
     function onMessagesTouchStart(e) {
+      topPull.touchStart();
       _touchStartY = e.touches && e.touches[0] ? e.touches[0].clientY : 0;
     }
     function onMessagesTouchMove(e) {
       var y = e.touches && e.touches[0] ? e.touches[0].clientY : 0;
       if (y > _touchStartY + 4) CS.stickToBottom = false;
+      if (topPull.touchMove(y - _touchStartY, messagesAtTop())) pageOlderHistoryUntilTaller(true);
     }
     function getOrCreateFileHref(filename, body) {
       var key = filename + "\0" + body;
@@ -19113,17 +19190,30 @@ Project description: """${serviceDescription}"""`;
     }
     function fetchOlderHistoryIfNeeded(chatOnly) {
       if (CS.loadingHistory || CS.loadingOlderHistory) return Promise.resolve(false);
-      var chatFrom = CS.historyEndOfList ? 0 : oldestChatTime(CS.messages) || Infinity;
-      if (!chatOnly && !isAnonymousSession() && indexRowsSettled && !indexReadWhole() && indexReadTo() >= chatFrom) {
+      var source = chatOnly ? CS.historyEndOfList ? "none" : "chat" : nextOlderSource();
+      if (source === "none") return Promise.resolve(true);
+      if (source === "index") {
+        indexRows.pages--;
         return readIndexRows(function(r) {
           return r.older();
         }, true).then(function() {
           return true;
         });
       }
-      if (CS.historyEndOfList) return Promise.resolve(true);
       return session.loadHistory(true).then(function() {
         return true;
+      });
+    }
+    function nextOlderSource() {
+      return olderHistorySource({
+        chatWhole: !!CS.historyEndOfList,
+        chatFrom: oldestChatTime(CS.messages),
+        indexWhole: isAnonymousSession() || !indexRowsSettled || indexReadWhole(),
+        readTo: indexReadTo(),
+        indexPages: indexRows.pages,
+        rowsShown: buildChatDisplayList(CS.messages, displayListOptions()).some(function(e) {
+          return e.kind === "indexing";
+        })
       });
     }
     function messagesBoxCanScroll() {
@@ -19189,8 +19279,8 @@ Project description: """${serviceDescription}"""`;
       _historyFillToken = token;
       function look() {
         return raf2().then(isSatisfied).then(function(ok) {
-          if (ok || token !== CS.gateRefreshToken || CS.chatSettingsOpen || !revealOlderRows()) return ok;
-          return look();
+          if (ok || token !== CS.gateRefreshToken || CS.chatSettingsOpen) return ok;
+          return revealOlderRows() ? look() : nextOlderSource() === "none";
         });
       }
       return _historyFiller.fill(look);
@@ -19198,7 +19288,8 @@ Project description: """${serviceDescription}"""`;
     function ensureHistoryFillsViewport(token) {
       return pageOlderHistoryUntil(messagesBoxCanScroll, token);
     }
-    function pageOlderHistoryUntilTaller() {
+    function pageOlderHistoryUntilTaller(byReader) {
+      if (byReader) indexRows.pages = INDEX_PAGES_PER_PULL;
       var anchorKey = topVisibleRowKey();
       var before = anchorKey ? contentAboveRow(anchorKey) : null;
       return pageOlderHistoryUntil(function() {
@@ -19488,7 +19579,7 @@ Project description: """${serviceDescription}"""`;
       var passes = group.passCount <= 1 && !group.mayHaveOlder ? "" : group.passCount + (group.mayHaveOlder ? "+" : "") + " passes";
       return [pages, passes, indexGroupDurationLabel(group)].filter(Boolean).join(" \xB7 ");
     }
-    var indexRows = { key: "", svc: "", reader: null, from: null, progress: 0 };
+    var indexRows = { key: "", svc: "", reader: null, from: null, progress: 0, pages: 1, shown: { from: 0 } };
     function indexReader() {
       var svc = S.projectId;
       var key = svc + "|" + (S.user && S.user.user_id || "");
@@ -19496,6 +19587,7 @@ Project description: """${serviceDescription}"""`;
       indexRows.key = key;
       indexRows.svc = svc;
       indexRows.from = null;
+      indexRows.shown = { from: 0 };
       var none = function(err) {
         return /NOT_EXISTS|not exist/i.test(String(err && (err.code || err.message) || err));
       };
@@ -19533,7 +19625,7 @@ Project description: """${serviceDescription}"""`;
     }
     function windowedEntries(messages) {
       var all = buildChatDisplayList(messages, displayListOptions());
-      return all.slice(chatWindowCut(all, indexRows.from));
+      return all.slice(chatWindowCut(all, indexRows.from, indexRows.shown));
     }
     var pegsLoading = false, pegsLoadingTimer = null;
     function setPegsLoading(on) {
@@ -19590,7 +19682,11 @@ Project description: """${serviceDescription}"""`;
     }
     function openIndexRows() {
       var reader2 = indexReader();
-      if (!CS.returnTo) indexRows.from = null;
+      if (!CS.returnTo) {
+        indexRows.from = null;
+        indexRows.shown = { from: 0 };
+      }
+      indexRows.pages = 1;
       if (reader2.loaded && indexRows.from === null) {
         indexRows.from = olderChatWindow(buildChatDisplayList(CS.messages, displayListOptions()), { start: null, readTo: indexReadTo() });
       }

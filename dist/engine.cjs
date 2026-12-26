@@ -5435,6 +5435,7 @@ function buildChatDisplayList(messages, opts) {
       var trec = tg.path && (runStubs[tg.path] || stubByCanon[canonIndexKey(tg.path)]) || runStubs[tg.key] || stubByCanon[canonIndexKey(tg.key)];
       if (!trec || typeof trec.started !== "number") continue;
       if (stubPlatform && trec.platform && trec.platform !== stubPlatform) continue;
+      if (trec.status !== "working" && !tg.mayHaveOlder && typeof trec.finished === "number" && trec.finished < (messageTimeMs(tg.members[0].msg) || 0)) continue;
       suppressAnchor[order[ti2]] = true;
       tg.runKey = "run:" + (tg.path || tg.key) + "#" + trec.started;
       stubList.push({ started: trec.started, group: tg });
@@ -6123,6 +6124,7 @@ function createIndexRunReader(io) {
     });
     return p;
   }
+  var at = {};
   function take(part, res) {
     var list = res && res.list || [];
     for (var i = 0; i < list.length; i++) {
@@ -6130,6 +6132,7 @@ function createIndexRunReader(io) {
       var uid = String(rec && rec.unique_id || "");
       if (uid.indexOf("done::") === 0) part.done[uid.slice(6)] = true;
       var run = indexRunOf(rec);
+      if ((run || uid.indexOf("done::") === 0) && rec && typeof rec.uploaded === "number" && part.at[uid] === void 0) part.at[uid] = rec.uploaded;
       if (run && !part.runs[run.path]) part.runs[run.path] = run.info;
       if (rec && typeof rec.uploaded === "number" && rec.uploaded < part.readTo) part.readTo = rec.uploaded;
     }
@@ -6145,6 +6148,7 @@ function createIndexRunReader(io) {
     reader2.done = part.done;
     reader2.readTo = part.readTo;
     reader2.whole = part.whole;
+    at = part.at;
     cursor = part.cursor;
     pages = part.pages;
     reader2.loaded = true;
@@ -6159,11 +6163,31 @@ function createIndexRunReader(io) {
     reads: 0,
     refresh: function() {
       return serial(async function() {
-        var goal = reader2.readTo;
+        var newest = 0, goal = Infinity;
+        for (var uid in at) {
+          if (at[uid] > newest) newest = at[uid];
+          var known = uid.indexOf("run::") === 0 ? reader2.runs[uid.slice(5)] : null;
+          if (known && known.status === "working" && at[uid] < goal) goal = at[uid];
+        }
+        goal = Math.min(goal, newest);
         var max = reader2.loaded ? pages + 1 : 1;
-        var part = { runs: {}, done: {}, readTo: Infinity, whole: false, cursor: void 0, pages: 0 };
+        var part = { runs: {}, done: {}, at: {}, readTo: Infinity, whole: false, cursor: void 0, pages: 0 };
         while (part.pages < max && !part.whole && (part.pages === 0 || part.readTo > goal)) {
           take(part, await io.readPage(part.cursor));
+        }
+        if (!part.whole && part.readTo <= newest && reader2.readTo < part.readTo) {
+          for (var old in at) {
+            if (at[old] > part.readTo || part.at[old] !== void 0) continue;
+            var path = old.slice(old.indexOf("::") + 2);
+            if (old.indexOf("done::") === 0) part.done[path] = true;
+            else if (part.runs[path] || !reader2.runs[path]) continue;
+            else part.runs[path] = reader2.runs[path];
+            part.at[old] = at[old];
+          }
+          part.readTo = reader2.readTo;
+          part.whole = reader2.whole;
+          part.cursor = cursor;
+          part.pages = pages;
         }
         adopt(part);
       });
@@ -6175,6 +6199,7 @@ function createIndexRunReader(io) {
         var part = {
           runs: Object.assign({}, reader2.runs),
           done: Object.assign({}, reader2.done),
+          at: Object.assign({}, at),
           readTo: reader2.readTo,
           whole: false,
           cursor,
@@ -6211,6 +6236,7 @@ function createIndexRunReader(io) {
             if (!run) return;
             if (!next[path] && !reader2.whole && !(typeof rec.uploaded === "number" && rec.uploaded >= reader2.readTo)) return;
             next[path] = run.info;
+            if (typeof rec.uploaded === "number") at["run::" + path] = rec.uploaded;
           }, function() {
           });
         }));
@@ -6225,7 +6251,7 @@ function createIndexRunReader(io) {
   };
   return reader2;
 }
-function chatWindowCut(entries, start) {
+function chatWindowCut(entries, start, shown) {
   if (!start) return 0;
   var cut = -1;
   for (var i = 0; i < entries.length; i++) {
@@ -6236,7 +6262,22 @@ function chatWindowCut(entries, start) {
       break;
     }
   }
-  if (cut < 0) return 0;
+  if (cut < 0) {
+    if (shown) for (var k = 0; k < entries.length; k++) {
+      if (entries[k].kind !== "message") continue;
+      var kt = displayEntryTime(entries[k]);
+      if (kt !== void 0 && (!shown.from || kt < shown.from)) shown.from = kt;
+    }
+    return 0;
+  }
+  if (shown && shown.from) for (var s = 0; s < cut; s++) {
+    if (entries[s].kind !== "message") continue;
+    var st = displayEntryTime(entries[s]);
+    if (st !== void 0 && st >= shown.from) {
+      cut = s;
+      break;
+    }
+  }
   while (cut > 0 && entries[cut - 1].kind === "message") {
     var mt = displayEntryTime(entries[cut - 1]);
     if (mt !== void 0 && mt < start) break;
@@ -6272,6 +6313,34 @@ function olderChatWindow(entries, opts) {
   }
   next = Math.max(next, opts.readTo, opts.start === null ? 0 : opts.chatFrom || 0);
   return opts.start === null ? next : Math.min(next, opts.start);
+}
+var INDEX_PAGES_PER_PULL = 3;
+function olderHistorySource(o) {
+  if (!o.indexWhole && o.readTo >= (o.chatWhole ? 0 : o.chatFrom || Infinity)) {
+    if (o.indexPages > 0) return "index";
+    if (o.rowsShown) return "none";
+  }
+  return o.chatWhole ? "none" : "chat";
+}
+function createTopPull() {
+  var lastWheel = 0;
+  var touched = false;
+  return {
+    wheel: function(deltaY, atTop) {
+      if (!(deltaY < 0)) return false;
+      var now = Date.now(), fresh = now - lastWheel > 300;
+      lastWheel = now;
+      return fresh && atTop;
+    },
+    touchStart: function() {
+      touched = false;
+    },
+    touchMove: function(down, atTop) {
+      if (touched || down < 24 || !atTop) return false;
+      touched = true;
+      return true;
+    }
+  };
 }
 function oldestChatTime(messages) {
   var oldest = 0;
@@ -15798,6 +15867,7 @@ exports.HTML_HEAD_WINDOW = HTML_HEAD_WINDOW;
 exports.IMAGE_PREVIEWS_PER_MESSAGE = IMAGE_PREVIEWS_PER_MESSAGE;
 exports.INDEXING_COMPLETE_MARKER = INDEXING_COMPLETE_MARKER;
 exports.INDEXING_MAX_OUTPUT_TOKENS = INDEXING_MAX_OUTPUT_TOKENS;
+exports.INDEX_PAGES_PER_PULL = INDEX_PAGES_PER_PULL;
 exports.INDEX_ROWS_STEP = INDEX_ROWS_STEP;
 exports.INDEX_RUN_PAGE_LIMIT = INDEX_RUN_PAGE_LIMIT;
 exports.INDEX_RUN_RECHECK_MAX = INDEX_RUN_RECHECK_MAX;
@@ -15924,6 +15994,7 @@ exports.createIndexRunReader = createIndexRunReader;
 exports.createInlineLinkRegex = createInlineLinkRegex;
 exports.createScrollAnchor = createScrollAnchor;
 exports.createSseParser = createSseParser;
+exports.createTopPull = createTopPull;
 exports.crefSupported = crefSupported;
 exports.csrEnvelopeError = csrEnvelopeError;
 exports.encodePathSegments = encodePathSegments;
@@ -16051,6 +16122,7 @@ exports.normalizeWebAccess = normalizeWebAccess;
 exports.noteChatActivity = noteChatActivity;
 exports.notifyAgentSaveAttachment = notifyAgentSaveAttachment;
 exports.olderChatWindow = olderChatWindow;
+exports.olderHistorySource = olderHistorySource;
 exports.oldestChatTime = oldestChatTime;
 exports.parseAiAgentValue = parseAiAgentValue;
 exports.parseAttachmentContent = parseAttachmentContent;

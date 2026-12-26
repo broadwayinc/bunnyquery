@@ -152,6 +152,9 @@ import {
     buildChatDisplayList,
     chatWindowCut,
     olderChatWindow,
+    olderHistorySource,
+    createTopPull,
+    INDEX_PAGES_PER_PULL,
     oldestChatTime,
     createIndexRunReader,
     INDEX_RUN_PAGE_LIMIT,
@@ -2571,6 +2574,7 @@ import {
         // the value that was written, and scroll events coalesce, so the number cannot say
         // who caused it. The host knows, because the host made the call.
         else if (!ours && el.scrollTop >= lastHistoryScrollTop) CS.stickToBottom = true;
+        var movedUp = !ours && el.scrollTop < lastHistoryScrollTop;
         lastHistoryScrollTop = el.scrollTop;
         // This is where the reader's place comes from. Every scroll - theirs, and
         // every programmatic one - lands here, so the anchor is always the
@@ -2581,7 +2585,7 @@ import {
         // Not a single page: keep going until the scroll-up revealed something,
         // or a page of pure indexing passes (which collapses into a row already
         // on screen) leaves the user pinned at the top with nothing new.
-        if (el.scrollTop <= 60) pageOlderHistoryUntilTaller();
+        if (el.scrollTop <= 60) pageOlderHistoryUntilTaller(movedUp);
     }
     // An <img> (or anything else that loads) inside the list just settled and
     // changed its own box. Hold the reader's place; scrollToBottomIfSticky covers
@@ -2609,10 +2613,15 @@ import {
     // letting the user scroll up to read earlier messages while a response is
     // still generating. (Re-sticking on scroll-to-bottom is done by onHistoryScroll.)
     var _touchStartY = 0;
+    // Already at the top, or a chat too short to scroll: no scroll event comes to ask for more.
+    var topPull = createTopPull();
+    function messagesAtTop() { return !!CS.messagesBox && CS.messagesBox.scrollTop <= 0; }
     function onMessagesWheel(e) {
         if (e.deltaY < 0) CS.stickToBottom = false;
+        if (topPull.wheel(e.deltaY, messagesAtTop())) pageOlderHistoryUntilTaller(true);
     }
     function onMessagesTouchStart(e) {
+        topPull.touchStart();
         _touchStartY = (e.touches && e.touches[0]) ? e.touches[0].clientY : 0;
     }
     function onMessagesTouchMove(e) {
@@ -2620,6 +2629,7 @@ import {
         // messages), so release stickiness.
         var y = (e.touches && e.touches[0]) ? e.touches[0].clientY : 0;
         if (y > _touchStartY + 4) CS.stickToBottom = false;
+        if (topPull.touchMove(y - _touchStartY, messagesAtTop())) pageOlderHistoryUntilTaller(true);
     }
 
     /* ---- render helpers (agent.vue) -------------------------------------- */
@@ -4294,14 +4304,23 @@ import {
     // `chatOnly`: for a row that waits for its own passes, which only the conversation holds.
     function fetchOlderHistoryIfNeeded(chatOnly) {
         if (CS.loadingHistory || CS.loadingOlderHistory) return Promise.resolve(false);
-        // Whichever ends later holds the older rows back: the conversation as far as it is
-        // loaded, or the index records as far as they are read. That one is read on.
-        var chatFrom = CS.historyEndOfList ? 0 : oldestChatTime(CS.messages) || Infinity;
-        if (!chatOnly && !isAnonymousSession() && indexRowsSettled && !indexReadWhole() && indexReadTo() >= chatFrom) {
+        var source = chatOnly ? (CS.historyEndOfList ? "none" : "chat") : nextOlderSource();
+        if (source === "none") return Promise.resolve(true);
+        if (source === "index") {
+            indexRows.pages--;
             return readIndexRows(function (r) { return r.older(); }, true).then(function () { return true; });
         }
-        if (CS.historyEndOfList) return Promise.resolve(true);
         return session.loadHistory(true).then(function () { return true; });
+    }
+    function nextOlderSource() {
+        return olderHistorySource({
+            chatWhole: !!CS.historyEndOfList,
+            chatFrom: oldestChatTime(CS.messages),
+            indexWhole: isAnonymousSession() || !indexRowsSettled || indexReadWhole(),
+            readTo: indexReadTo(),
+            indexPages: indexRows.pages,
+            rowsShown: buildChatDisplayList(CS.messages, displayListOptions()).some(function (e) { return e.kind === "indexing"; }),
+        });
     }
 
     // Can the user reach older history at all? Paging is triggered ONLY by
@@ -4382,8 +4401,9 @@ import {
         // Rows that are already here come up before anything more is asked for.
         function look() {
             return raf2().then(isSatisfied).then(function (ok) {
-                if (ok || token !== CS.gateRefreshToken || CS.chatSettingsOpen || !revealOlderRows()) return ok;
-                return look();
+                if (ok || token !== CS.gateRefreshToken || CS.chatSettingsOpen) return ok;
+                // Nothing more to show or to read: as good as satisfied.
+                return revealOlderRows() ? look() : nextOlderSource() === "none";
             });
         }
         return _historyFiller.fill(look);
@@ -4405,7 +4425,8 @@ import {
     // fires no further event. (If that page carried the run's FIRST pass, the row
     // is re-identified — `contentAboveRow` finds no such row, and the loop stops
     // rather than paging on a measurement it can no longer make.)
-    function pageOlderHistoryUntilTaller() {
+    function pageOlderHistoryUntilTaller(byReader) {
+        if (byReader) indexRows.pages = INDEX_PAGES_PER_PULL;
         var anchorKey = topVisibleRowKey();
         var before = anchorKey ? contentAboveRow(anchorKey) : null;
         return pageOlderHistoryUntil(function () {
@@ -4858,12 +4879,12 @@ import {
     // table is never read to its end by itself.
     //   from     the time the drawn part starts at (null: not decided yet, 0: everything)
     //   progress pages read and rows revealed, for the pager
-    var indexRows = { key: "", svc: "", reader: null, from: null, progress: 0 };
+    var indexRows = { key: "", svc: "", reader: null, from: null, progress: 0, pages: 1, shown: { from: 0 } };
     function indexReader() {
         var svc = S.projectId;
         var key = svc + "|" + ((S.user && S.user.user_id) || "");
         if (indexRows.key === key && indexRows.reader) return indexRows.reader;
-        indexRows.key = key; indexRows.svc = svc; indexRows.from = null;
+        indexRows.key = key; indexRows.svc = svc; indexRows.from = null; indexRows.shown = { from: 0 };
         var none = function (err) {
             return /NOT_EXISTS|not exist/i.test(String((err && (err.code || err.message)) || err));
         };
@@ -4902,7 +4923,7 @@ import {
     // The rows to draw: everything loaded, from the window's start on.
     function windowedEntries(messages) {
         var all = buildChatDisplayList(messages, displayListOptions());
-        return all.slice(chatWindowCut(all, indexRows.from));
+        return all.slice(chatWindowCut(all, indexRows.from, indexRows.shown));
     }
     // A page of index records is being read: "Loading indexing history" at the top. After half
     // a second, so a quick read does not flash it (agent.vue same).
@@ -4966,7 +4987,9 @@ import {
     function openIndexRows() {
         var reader = indexReader();
         // Not coming back to a place further up: the newest rows only.
-        if (!CS.returnTo) indexRows.from = null;
+        if (!CS.returnTo) { indexRows.from = null; indexRows.shown = { from: 0 }; }
+        // The one page the chat may read on by itself, to have something to scroll.
+        indexRows.pages = 1;
         if (reader.loaded && indexRows.from === null) {
             indexRows.from = olderChatWindow(buildChatDisplayList(CS.messages, displayListOptions()), { start: null, readTo: indexReadTo() });
         }

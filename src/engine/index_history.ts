@@ -70,7 +70,8 @@ export type IndexRunReader = {
 	readTo: number;
 	/** Counts up with every page read. */
 	reads: number;
-	/** First call: the newest page. Later: that part of the table again, as far as it was read. */
+	/** First call: the newest page. Later: the newest records again, back to the ones known
+	 *  already (and to the oldest run still working); what was read before those is kept. */
 	refresh: () => Promise<void>;
 	/** One older page (the newest one when nothing could be read yet). */
 	older: () => Promise<void>;
@@ -101,7 +102,9 @@ export function createIndexRunReader(io: {
 		return p;
 	}
 
-	type Part = { runs: IndexRunReader['runs']; done: IndexRunReader['done']; readTo: number; whole: boolean; cursor: any; pages: number };
+	// Record id -> when it was made: which records a part read again covers, and the newest one.
+	type Part = { runs: IndexRunReader['runs']; done: IndexRunReader['done']; at: { [uid: string]: number }; readTo: number; whole: boolean; cursor: any; pages: number };
+	var at: Part['at'] = {};
 	function take(part: Part, res: any): void {
 		var list: any[] = (res && res.list) || [];
 		for (var i = 0; i < list.length; i++) {
@@ -109,6 +112,7 @@ export function createIndexRunReader(io: {
 			var uid = String((rec && rec.unique_id) || '');
 			if (uid.indexOf('done::') === 0) part.done[uid.slice(6)] = true;
 			var run = indexRunOf(rec);
+			if ((run || uid.indexOf('done::') === 0) && rec && typeof rec.uploaded === 'number' && part.at[uid] === undefined) part.at[uid] = rec.uploaded;
 			// Newest first: the first record seen for a path wins.
 			if (run && !part.runs[run.path]) part.runs[run.path] = run.info;
 			if (rec && typeof rec.uploaded === 'number' && rec.uploaded < part.readTo) part.readTo = rec.uploaded;
@@ -123,6 +127,7 @@ export function createIndexRunReader(io: {
 	function adopt(part: Part): void {
 		reader.runs = part.runs; reader.done = part.done;
 		reader.readTo = part.readTo; reader.whole = part.whole;
+		at = part.at;
 		cursor = part.cursor; pages = part.pages;
 		reader.loaded = true;
 		reader.reads++;
@@ -132,14 +137,33 @@ export function createIndexRunReader(io: {
 		runs: {}, done: {}, loaded: false, whole: false, readTo: Infinity, reads: 0,
 		refresh: function () {
 			return serial(async function () {
-				var goal = reader.readTo;
-				// One page more than before: room for what was indexed since. When even that
-				// does not reach the old place, the older part is dropped rather than kept
-				// with a hole above it.
+				var newest = 0, goal = Infinity;
+				for (var uid in at) {
+					if (at[uid] > newest) newest = at[uid];
+					var known = uid.indexOf('run::') === 0 ? reader.runs[uid.slice(5)] : null;
+					if (known && known.status === 'working' && at[uid] < goal) goal = at[uid];
+				}
+				goal = Math.min(goal, newest);
+				// One page more than before: room for what was indexed since.
 				var max = reader.loaded ? pages + 1 : 1;
-				var part: Part = { runs: {}, done: {}, readTo: Infinity, whole: false, cursor: undefined, pages: 0 };
+				var part: Part = { runs: {}, done: {}, at: {}, readTo: Infinity, whole: false, cursor: undefined, pages: 0 };
 				while (part.pages < max && !part.whole && (part.pages === 0 || part.readTo > goal)) {
 					take(part, await io.readPage(part.cursor));
+				}
+				// It met what was known: the part before it stands, with its place in the table. When it
+				// did not, that part is dropped rather than kept with a hole above it.
+				if (!part.whole && part.readTo <= newest && reader.readTo < part.readTo) {
+					for (var old in at) {
+						// Newer than that and not seen again: the record is gone.
+						if (at[old] > part.readTo || part.at[old] !== undefined) continue;
+						var path = old.slice(old.indexOf('::') + 2);
+						if (old.indexOf('done::') === 0) part.done[path] = true;
+						else if (part.runs[path] || !reader.runs[path]) continue;
+						else part.runs[path] = reader.runs[path];
+						part.at[old] = at[old];
+					}
+					part.readTo = reader.readTo; part.whole = reader.whole;
+					part.cursor = cursor; part.pages = pages;
 				}
 				adopt(part);
 			});
@@ -149,7 +173,7 @@ export function createIndexRunReader(io: {
 				if (reader.whole) return;
 				var res = await io.readPage(cursor);
 				var part: Part = {
-					runs: Object.assign({}, reader.runs), done: Object.assign({}, reader.done),
+					runs: Object.assign({}, reader.runs), done: Object.assign({}, reader.done), at: Object.assign({}, at),
 					readTo: reader.readTo, whole: false, cursor: cursor, pages: pages,
 				};
 				take(part, res);
@@ -181,6 +205,7 @@ export function createIndexRunReader(io: {
 						if (!run) return;
 						if (!next[path] && !reader.whole && !(typeof rec.uploaded === 'number' && rec.uploaded >= reader.readTo)) return;
 						next[path] = run.info;
+						if (typeof rec.uploaded === 'number') at['run::' + path] = rec.uploaded;
 					}, function () { /* could not be read: what is known stands */ });
 				}));
 				reader.runs = next;
@@ -199,8 +224,12 @@ export function createIndexRunReader(io: {
  * Index of the first entry to draw. `start` is the window's oldest time (null or 0: the whole
  * list). The cut falls on an indexing row, so a chat with none is never cut, and what is held
  * back is always one piece at the top: nothing goes missing between two rows on screen.
+ *
+ * `shown` is the chat's own (a new one when the chat changes): the messages drawn while there was
+ * no row to cut at. The first row that comes later must not take them away.
  */
-export function chatWindowCut(entries: DisplayEntry[], start: number | null): number {
+export type ChatWindowShown = { from: number };
+export function chatWindowCut(entries: DisplayEntry[], start: number | null, shown?: ChatWindowShown): number {
 	if (!start) return 0;
 	var cut = -1;
 	for (var i = 0; i < entries.length; i++) {
@@ -209,7 +238,19 @@ export function chatWindowCut(entries: DisplayEntry[], start: number | null): nu
 		if (t === undefined || t >= start) { cut = i; break; }
 	}
 	// No row in the window: nothing to make room for.
-	if (cut < 0) return 0;
+	if (cut < 0) {
+		if (shown) for (var k = 0; k < entries.length; k++) {
+			if (entries[k].kind !== 'message') continue;
+			var kt = displayEntryTime(entries[k]);
+			if (kt !== undefined && (!shown.from || kt < shown.from)) shown.from = kt;
+		}
+		return 0;
+	}
+	if (shown && shown.from) for (var s = 0; s < cut; s++) {
+		if (entries[s].kind !== 'message') continue;
+		var st = displayEntryTime(entries[s]);
+		if (st !== undefined && st >= shown.from) { cut = s; break; }
+	}
 	// The messages right above the first row, as far as the window goes back.
 	while (cut > 0 && entries[cut - 1].kind === 'message') {
 		var mt = displayEntryTime(entries[cut - 1]);
@@ -254,6 +295,50 @@ export function olderChatWindow(entries: DisplayEntry[], opts: {
 	}
 	next = Math.max(next, opts.readTo, opts.start === null ? 0 : (opts.chatFrom || 0));
 	return opts.start === null ? next : Math.min(next, opts.start);
+}
+
+/** Pages of index records one pull at the top may read. The chat itself reads one when it opens and
+ *  none after that: another user's files, or another AI's, give no row here, and paging until the
+ *  chat could scroll read the whole table for nothing. */
+export const INDEX_PAGES_PER_PULL = 3;
+
+/**
+ * What to read next for older history. Whichever ends later holds the older rows back: the
+ * conversation as far as it is loaded (`chatFrom`, 0: no message has a time), or the index records
+ * as far as they are read. `rowsShown`: the display list has an indexing row, so older messages
+ * would be held back until the records are read that far.
+ */
+export function olderHistorySource(o: {
+	chatWhole: boolean; chatFrom: number; indexWhole: boolean; readTo: number; indexPages: number; rowsShown: boolean;
+}): 'index' | 'chat' | 'none' {
+	if (!o.indexWhole && o.readTo >= (o.chatWhole ? 0 : o.chatFrom || Infinity)) {
+		if (o.indexPages > 0) return 'index';
+		if (o.rowsShown) return 'none';
+	}
+	return o.chatWhole ? 'none' : 'chat';
+}
+
+/**
+ * True once per upward pull of a reader who is at the top already, where no scroll event comes
+ * (always so in a chat too short to scroll). A wheel or a trackpad sends many events per pull.
+ */
+export function createTopPull(): { wheel: (deltaY: number, atTop: boolean) => boolean; touchStart: () => void; touchMove: (down: number, atTop: boolean) => boolean } {
+	var lastWheel = 0;
+	var touched = false;
+	return {
+		wheel: function (deltaY, atTop) {
+			if (!(deltaY < 0)) return false;
+			var now = Date.now(), fresh = now - lastWheel > 300;
+			lastWheel = now;
+			return fresh && atTop;
+		},
+		touchStart: function () { touched = false; },
+		touchMove: function (down, atTop) {
+			if (touched || down < 24 || !atTop) return false;
+			touched = true;
+			return true;
+		},
+	};
 }
 
 /** Time of the oldest loaded message of the conversation (0: none has one). */

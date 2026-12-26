@@ -1381,6 +1381,10 @@ export function buildChatDisplayList(
 				|| runStubs[tg.key] || stubByCanon[canonIndexKey(tg.key)];
 			if (!trec || typeof trec.started !== 'number') continue;
 			if (stubPlatform && trec.platform && trec.platform !== stubPlatform) continue;
+			// The record still tells of the run before this one (the file was sent again and its new
+			// record is not read yet): this run stays where its own first pass is.
+			if (trec.status !== 'working' && !tg.mayHaveOlder && typeof trec.finished === 'number'
+				&& trec.finished < (messageTimeMs(tg.members[0].msg) || 0)) continue;
 			suppressAnchor[order[ti2]] = true;
 			// Same identity the stub form uses, so a row that upgrades from
 			// record-only to loaded-passes keeps its DOM node and its position.
