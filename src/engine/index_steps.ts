@@ -90,16 +90,19 @@ export const FILE_INDEX_LABELS: { [k in FileIndexState]: string } = {
 
 // Files seen running since they entered the queue. A long file is read in several requests, and
 // between two of them the next one waits: that is not "Queued" again.
-const seenRunning: { [key: string]: true } = {};
+const seenRunning: { [key: string]: number } = {};   // when it was seen last
 
-/** Is this file waiting for its turn, as far as the last look at the queue says? */
-export function isFileQueued(service: string, path: string, live: IndexQueueSnapshot | null | undefined, ownRunOpen?: boolean): boolean {
+/** Is this file waiting for its turn, as far as the last look at the queue says? `ownRunOpen`: its
+ *  record says this user's run is open, given as the time that run was queued when that is known. */
+export function isFileQueued(service: string, path: string, live: IndexQueueSnapshot | null | undefined, ownRunOpen?: boolean | number): boolean {
 	const key = service + '|' + path;
 	const name = path.split('/').pop() || path;
 	if (!live) return false;
 	const inQueue = !!(live.keys[path] || live.keys[name]);
-	if (live.running && (live.running[path] || live.running[name])) { seenRunning[key] = true; return false; }
+	if (live.running && (live.running[path] || live.running[name])) { seenRunning[key] = Date.now(); return false; }
 	if (live.checked && !inQueue) { delete seenRunning[key]; return false; }
+	// Queued again since: that is a run of its own.
+	if (typeof ownRunOpen === 'number' && ownRunOpen > (seenRunning[key] || 0)) delete seenRunning[key];
 	if (seenRunning[key] || !live.runningChecked) return false;
 	// The look lists the first files only: in a longer line, an open run of this user waits too.
 	return inQueue || (!live.checked && !!ownRunOpen);
@@ -110,7 +113,7 @@ export function fileIndexStatus(p: { service: string; path: string; run?: RunStu
 	const run = p.run;
 	const own = !!run && run.status === 'working' && (!run.queue || run.queue === bgIndexingQueueName(p.userId, p.service));
 	const is = (state: FileIndexState, note = ''): FileIndexStatus => ({ state, label: FILE_INDEX_LABELS[state], note });
-	if (isFileQueued(p.service, p.path, p.live, own)) return is('queued');
+	if (isFileQueued(p.service, p.path, p.live, own && (run!.started || true))) return is('queued');
 	if (p.live && (p.live.keys[p.path] || p.live.keys[p.path.split('/').pop() || p.path])) return is('indexing');
 	if (!run) return is('none');
 	if (run.status === 'working') return indexRunStopped(run, undefined, !own) ? is('failed', INDEX_STOPPED_REASON) : is('indexing');

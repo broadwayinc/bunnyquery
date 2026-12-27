@@ -269,7 +269,7 @@ export {
 } from './session';
 // Files sent from a chat, as one line where they were sent.
 export {
-	newChatUpload, chatUploadRecords, chatUploadQuery, chatUploadsOf, chatUploadLabel, chatRows,
+	newChatUpload, chatUploadRecords, chatUploadQuery, chatUploadsOf, chatUploadLabel, chatUploadTime, chatRows,
 	type ChatUpload, type ChatUploadFile, type ChatRow,
 } from './uploads';
 // One file's indexing, for a page without a chat (ChatSession.stopIndexing stops it).

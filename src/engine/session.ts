@@ -65,6 +65,7 @@ import { retrievalNoteOfAnswer, answerUsedNoDataTool } from './citations';
 import { createInlineLinkRegex, pendingLinkStart, sanitizeAttachmentLinksForHistory } from './links';
 import { markImagePreviewStale } from './image_preview';
 import { listQueuedIndexPasses } from './index_steps';
+import { listQueuedIndexResets } from './requests';
 import { chatCacheKey, indexScopeKey, mapHistoryListToMessages, extractLastUserTextFromRequest, listedRequestText, isIndexingRequestText, parseIndexingRequestText, isTurnSubmitting, probeBgQueue, BG_PROBE_TTL_MS, fetchLiveIndexingKeys, getSplitChatHistory, shouldRescueInFlightMessage, adoptLocalAnswerIntoPage, adoptLiveTextIntoRunningRow } from './history';
 import { wallClockNow, requestIdTimeMs, messageTimeMs } from './time';
 import { parseAttachmentContent } from './attachment_parsers';
@@ -5493,31 +5494,44 @@ export class ChatSession {
 	 */
 	async stopIndexing(ident: IndexQueueIdentity, storagePath?: string): Promise<string[]> {
 		var self = this;
+		var who = { service: ident.projectId, owner: ident.owner, platform: ident.platform, userId: ident.userId };
+		var queue = bgIndexingQueueName(ident.userId, ident.projectId);
 		var stopped: { [path: string]: true } = {};
 		var tried: { [id: string]: true } = {};
 		var failure: any = null;
-		// A pass that ends while it is being stopped may have queued the next one: look again.
-		for (var round = 0; round < 3; round++) {
-			var all = await listQueuedIndexPasses({ service: ident.projectId, owner: ident.owner, platform: ident.platform, userId: ident.userId });
-			var mine = all.filter(function (q) { return !!q.path && !tried[q.id] && (!storagePath || q.path === storagePath); });
-			if (!mine.length) break;
+		var wanted = function (path: string) { return !!path && (!storagePath || path === storagePath); };
+		var inTurn = function <T>(list: T[], fn: (x: T) => Promise<any>): Promise<any> {
 			var next = 0;
-			var worker = async function () {
-				while (next < mine.length) {
-					var q = mine[next++];
-					tried[q.id] = true;
-					try {
-						await self.host.cancelRequest({
-							url: platformApiUrl(ident.platform), method: 'POST', id: q.id,
-							queue: bgIndexingQueueName(ident.userId, ident.projectId), service: ident.projectId, owner: ident.owner,
-						});
-						stopped[q.path] = true;
-						self._stopPoll(q.id);
-						self._closeItem(q.id);
-					} catch (err) { failure = err; }
-				}
-			};
-			await Promise.all([worker(), worker(), worker(), worker(), worker(), worker()]);
+			var worker = async function () { while (next < list.length) await fn(list[next++]); };
+			return Promise.all([0, 1, 2, 3, 4, 5, 6, 7].map(worker));
+		};
+		var cancel = async function (id: string, url: string): Promise<boolean> {
+			tried[id] = true;
+			try {
+				await self.host.cancelRequest({ url: url, method: 'POST', id: id, queue: queue, service: ident.projectId, owner: ident.owner });
+				return true;
+			} catch (err) { failure = err; return false; }
+		};
+		// First the clearing of an old index that still waits (an overwrite, a Reindex): run later, it
+		// would mark the file as being indexed again. One that runs is waited for below.
+		var resets = (await listQueuedIndexResets(who)).filter(function (r) { return wanted(r.path); });
+		await inTurn(resets.filter(function (r) { return !r.running; }), function (r) { return cancel(r.id, r.url); });
+		// A pass that ends while it is being stopped may have queued the next one, and between two
+		// passes the queue holds none: look again.
+		for (var round = 0, empty = 0; round < 5 && empty < 2; round++) {
+			var mine = (await listQueuedIndexPasses(who)).filter(function (q) { return wanted(q.path) && !tried[q.id]; });
+			if (!mine.length) {
+				empty++;
+				if (Object.keys(stopped).length || !storagePath) break;
+				if (empty < 2) await new Promise(function (r) { setTimeout(r, 1500); });
+				continue;
+			}
+			await inTurn(mine, async function (q) {
+				if (!(await cancel(q.id, platformApiUrl(ident.platform)))) return;
+				stopped[q.path] = true;
+				self._stopPoll(q.id);
+				self._closeItem(q.id);
+			});
 		}
 		var paths = Object.keys(stopped);
 		if (!paths.length && failure) throw failure;
@@ -5527,12 +5541,36 @@ export class ChatSession {
 			if (e && e.projectId === ident.projectId && e.storagePath && stopped[e.storagePath]) this.bgTaskQueue.splice(i, 1);
 		}
 		this.noteBgQueueChanged();
-		for (var p = 0; p < paths.length; p++) {
-			this._forgetChain(ident.projectId, paths[p]);
-			this.releaseIndexRun(paths[p]);
-			await upsertIndexRunRecordSafe(ident.projectId, paths[p], { status: 'cancelled', finished: Date.now() });
+		// A clearing under way ends with writing 'working': the ending is written after it.
+		var running = resets.filter(function (r) { return r.running && stopped[r.path]; });
+		for (var wait = 0; running.length && wait < 10; wait++) {
+			await new Promise(function (r) { setTimeout(r, 1000); });
+			var left = await listQueuedIndexResets(who);
+			running = running.filter(function (r) { return left.some(function (l) { return l.id === r.id; }); });
 		}
+		await inTurn(paths, function (path) {
+			self._forgetChain(ident.projectId, path);
+			self.releaseIndexRun(path);
+			return Promise.resolve(upsertIndexRunRecordSafe(ident.projectId, path, { status: 'cancelled', finished: Date.now() }));
+		});
 		return paths;
+	}
+
+	/** The files of a send that reached the bucket, for its upload line. Answered once. */
+	takeLanded(batchId: string): { path: string; name: string }[] {
+		var list = this._landed[batchId] || [];
+		delete this._landed[batchId];
+		return list;
+	}
+	private _landed: { [batchId: string]: { path: string; name: string }[] } = {};
+	/** Kept per send, not on the chip: a cancelled chip is gone, but the files of a folder that were
+	 *  already sent to indexing stay in the bucket. */
+	private _bankLanded(att: any, batchId?: string): void {
+		var list: { path: string; name: string }[] = att._landed || [];
+		att._landed = undefined;
+		// Of a cancelled chip, what was stored and not yet sent to indexing is taken back by the host.
+		if (att._cancelled) list = list.filter(function (f) { return (att._landedNew || []).indexOf(f.path) === -1; });
+		if (batchId && list.length) this._landed[batchId] = (this._landed[batchId] || []).concat(list);
 	}
 
 	// --- typewriter -------------------------------------------------------
@@ -10388,8 +10426,10 @@ export class ChatSession {
 					if (att.uploadedUrl) { collected.push({ name: att.name, url: att.uploadedUrl, storagePath: att.storagePath }); return; }
 				}
 				return self.uploadSingleAttachment(att, stageId).then(function (us) {
+					self._bankLanded(att, batchId);
 					collected.push.apply(collected, us);
 				}).catch(function (err: any) {
+					self._bankLanded(att, batchId);
 					var removed = !self.state.attachments.some(function (a: any) { return a.id === att.id; });
 					var aborted = err && (err.message === 'Aborted' || err === 'Aborted');
 					// Cancelled by the user: none of its urls reach the chat turn, and

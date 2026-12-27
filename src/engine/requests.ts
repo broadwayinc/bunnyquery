@@ -16,6 +16,7 @@ import { platformApiUrl, type AiPlatformName } from './platforms';
 import { buildIndexingSystemPrompt, buildIndexingUserMessage, buildIndexingContinueMessage, buildIndexingRenderMessage, buildIndexingRenderContinueTemplate, buildIndexingMediaMessage, buildIndexingMediaContinueTemplate, buildIndexingWindowMessage } from './prompts';
 import { fileExt, imageUrlsIn } from './file_name';
 import { isServerExtractable, isPagedReadFile, isImageVisionFile, mediaFileKind, isWindowedReadFile, makeExtractPlaceholder, makeRenderPlaceholder, makeWindowPlaceholder, RENDER_PAGES_PER_WINDOW, type ExtractDirective, type FileUrlDirective } from './office';
+import { readPages } from './paging';
 import { chatEngineConfig, resolveForwardRequest, resolveForwardRequestHistory, pollOpt, windowedIndexingEnabled, liveStreamingEnabled, liveStreamingSocketEnabled, resolveWebAccess, resolveAnswerMode, statusPushEnabled } from './config';
 import { type AnswerMode, type UploadAccessGroup, projectShareIdenticalFiles, normalizeUploadAccessGroup } from './project_settings';
 import { csrEnvelopeError } from './errors';
@@ -2184,6 +2185,31 @@ export async function queueFileIndexReset(args: {
 		console.warn('[chat-engine] queueFileIndexReset: could not queue the reset, clearing in the page instead', args.storagePath, err);
 		return false;
 	}
+}
+
+export type QueuedIndexReset = { id: string; url: string; path: string; running: boolean };
+
+/** The resets above that still wait or run in a user's queue: a Stop must take a waiting one back,
+ *  or it clears the index later and marks the file as being indexed, with no pass behind it. */
+export async function listQueuedIndexResets(p: { service: string; owner?: string; userId?: string }): Promise<QueuedIndexReset[]> {
+	const base = String(mcpUrl() || '').replace(/\/+$/, '');
+	if (!base) return [];
+	const url = base + '/internal/index-reset';
+	const found: { [id: string]: QueuedIndexReset } = {};
+	for (const status of ['pending', 'running'] as const) {
+		await readPages((o) => resolveForwardRequestHistory()(
+			{ url, method: 'POST', service: p.service, owner: p.owner, queue: bgIndexingQueueName(p.userId, p.service), status, queue_exact: true } as any,
+			Object.assign({ ascending: false }, o),
+		) as Promise<any>, (res) => {
+			for (const item of (res && res.list) || []) {
+				let body: any = item && item.request_body;
+				if (typeof body === 'string') { try { body = JSON.parse(body); } catch { body = null; } }
+				const path = body && (body.path || (body.data && body.data.path));
+				if (item?.id && typeof path === 'string') found[item.id] = { id: item.id, url, path, running: status === 'running' };
+			}
+		}, { limit: 50 });
+	}
+	return Object.keys(found).map((id) => found[id]);
 }
 
 /**

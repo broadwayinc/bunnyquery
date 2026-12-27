@@ -209,14 +209,38 @@ test('a file waiting in the queue is not called indexing, and one between two st
     eq(is(live({ keys: { 'd/a.pdf': true } })), true); eq(is(live({ keys: { 'd/a.pdf': true }, running: { 'd/a.pdf': true } })), false);
     eq(is(live({ keys: { 'd/a.pdf': true } })), false);                      // seen running: its next step waits
     eq(is(live({})), false); eq(is(live({ keys: { 'd/a.pdf': true } })), true); // left the queue, sent again
+    eq(is(live({ keys: { 'd/a.pdf': true }, running: { 'd/a.pdf': true } })), false);
+    eq(is(live({ checked: false }), Date.now() - 1000), false); eq(is(live({ checked: false }), Date.now() + 1000), true); // sent again, in a line longer than one look
     eq(is(live({}), true), false); eq(is(live({ checked: false }), true), true); eq(is(live({ checked: false, runningChecked: false }), true), false);
+});
+test('a file is not called queued because another folder has one of the same name', async () => {
+    const row = { id: 'x', compact: true, request_text: 'A new file has just been uploaded\n- name: report.pdf\n- storage path: b/report.pdf' };
+    E.configureChatEngine({ forwardRequest: async () => ({}), mcpBaseUrl: 'https://m', forwardRequestHistory: async (p) => ({ list: p.status === 'pending' ? [row] : [], endOfList: true }) });
+    const r = await E.fetchLiveIndexingKeys({ service: 'same', owner: 'o', userId: 'u', platform: 'claude' }, { maxAgeMs: 0 });
+    eq([...r.keys], ['b/report.pdf']);
+    const live = { keys: { 'b/report.pdf': true }, running: {}, checked: true, runningChecked: true, at: 1 };
+    eq(['a', 'b'].map((d) => E.fileIndexStatus({ service: 'same', path: d + '/report.pdf', live, run: { status: 'done' } }).label), ['Indexed', 'Queued']);
+});
+test('Stop takes back the clearing of the old index that still waits, and writes its ending after one that runs', async () => {
+    const body = (p) => ({ project_id: 's', path: p }), pass = { id: 'pass', compact: true, request_text: 'A new file has just been uploaded\n- name: a.pdf\n- storage path: a.pdf' };
+    for (const state of ['pending', 'running']) {
+        const resets = [{ id: 'mine', st: state, request_body: body('a.pdf') }, { id: 'other', st: 'pending', request_body: body('b.pdf') }], log = []; let passes = [pass];
+        E.configureChatEngine({ forwardRequest: async () => ({}), mcpBaseUrl: 'https://m', upsertIndexRunRecord: (p) => { log.push('write ' + p.patch.status); },
+            forwardRequestHistory: async (p) => ({ list: /index-reset/.test(p.url) ? resets.filter((r) => r.st === p.status) : p.status === 'pending' ? passes : [], endOfList: true }) });
+        const host = new Proxy({ getIdentity: () => ({ projectId: 's', owner: 'o', userId: 'u', platform: 'claude' }), isViewMounted: () => false, cancelRequest: async (p) => {
+            log.push('cancel ' + p.id + (/index-reset/.test(p.url) ? ' reset' : '')); const i = resets.findIndex((r) => r.id === p.id); if (i !== -1) resets.splice(i, 1); passes = passes.filter((x) => x.id !== p.id); return { removed: true }; } }, { get: (t, k) => k in t ? t[k] : () => { } });
+        if (state === 'running') setTimeout(() => { log.push('reset done'); resets.shift(); }, 1300);
+        await new E.ChatSession(host).stopIndexing({ projectId: 's', owner: 'o', userId: 'u', platform: 'claude' }, 'a.pdf');
+        eq(log, state === 'pending' ? ['cancel mine reset', 'cancel pass', 'write cancelled'] : ['cancel pass', 'reset done', 'write cancelled']);
+        assert(resets.some((r) => r.id === 'other'));
+    }
 });
 test('Stop cancels every step of that file, the one queued meanwhile too, and no other file', async () => {
     const row = (id, n) => ({ id, compact: true, request_text: 'A new file has just been uploaded\n- name: ' + n + '\n- storage path: d/' + n });
     const q = { pending: [row('p1', 'a.pdf'), row('p2', 'b.pdf')], running: [row('r1', 'a.pdf')] }, cancelled = [], patches = [];
     E.configureChatEngine({
         forwardRequest: async () => ({}), mcpBaseUrl: 'https://m', upsertIndexRunRecord: (p) => { patches.push([p.storagePath, p.patch.status]); },
-        forwardRequestHistory: async (p) => ({ list: q[p.status].slice(), endOfList: true }),
+        forwardRequestHistory: async (p) => ({ list: /index-reset/.test(p.url) ? [] : q[p.status].slice(), endOfList: true }),
     });
     const host = new Proxy({ getIdentity: () => ({ projectId: 's', owner: 'o', userId: 'u', platform: 'claude' }), isViewMounted: () => false,
         cancelRequest: async (p) => { cancelled.push(p.id); for (const k in q) q[k] = q[k].filter((x) => x.id !== p.id); if (p.id === 'r1') q.pending.push(row('next', 'a.pdf')); return { removed: true }; } }, { get: (t, k) => k in t ? t[k] : () => { } });

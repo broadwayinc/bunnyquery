@@ -155,6 +155,7 @@ import {
     chatUploadQuery,
     chatUploadRecords,
     chatUploadsOf,
+    chatUploadTime,
     newChatUpload,
     indexRunOf,
     fileExt,
@@ -3540,8 +3541,7 @@ import {
     // ---- cancelling uploads -------------------------------------------------
     // A chip of a send that is still uploading: the one whose bytes are moving,
     // and the ones queued behind it in a batch. Not a single file whose indexing
-    // request has already gone out: that cannot be taken back here any more (its
-    // indexing row has a Stop), so it is not offered a cancel at all.
+    // request has already gone out: that cannot be taken back here any more, so it is not offered a cancel at all.
     function isInFlightUpload(a) {
         if (!a || a._cancelled) return false;
         if (a.kind !== "folder" && a._indexQueued) return false;
@@ -3614,8 +3614,7 @@ import {
         });
         var one = list.length === 1 && !queued;
         if (queued) {
-            text += " " + queued + (queued === 1 ? " file had" : " files had") + " already gone to indexing; stop "
-                + (queued === 1 ? "it from its row" : "them from their rows") + " in the chat.";
+            text += " " + queued + (queued === 1 ? " file was" : " files were") + " already uploaded and stay" + (queued === 1 ? "s" : "") + " in the bucket.";
         }
         if (checking) {
             text += " " + (one && checking === 1 ? "Its" : checking === 1 ? "One file's" : checking + " files'")
@@ -4803,7 +4802,10 @@ import {
             return before.then(function () { return write(record, 1); });
         }, Promise.resolve()).catch(function (err) { console.warn("[bunnyquery] the list of uploaded files was not saved", err); });
         function write(record, attempt) {
-            return Promise.resolve(S.skapi.postRecord(null, Object.assign({ service: service }, record))).catch(function (err) {
+            record.data.written = Date.now();
+            return Promise.resolve(S.skapi.postRecord(null, Object.assign({ service: service }, record))).then(function (saved) {
+                if (/::0$/.test(record.unique_id)) upload.at = chatUploadTime(upload.at, record, saved);
+            }).catch(function (err) {
                 if (/already taken/i.test(String((err && err.message) || err))) return;
                 if (attempt === 3) throw err;
                 return new Promise(function (ok) { setTimeout(ok, attempt * 3000); }).then(function () { return write(record, attempt + 1); });
@@ -4812,12 +4814,7 @@ import {
     }
     /** One line for this send, with the files that reached the bucket, whatever became of the others. */
     function listUploaded(job) {
-        var landed = [];
-        CS.attachments.forEach(function (a) {
-            if (a._batchId !== job.batchId || !a._landed) return;
-            landed.push.apply(landed, a._landed);
-            a._landed = undefined;
-        });
+        var landed = session.takeLanded(job.batchId);
         if (landed.length) addChatUpload(job.pinned.identity.projectId, job.pinned.identity.userId, newChatUpload(landed, job.sentAt, job.pinned.identity.platform));
     }
     function conversationRows() {

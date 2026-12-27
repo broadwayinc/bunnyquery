@@ -162,8 +162,8 @@ export function probeBgQueue(
  * queue can say the run is over, because the worker enqueues continuation
  * passes the client never dispatched.
  *
- * Returns every storage path AND file name found on live passes (both, because
- * older prompts may lack the storage-path line), plus `checked`: false when a
+ * Returns the storage path of every live pass (its file name when an older prompt
+ * lacks the storage-path line), plus `checked`: false when a
  * page came back full, in which case absence from `keys` proves nothing and
  * the caller must keep whatever state it already had.
  *
@@ -215,13 +215,12 @@ export async function fetchLiveIndexingKeys(params: {
 			if (!text || !isIndexingRequestText(text)) continue;
 			const ref = parseIndexingRequestText(text);
 			if (!ref) continue;
-			if (ref.path) keys.add(ref.path);
-			if (ref.name) keys.add(ref.name);
-			if (entry !== running) continue;
-			if (ref.path) runningKeys.add(ref.path);
-			// Without a path the name is all there is; with one, two files of the same name in
-			// two folders would answer for each other.
-			else if (ref.name) runningKeys.add(ref.name);
+			// The name only for an old prompt that has no path: two files of the same name in two
+			// folders would answer for each other.
+			const key = ref.path || ref.name;
+			if (!key) continue;
+			keys.add(key);
+			if (entry === running) runningKeys.add(key);
 		}
 	}
 	// `at` = when the OLDER of the two underlying fetches ran. Consumers that

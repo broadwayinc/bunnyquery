@@ -1511,6 +1511,30 @@ Project description: """${serviceDescription}"""`;
     return systemPrompt;
   }
 
+  // src/engine/paging.ts
+  function nextPlace(res) {
+    if (!res || res.endOfList !== false) return void 0;
+    const key = res.startKey;
+    return key && typeof key === "object" && Object.keys(key).length ? key : void 0;
+  }
+  function pageOptions(limit, place, ascending) {
+    const opts = { limit, fetchMore: false };
+    if (typeof ascending === "boolean") opts.ascending = ascending;
+    if (place) opts.startKey = place;
+    return opts;
+  }
+  async function readPages(read, onPage, o = {}) {
+    let place;
+    for (let page = 0; !(o.maxPages && page >= o.maxPages); page++) {
+      const res = await read(pageOptions(o.limit || 1e3, place, o.ascending));
+      const more = onPage(res) !== false;
+      if (!res || res.endOfList !== false) return true;
+      place = nextPlace(res);
+      if (!more || !place) return false;
+    }
+    return false;
+  }
+
   // src/engine/errors.ts
   var STATUS_MESSAGE = {
     "408": "The AI provider timed out before it started.",
@@ -4401,6 +4425,32 @@ Project description: """${serviceDescription}"""`;
       return false;
     }
   }
+  async function listQueuedIndexResets(p) {
+    const base = String(mcpUrl() || "").replace(/\/+$/, "");
+    if (!base) return [];
+    const url = base + "/internal/index-reset";
+    const found = {};
+    for (const status of ["pending", "running"]) {
+      await readPages((o) => resolveForwardRequestHistory()(
+        { url, method: "POST", service: p.service, owner: p.owner, queue: bgIndexingQueueName(p.userId, p.service), status, queue_exact: true },
+        Object.assign({ ascending: false }, o)
+      ), (res) => {
+        for (const item of res && res.list || []) {
+          let body = item && item.request_body;
+          if (typeof body === "string") {
+            try {
+              body = JSON.parse(body);
+            } catch {
+              body = null;
+            }
+          }
+          const path = body && (body.path || body.data && body.data.path);
+          if (item?.id && typeof path === "string") found[item.id] = { id: item.id, url, path, running: status === "running" };
+        }
+      }, { limit: 50 });
+    }
+    return Object.keys(found).map((id) => found[id]);
+  }
   async function readStoredFileMeta(url) {
     if (!url) return {};
     try {
@@ -4583,30 +4633,6 @@ Project description: """${serviceDescription}"""`;
     var r = typeof m._serverItemId === "string" ? requestIdTimeMs(m._serverItemId) : 0;
     if (r > 0) return r;
     return typeof m._ts === "number" && m._ts > 0 ? m._ts : 0;
-  }
-
-  // src/engine/paging.ts
-  function nextPlace(res) {
-    if (!res || res.endOfList !== false) return void 0;
-    const key = res.startKey;
-    return key && typeof key === "object" && Object.keys(key).length ? key : void 0;
-  }
-  function pageOptions(limit, place, ascending) {
-    const opts = { limit, fetchMore: false };
-    if (typeof ascending === "boolean") opts.ascending = ascending;
-    if (place) opts.startKey = place;
-    return opts;
-  }
-  async function readPages(read, onPage, o = {}) {
-    let place;
-    for (let page = 0; !(o.maxPages && page >= o.maxPages); page++) {
-      const res = await read(pageOptions(o.limit || 1e3, place, o.ascending));
-      const more = onPage(res) !== false;
-      if (!res || res.endOfList !== false) return true;
-      place = nextPlace(res);
-      if (!more || !place) return false;
-    }
-    return false;
   }
 
   // src/engine/identical.ts
@@ -5687,11 +5713,10 @@ Project description: """${serviceDescription}"""`;
         if (!text || !isIndexingRequestText(text)) continue;
         const ref = parseIndexingRequestText(text);
         if (!ref) continue;
-        if (ref.path) keys.add(ref.path);
-        if (ref.name) keys.add(ref.name);
-        if (entry2 !== running) continue;
-        if (ref.path) runningKeys.add(ref.path);
-        else if (ref.name) runningKeys.add(ref.name);
+        const key = ref.path || ref.name;
+        if (!key) continue;
+        keys.add(key);
+        if (entry2 === running) runningKeys.add(key);
       }
     }
     return { keys, checked: !truncated, at: Math.min(pending.at, running.at), running: runningKeys, runningChecked: !runningTruncated };
@@ -6814,6 +6839,7 @@ Project description: """${serviceDescription}"""`;
        *  clients need no extra import. */
       this.wrongAnswerLabel = WRONG_ANSWER_LABEL;
       this.wrongAnswerMessage = WRONG_ANSWER_MESSAGE;
+      this._landed = {};
       this.typewriterQueue = Promise.resolve();
       /** performance.now() of the last look that read every open item's status. */
       this._recFullReadAt = 0;
@@ -10741,38 +10767,57 @@ Project description: """${serviceDescription}"""`;
      */
     async stopIndexing(ident, storagePath) {
       var self = this;
+      var who = { service: ident.projectId, owner: ident.owner, platform: ident.platform, userId: ident.userId };
+      var queue = bgIndexingQueueName(ident.userId, ident.projectId);
       var stopped = {};
       var tried = {};
       var failure = null;
-      for (var round = 0; round < 3; round++) {
-        var all = await listQueuedIndexPasses({ service: ident.projectId, owner: ident.owner, platform: ident.platform, userId: ident.userId });
-        var mine = all.filter(function(q) {
-          return !!q.path && !tried[q.id] && (!storagePath || q.path === storagePath);
-        });
-        if (!mine.length) break;
+      var wanted = function(path) {
+        return !!path && (!storagePath || path === storagePath);
+      };
+      var inTurn = function(list, fn) {
         var next = 0;
         var worker = async function() {
-          while (next < mine.length) {
-            var q = mine[next++];
-            tried[q.id] = true;
-            try {
-              await self.host.cancelRequest({
-                url: platformApiUrl(ident.platform),
-                method: "POST",
-                id: q.id,
-                queue: bgIndexingQueueName(ident.userId, ident.projectId),
-                service: ident.projectId,
-                owner: ident.owner
-              });
-              stopped[q.path] = true;
-              self._stopPoll(q.id);
-              self._closeItem(q.id);
-            } catch (err) {
-              failure = err;
-            }
-          }
+          while (next < list.length) await fn(list[next++]);
         };
-        await Promise.all([worker(), worker(), worker(), worker(), worker(), worker()]);
+        return Promise.all([0, 1, 2, 3, 4, 5, 6, 7].map(worker));
+      };
+      var cancel = async function(id, url) {
+        tried[id] = true;
+        try {
+          await self.host.cancelRequest({ url, method: "POST", id, queue, service: ident.projectId, owner: ident.owner });
+          return true;
+        } catch (err) {
+          failure = err;
+          return false;
+        }
+      };
+      var resets = (await listQueuedIndexResets(who)).filter(function(r) {
+        return wanted(r.path);
+      });
+      await inTurn(resets.filter(function(r) {
+        return !r.running;
+      }), function(r) {
+        return cancel(r.id, r.url);
+      });
+      for (var round = 0, empty = 0; round < 5 && empty < 2; round++) {
+        var mine = (await listQueuedIndexPasses(who)).filter(function(q) {
+          return wanted(q.path) && !tried[q.id];
+        });
+        if (!mine.length) {
+          empty++;
+          if (Object.keys(stopped).length || !storagePath) break;
+          if (empty < 2) await new Promise(function(r) {
+            setTimeout(r, 1500);
+          });
+          continue;
+        }
+        await inTurn(mine, async function(q) {
+          if (!await cancel(q.id, platformApiUrl(ident.platform))) return;
+          stopped[q.path] = true;
+          self._stopPoll(q.id);
+          self._closeItem(q.id);
+        });
       }
       var paths = Object.keys(stopped);
       if (!paths.length && failure) throw failure;
@@ -10781,12 +10826,42 @@ Project description: """${serviceDescription}"""`;
         if (e && e.projectId === ident.projectId && e.storagePath && stopped[e.storagePath]) this.bgTaskQueue.splice(i, 1);
       }
       this.noteBgQueueChanged();
-      for (var p = 0; p < paths.length; p++) {
-        this._forgetChain(ident.projectId, paths[p]);
-        this.releaseIndexRun(paths[p]);
-        await upsertIndexRunRecordSafe(ident.projectId, paths[p], { status: "cancelled", finished: Date.now() });
+      var running = resets.filter(function(r) {
+        return r.running && stopped[r.path];
+      });
+      for (var wait = 0; running.length && wait < 10; wait++) {
+        await new Promise(function(r) {
+          setTimeout(r, 1e3);
+        });
+        var left = await listQueuedIndexResets(who);
+        running = running.filter(function(r) {
+          return left.some(function(l) {
+            return l.id === r.id;
+          });
+        });
       }
+      await inTurn(paths, function(path) {
+        self._forgetChain(ident.projectId, path);
+        self.releaseIndexRun(path);
+        return Promise.resolve(upsertIndexRunRecordSafe(ident.projectId, path, { status: "cancelled", finished: Date.now() }));
+      });
       return paths;
+    }
+    /** The files of a send that reached the bucket, for its upload line. Answered once. */
+    takeLanded(batchId) {
+      var list = this._landed[batchId] || [];
+      delete this._landed[batchId];
+      return list;
+    }
+    /** Kept per send, not on the chip: a cancelled chip is gone, but the files of a folder that were
+     *  already sent to indexing stay in the bucket. */
+    _bankLanded(att, batchId) {
+      var list = att._landed || [];
+      att._landed = void 0;
+      if (att._cancelled) list = list.filter(function(f) {
+        return (att._landedNew || []).indexOf(f.path) === -1;
+      });
+      if (batchId && list.length) this._landed[batchId] = (this._landed[batchId] || []).concat(list);
     }
     // --- typewriter -------------------------------------------------------
     // Reveal `fullText` into a message bubble at a constant wall-clock RATE
@@ -14976,8 +15051,10 @@ Project description: """${serviceDescription}"""`;
             }
           }
           return self.uploadSingleAttachment(att, stageId).then(function(us) {
+            self._bankLanded(att, batchId);
             collected.push.apply(collected, us);
           }).catch(function(err) {
+            self._bankLanded(att, batchId);
             var removed = !self.state.attachments.some(function(a) {
               return a.id === att.id;
             });
@@ -15031,6 +15108,7 @@ Project description: """${serviceDescription}"""`;
   // src/engine/uploads.ts
   var UPLOAD_INDEX = "bq_upload";
   var FILES_PER_RECORD = 500;
+  var CLOCK_SLACK_MS = 5e3;
   var nameOf = (path) => path.split("/").pop() || path;
   var uploadTable = () => ({ name: "__INDEXING__", access_group: "authorized" });
   var userCode = (userId) => String(userId || "").replace(/[^a-zA-Z0-9]/g, "");
@@ -15055,12 +15133,16 @@ Project description: """${serviceDescription}"""`;
     const sorted = (records || []).filter((r) => r && r.data && typeof r.data.upload === "string" && typeof r.data.at === "number" && Array.isArray(r.data.files)).sort((a, b) => Number(String(a.unique_id).split("::").pop()) - Number(String(b.unique_id).split("::").pop()));
     for (const r of sorted) {
       const off = typeof r.uploaded === "number" && typeof r.data.written === "number" ? r.uploaded - r.data.written : 0;
-      const u = byId[r.data.upload] || (byId[r.data.upload] = { id: r.data.upload, at: r.data.at + (Math.abs(off) > 6e4 ? off : 0), platform: r.data.platform || void 0, files: [] });
+      const u = byId[r.data.upload] || (byId[r.data.upload] = { id: r.data.upload, at: r.data.at + (Math.abs(off) > CLOCK_SLACK_MS ? off : 0), platform: r.data.platform || void 0, files: [] });
       for (const path of r.data.files) if (typeof path === "string" && path) u.files.push({ path, name: nameOf(path) });
     }
     return Object.keys(byId).map((k) => byId[k]).filter((u) => u.files.length).sort((a, b) => a.at - b.at);
   }
   var chatUploadLabel = (upload) => upload.files.length === 1 ? "1 file uploaded" : upload.files.length + " files uploaded";
+  function chatUploadTime(at, record, saved) {
+    const off = saved && typeof saved.uploaded === "number" ? saved.uploaded - record.data.written : 0;
+    return Math.abs(off) > CLOCK_SLACK_MS ? at + off : at;
+  }
   function chatRows(messages, uploads, o) {
     const waiting = (uploads || []).filter((u) => u.at > (o.clearedAt || 0) && (!u.platform || !o.platform || u.platform === o.platform));
     const rows = [];
@@ -18242,7 +18324,7 @@ Project description: """${serviceDescription}"""`;
       });
       var one = list.length === 1 && !queued;
       if (queued) {
-        text += " " + queued + (queued === 1 ? " file had" : " files had") + " already gone to indexing; stop " + (queued === 1 ? "it from its row" : "them from their rows") + " in the chat.";
+        text += " " + queued + (queued === 1 ? " file was" : " files were") + " already uploaded and stay" + (queued === 1 ? "s" : "") + " in the bucket.";
       }
       if (checking) {
         text += " " + (one && checking === 1 ? "Its" : checking === 1 ? "One file's" : checking + " files'") + " bytes had already been sent; removing " + (checking === 1 ? "it" : "them") + " from storage.";
@@ -19226,7 +19308,10 @@ Project description: """${serviceDescription}"""`;
         console.warn("[bunnyquery] the list of uploaded files was not saved", err);
       });
       function write(record, attempt) {
-        return Promise.resolve(S.skapi.postRecord(null, Object.assign({ service }, record))).catch(function(err) {
+        record.data.written = Date.now();
+        return Promise.resolve(S.skapi.postRecord(null, Object.assign({ service }, record))).then(function(saved) {
+          if (/::0$/.test(record.unique_id)) upload.at = chatUploadTime(upload.at, record, saved);
+        }).catch(function(err) {
           if (/already taken/i.test(String(err && err.message || err))) return;
           if (attempt === 3) throw err;
           return new Promise(function(ok) {
@@ -19238,12 +19323,7 @@ Project description: """${serviceDescription}"""`;
       }
     }
     function listUploaded(job) {
-      var landed = [];
-      CS.attachments.forEach(function(a) {
-        if (a._batchId !== job.batchId || !a._landed) return;
-        landed.push.apply(landed, a._landed);
-        a._landed = void 0;
-      });
+      var landed = session.takeLanded(job.batchId);
       if (landed.length) addChatUpload(job.pinned.identity.projectId, job.pinned.identity.userId, newChatUpload(landed, job.sentAt, job.pinned.identity.platform));
     }
     function conversationRows() {

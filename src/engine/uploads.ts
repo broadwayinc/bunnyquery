@@ -14,6 +14,8 @@ export type ChatUpload = { id: string; at: number; platform?: string; files: Cha
 const UPLOAD_INDEX = 'bq_upload';
 /** A path is about 100 bytes: a folder of thousands of files takes several records. */
 const FILES_PER_RECORD = 500;
+/** Less than this between the two clocks is the request's own time. */
+const CLOCK_SLACK_MS = 5000;
 const nameOf = (path: string) => path.split('/').pop() || path;
 const uploadTable = () => ({ name: '__INDEXING__', access_group: 'authorized' });
 // An index value takes letters and digits only.
@@ -48,7 +50,7 @@ export function chatUploadsOf(records: any[]): ChatUpload[] {
 	for (const r of sorted) {
 		// This device's clock when it was written, against the server's: messages carry server times.
 		const off = typeof r.uploaded === 'number' && typeof r.data.written === 'number' ? r.uploaded - r.data.written : 0;
-		const u = byId[r.data.upload] || (byId[r.data.upload] = { id: r.data.upload, at: r.data.at + (Math.abs(off) > 60000 ? off : 0), platform: r.data.platform || undefined, files: [] });
+		const u = byId[r.data.upload] || (byId[r.data.upload] = { id: r.data.upload, at: r.data.at + (Math.abs(off) > CLOCK_SLACK_MS ? off : 0), platform: r.data.platform || undefined, files: [] });
 		for (const path of r.data.files) if (typeof path === 'string' && path) u.files.push({ path, name: nameOf(path) });
 	}
 	return Object.keys(byId).map((k) => byId[k]).filter((u) => u.files.length).sort((a, b) => a.at - b.at);
@@ -56,6 +58,13 @@ export function chatUploadsOf(records: any[]): ChatUpload[] {
 
 export const chatUploadLabel = (upload: ChatUpload): string =>
 	upload.files.length === 1 ? '1 file uploaded' : upload.files.length + ' files uploaded';
+
+/** After the first record is written: the line's time by the server's clock, which the messages
+ *  carry (`saved`: what postRecord answered). */
+export function chatUploadTime(at: number, record: any, saved: any): number {
+	const off = saved && typeof saved.uploaded === 'number' ? saved.uploaded - record.data.written : 0;
+	return Math.abs(off) > CLOCK_SLACK_MS ? at + off : at;
+}
 
 export type ChatRow = { kind: 'message'; msg: any; index: number } | { kind: 'upload'; upload: ChatUpload };
 
