@@ -20,15 +20,16 @@ const PKG_VERSION = JSON.parse(readFileSync('./package.json', 'utf8')).version;
 //      runtime globals (host-provided / CDN), never imported.
 //
 // IMPORTANT: the IIFE's outDir is the repo root, so its `clean` MUST stay false
-// (a true clean would wipe the directory). Only the engine build (outDir dist)
-// cleans.
+// (a true clean would wipe the directory). The engine build does not clean
+// either: its file names never change, and emptying dist first left the package
+// without its engine each time a build was cut off (twice on 2026-12-27).
 export default defineConfig([
     {
         entry: { engine: 'src/engine/index.ts' },
         format: ['esm', 'cjs'],
         dts: true,
         sourcemap: true,
-        clean: true,
+        clean: false,
         splitting: false,
         target: 'es2020',
         outDir: 'dist',
