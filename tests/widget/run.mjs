@@ -23,6 +23,21 @@ const open = async (q, width = 900) => {
 };
 const seen = (p) => p.evaluate(() => { const x = document.querySelector('.bq-messages'); const k = [...x.querySelectorAll('[data-row-key]')]; return { rows: k.length, messages: k.filter((e) => /(question|answer) \d/.test(e.innerText)).length, atEnd: Math.round(x.scrollHeight - x.scrollTop - x.clientHeight) < 5, pages: calls.filter((c) => c.k === 'page').length }; });
 const T = {
+    async 'the × stops the answer while its text is being typed, once, with a mouse and with a finger'() {
+        const got = [];
+        for (const touch of [false, false, false, true, true]) {
+            const p = await open('n=0&chats=1&lag=50', touch ? 390 : 900); await p.waitForSelector('[data-row-key]'); await p.waitForTimeout(400);
+            await p.evaluate(() => { window.cancels = 0; FK.skapi.cancelForwardRequest = async () => { cancels++; return { removed: false }; }; });
+            await p.locator('textarea').first().fill('Add up'); await p.keyboard.press('Enter'); await p.waitForFunction(() => window.turn); await p.waitForTimeout(400);
+            const gap = () => p.evaluate(() => { const x = [...document.querySelectorAll('.bq-cancel-wait-btn')].pop(); return Math.round(x.getBoundingClientRect().left - x.parentNode.querySelector('.bq-activity-text').getBoundingClientRect().right); }); const g0 = await gap();
+            await p.evaluate(() => { turn.say({ type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } }); turn.say({ type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'word and '.repeat(110) } }); }); await p.waitForTimeout(700);
+            const g1 = await gap(); const len = await p.evaluate(() => document.querySelector('.bq-working').parentNode.innerText.length);
+            // pressed in the page itself, where the button is at that moment: the row moves down as the text grows
+            await p.evaluate(async (touch) => { const x = document.querySelector('.bq-working button'), r = x.getBoundingClientRect(), o = { bubbles: true, pointerId: touch ? 7 : 1, pointerType: touch ? 'touch' : 'mouse', button: 0, clientX: r.x + 5, clientY: r.y + 5 }; x.dispatchEvent(new PointerEvent('pointerdown', o)); await new Promise((d) => setTimeout(d, 90)); window.rebuilt = !x.isConnected; (document.elementFromPoint(o.clientX, o.clientY) || document.body).dispatchEvent(new PointerEvent('pointerup', o)); }, touch); await p.waitForTimeout(300);
+            got.push([await p.evaluate(() => [cancels, rebuilt]), g0 === g1, len, p.errs].flat(2)); await p.close();
+        }
+        return [got.every((g) => g[0] === 1 && g[1] === true && g[2] === true && g.length === 4), got, []];
+    },
     async 'a turn that says "this will take a while" and works on keeps its progress line'() {
         const p = await open('n=0&chats=1&lag=50', +process.env.WIDTH || 900); await p.waitForSelector('[data-row-key]'); await p.waitForTimeout(600);
         await p.locator('textarea').first().fill('Add up every file'); await p.keyboard.press('Enter'); await p.waitForFunction(() => window.turn);

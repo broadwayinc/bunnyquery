@@ -385,7 +385,8 @@
     flex-shrink: 0;
 }
 /* In the waiting reply's row the column gap is the spacing. */
-:where(.bq-message.is-assistant) .bq-bubble > .bq-cancel-wait-btn { margin-left: 0; }
+:where(.bq-message.is-assistant) .bq-bubble > .bq-cancel-wait-btn,
+:where(.bq-message.is-assistant) .bq-working > .bq-cancel-wait-btn { margin-left: 0; }
 .bq-cancel-wait-btn:hover:not(.is-disabled) { color: var(--bq-ink); }
 .bq-cancel-wait-btn.is-disabled { opacity: 0.3; cursor: not-allowed; pointer-events: none; }
 

@@ -25,7 +25,12 @@ A few notes on how to read this:
 
 ---
 
-## 1.28.9 (not published yet)
+## Not published yet
+
+- **The × stops the answer while its text is being typed, too.** The widget rebuilds the bubble on every frame then, so the
+  button was gone before it was let go and the press did nothing. The × also stands as close to the sentence as before.
+
+## 1.28.9 (2026-12-27)
 
 - **The progress line stays until the answer is finished.** When the model wrote a sentence first ("This will take a while,
   let me check...") and then went on searching, the pulsing dot, what it is doing and the × were gone, and the sentence

@@ -19777,10 +19777,29 @@ Project description: """${serviceDescription}"""`;
         "aria-label": "Stop waiting for this reply",
         html: "&times;"
       });
-      if (!waitDisabled) stopWaitBtn.addEventListener("click", function(e) {
-        e.stopPropagation();
-        session.cancelPendingReply(msg, idx);
-      });
+      if (!waitDisabled) {
+        var sent = false;
+        var stop = function() {
+          if (sent) return;
+          sent = true;
+          session.cancelPendingReply(msg, idx);
+        };
+        stopWaitBtn.addEventListener("click", function(e) {
+          e.stopPropagation();
+          stop();
+        });
+        stopWaitBtn.addEventListener("pointerdown", function(e) {
+          if (e.button) return;
+          var end = function(u) {
+            if (u.pointerId !== e.pointerId) return;
+            document.removeEventListener("pointerup", end, true);
+            document.removeEventListener("pointercancel", end, true);
+            if (u.type === "pointerup" && Math.abs(u.clientX - e.clientX) < 12 && Math.abs(u.clientY - e.clientY) < 12) stop();
+          };
+          document.addEventListener("pointerup", end, true);
+          document.addEventListener("pointercancel", end, true);
+        });
+      }
       row.appendChild(stopWaitBtn);
       if (msg._cancelError) row.appendChild(h("span", { class: "bq-cancel-error", text: msg._cancelError }));
     }
