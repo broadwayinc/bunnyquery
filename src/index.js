@@ -2380,12 +2380,10 @@ import {
             // placeholders) via the shared engine helper — identical to agent.vue —
             // then dispatch through the shared ChatSession (which owns the queued-
             // vs-immediate decision, the cache+resume immediate-send model, the
-            // office extractContent, and the "-bg" queue routing). The pinned
-            // context carries the stage id so the bubble staged at Send time is
-            // replaced in place instead of a second one appearing at the bottom. A
-            // turn with attachments always goes on the "-bg" queue: that is the
-            // queue its files were indexed on, so it is the only one where being
-            // enqueued last means running last.
+            // office extractContent). The pinned context carries the stage id so the
+            // bubble staged at Send time is replaced in place instead of a second one
+            // appearing at the bottom. On the chat's own queue, like any question: on
+            // the indexing queue it was missing from the chat history.
             // inlineExtractedContent: false — these files were just indexed
             // (we awaited the drain above), so their content is already in the
             // database. Inlining it would make the worker download and re-parse
@@ -2394,7 +2392,7 @@ import {
             // tokens. The agent reads the records instead (see the system
             // prompt), or readFileContent for exact raw text.
             var c = composeUserMessage(job.text, attachmentUrls, { inlineExtractedContent: false });
-            session.dispatchComposedMessage(c.composed, true, c.composedForLlm, c.extractContent, c.fileUrls, job.pinned);
+            session.dispatchComposedMessage(c.composed, false, c.composedForLlm, c.extractContent, c.fileUrls, job.pinned);
         });
     }
 

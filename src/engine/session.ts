@@ -92,6 +92,8 @@ const LIVE_INDEX_SNAPSHOT_MAX_AGE_MS = 5000;
 // the bgTaskQueue entry and the pass's own bubble carry the fact. Bounded so a
 // dispatch that died without releasing cannot lock a file out for the session.
 const INDEX_DISPATCH_CLAIM_MS = 2 * 60 * 1000;
+/** How often an overwritten file asks again whether the run on its old bytes is over. */
+const OVERWRITE_CLAIM_RETRY_MS = 3000;
 
 /** Page size of the whole-queue read behind a claim (_queuedBeyondSnapshot). NOT
  *  WORKER_PASS_ADOPT_LIMIT: skapi-js keeps one page cursor per distinct request, limit
@@ -1154,8 +1156,20 @@ export class ChatSession {
 	claimIndexRun(storagePath?: string): Promise<boolean> {
 		var self = this;
 		if (!storagePath) return Promise.resolve(true);
-		if (this.hasLiveIndexRun(storagePath)) return Promise.resolve(false);
-		this._indexClaims[this._indexClaimKey(storagePath)] = nowMs();
+		var key = this._indexClaimKey(storagePath);
+		if (this.hasLiveIndexRun(storagePath)) {
+			var heldAt = this._indexClaims[key];
+			if (!heldAt) return Promise.resolve(false);
+			// Held by a dispatch of the last two minutes, whose run can be over already: a small
+			// file is indexed in seconds, and one overwritten right after it kept its old index
+			// without a word (2026-12-27). Its own record says so.
+			return this._claimEnded(storagePath, heldAt).then(function (ended) {
+				if (!ended || self._indexClaims[key] !== heldAt) return false;
+				delete self._indexClaims[key];
+				return self.hasLiveIndexRun(storagePath) ? false : self.claimIndexRun(storagePath);
+			});
+		}
+		this._indexClaims[key] = nowMs();
 		var id = this.host.getIdentity();
 		return this._refreshLiveIndexKeys(LIVE_INDEX_SNAPSHOT_MAX_AGE_MS)
 			.then(function () {
@@ -1169,6 +1183,34 @@ export class ChatSession {
 				return !queued;
 			})
 			.catch(function () { return true; });
+	}
+
+	/** The run that was sent when this slot was taken has ended since, by the file's own record. */
+	private _claimEnded(storagePath: string, heldAt: number): Promise<boolean> {
+		if (typeof this.host.readFileRun !== 'function') return Promise.resolve(false);
+		return Promise.resolve(this.host.readFileRun(storagePath)).then(function (run) {
+			return !!run && !!run.status && run.status !== 'working' && typeof run.finished === 'number' && run.finished > heldAt;
+		}).catch(function () { return false; });
+	}
+
+	/**
+	 * The slot of a file whose stored bytes were just REPLACED. A run under way reads the old ones,
+	 * so "already being indexed" is no reason to leave it: this waits for that run to end, then takes
+	 * the slot. False when `cancelled` says so meanwhile, or when it lasts longer than a run does.
+	 */
+	claimOverwrittenIndexRun(storagePath: string, cancelled?: () => boolean): Promise<boolean> {
+		var self = this;
+		var until = nowMs() + INDEXING_DRAIN_TIMEOUT_MS;
+		var attempt = function (): Promise<boolean> {
+			return self.claimIndexRun(storagePath).then(function (ok) {
+				if (ok) return true;
+				if ((cancelled && cancelled()) || nowMs() >= until) return false;
+				return new Promise<void>(function (r) { setTimeout(r, OVERWRITE_CLAIM_RETRY_MS); }).then(function () {
+					return cancelled && cancelled() ? false : attempt();
+				});
+			});
+		};
+		return attempt();
 	}
 
 	/**
@@ -4400,8 +4442,10 @@ export class ChatSession {
 	}
 
 	// composed = clean display text; composedForLlm carries office-extraction
-	// placeholders for the provider only. useBgQueue routes a post-attachment turn
-	// onto the "-bg" queue so it runs after indexing.
+	// placeholders for the provider only. useBgQueue puts the turn on the "-bg" queue.
+	// NOT for a turn with files any more (2026-12-27): the chat history leaves that queue out
+	// (skipBg), so every such question was gone after a reload. Its sender waits for the
+	// indexing first (awaitIndexingDrained), so nothing is left to run behind.
 	dispatchComposedMessage(composed: string, useBgQueue?: boolean, composedForLlm?: string, extractContent?: any, fileUrls?: any, pinned?: PinnedDispatchContext): void {
 		var self = this;
 		// This turn may already have a bubble on screen, staged at Send time while
@@ -10059,7 +10103,9 @@ export class ChatSession {
 					var size: number | undefined = member.file.size;
 					// Asked now, so the reset below does not wait for it.
 					if (existedBefore) warmQueuedReset(id.projectId, id.owner);
-					var preIndex = self.claimIndexRun(member.storagePath).then(function (claimed) {
+					var preIndex = (existedBefore && !hadExists
+						? self.claimOverwrittenIndexRun(member.storagePath, function () { return !!att._cancelled; })
+						: self.claimIndexRun(member.storagePath)).then(function (claimed) {
 						alreadyIndexing = !claimed;
 						if (alreadyIndexing) {
 							console.log('[chat-engine] skipping a duplicate index request for', member.storagePath);

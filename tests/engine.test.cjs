@@ -160,6 +160,26 @@ test('a new file is recorded first, then sent', async () => {
     await w.s.uploadSingleAttachment(att()); eq(order(w), ['upload', 'ensure', 'run:working', 'index']);
 });
 
+test('a file overwritten right after it was indexed, or while it is, gets its new content indexed', async () => {
+    const w = world(); w.runs = {}; w.s.host.readFileRun = async (p) => w.runs[p] || null;
+    await w.s.uploadSingleAttachment(att()); w.s.bgTaskQueue.length = 0; w.log.length = 0;   // indexed: nothing is left of it here
+    w.runs['a.pdf'] = { status: 'done', finished: Date.now() + 5 };
+    await w.s.uploadSingleAttachment(att()); eq(order(w), ['upload', 'reset', 'index']);
+    // under way: waited for
+    w.s.bgTaskQueue.length = 0; w.log.length = 0; w.runs['a.pdf'] = { status: 'working' };
+    setTimeout(() => { eq(order(w), ['upload']); w.runs['a.pdf'] = { status: 'done', finished: Date.now() + 5 }; }, 1500);
+    await w.s.uploadSingleAttachment(att()); eq(order(w), ['upload', 'reset', 'index']);
+    // but a plain second request for the same run is still one
+    w.runs['a.pdf'] = { status: 'working' }; eq(await w.s.claimIndexRun('a.pdf'), false);
+});
+test('a question with files goes to the queue the chat history reads', () => {
+    for (const f of ['src/index.js', '../web-bunnyquery/src/views/service/agent.vue']) {
+        const p = path.join(__dirname, '..', f); if (!fs.existsSync(p)) continue;
+        const calls = fs.readFileSync(p, 'utf8').match(/dispatchComposedMessage\([^)]*/g) || [];
+        assert(calls.length >= 2); for (const c of calls) assert(!/,\s*true\b/.test(c), f + ': ' + c);
+    }
+});
+
 // ---------------------------------------------------------------- lists read to the end
 /** skapi as it is: one place per query for fetchMore. */
 function lists(n, size) {

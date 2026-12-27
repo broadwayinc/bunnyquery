@@ -3254,6 +3254,7 @@ interface ChatHost {
         status?: string;
         queue?: string;
         platform?: string;
+        finished?: number;
     } | null>;
     /**
      * Optional. A provider answer (or a provider error) just settled a request of this
@@ -5871,6 +5872,14 @@ declare class ChatSession {
      * (a few minutes) before it can be retried.
      */
     claimIndexRun(storagePath?: string): Promise<boolean>;
+    /** The run that was sent when this slot was taken has ended since, by the file's own record. */
+    private _claimEnded;
+    /**
+     * The slot of a file whose stored bytes were just REPLACED. A run under way reads the old ones,
+     * so "already being indexed" is no reason to leave it: this waits for that run to end, then takes
+     * the slot. False when `cancelled` says so meanwhile, or when it lasts longer than a run does.
+     */
+    claimOverwrittenIndexRun(storagePath: string, cancelled?: () => boolean): Promise<boolean>;
     /**
      * Is this file in the indexing queue, past the page the snapshot holds? (owner,
      * 2026-12-25: repeated Reindex requests of a file that is still queued are one.)

@@ -7787,6 +7787,7 @@ function createHistoryFiller(base) {
 var WORKER_PASS_ADOPT_LIMIT = 20;
 var LIVE_INDEX_SNAPSHOT_MAX_AGE_MS = 5e3;
 var INDEX_DISPATCH_CLAIM_MS = 2 * 60 * 1e3;
+var OVERWRITE_CLAIM_RETRY_MS = 3e3;
 var CLAIM_QUEUE_PAGE = 50;
 var WORKER_PASS_ADOPT_ATTEMPTS = [0, 2e3, 6e3];
 var RECENT_INDEX_PASS_EVIDENCE_MS = 10 * 60 * 1e3;
@@ -8288,8 +8289,17 @@ var _ChatSession = class _ChatSession {
   claimIndexRun(storagePath) {
     var self = this;
     if (!storagePath) return Promise.resolve(true);
-    if (this.hasLiveIndexRun(storagePath)) return Promise.resolve(false);
-    this._indexClaims[this._indexClaimKey(storagePath)] = nowMs();
+    var key = this._indexClaimKey(storagePath);
+    if (this.hasLiveIndexRun(storagePath)) {
+      var heldAt = this._indexClaims[key];
+      if (!heldAt) return Promise.resolve(false);
+      return this._claimEnded(storagePath, heldAt).then(function(ended) {
+        if (!ended || self._indexClaims[key] !== heldAt) return false;
+        delete self._indexClaims[key];
+        return self.hasLiveIndexRun(storagePath) ? false : self.claimIndexRun(storagePath);
+      });
+    }
+    this._indexClaims[key] = nowMs();
     var id = this.host.getIdentity();
     return this._refreshLiveIndexKeys(LIVE_INDEX_SNAPSHOT_MAX_AGE_MS).then(function() {
       if (self.state.liveIndexKeys[storagePath]) return true;
@@ -8300,6 +8310,36 @@ var _ChatSession = class _ChatSession {
     }).catch(function() {
       return true;
     });
+  }
+  /** The run that was sent when this slot was taken has ended since, by the file's own record. */
+  _claimEnded(storagePath, heldAt) {
+    if (typeof this.host.readFileRun !== "function") return Promise.resolve(false);
+    return Promise.resolve(this.host.readFileRun(storagePath)).then(function(run) {
+      return !!run && !!run.status && run.status !== "working" && typeof run.finished === "number" && run.finished > heldAt;
+    }).catch(function() {
+      return false;
+    });
+  }
+  /**
+   * The slot of a file whose stored bytes were just REPLACED. A run under way reads the old ones,
+   * so "already being indexed" is no reason to leave it: this waits for that run to end, then takes
+   * the slot. False when `cancelled` says so meanwhile, or when it lasts longer than a run does.
+   */
+  claimOverwrittenIndexRun(storagePath, cancelled) {
+    var self = this;
+    var until = nowMs() + INDEXING_DRAIN_TIMEOUT_MS;
+    var attempt = function() {
+      return self.claimIndexRun(storagePath).then(function(ok) {
+        if (ok) return true;
+        if (cancelled && cancelled() || nowMs() >= until) return false;
+        return new Promise(function(r) {
+          setTimeout(r, OVERWRITE_CLAIM_RETRY_MS);
+        }).then(function() {
+          return cancelled && cancelled() ? false : attempt();
+        });
+      });
+    };
+    return attempt();
   }
   /**
    * Is this file in the indexing queue, past the page the snapshot holds? (owner,
@@ -10986,8 +11026,10 @@ var _ChatSession = class _ChatSession {
     this.updateHistoryCache();
   }
   // composed = clean display text; composedForLlm carries office-extraction
-  // placeholders for the provider only. useBgQueue routes a post-attachment turn
-  // onto the "-bg" queue so it runs after indexing.
+  // placeholders for the provider only. useBgQueue puts the turn on the "-bg" queue.
+  // NOT for a turn with files any more (2026-12-27): the chat history leaves that queue out
+  // (skipBg), so every such question was gone after a reload. Its sender waits for the
+  // indexing first (awaitIndexingDrained), so nothing is left to run behind.
   dispatchComposedMessage(composed, useBgQueue, composedForLlm, extractContent, fileUrls, pinned) {
     var self = this;
     var stageId = pinned ? pinned.stageId : void 0;
@@ -15858,7 +15900,9 @@ var _ChatSession = class _ChatSession {
           var existingGroup = null;
           var size = member.file.size;
           if (existedBefore) warmQueuedReset(id.projectId, id.owner);
-          var preIndex = self.claimIndexRun(member.storagePath).then(function(claimed) {
+          var preIndex = (existedBefore && !hadExists ? self.claimOverwrittenIndexRun(member.storagePath, function() {
+            return !!att._cancelled;
+          }) : self.claimIndexRun(member.storagePath)).then(function(claimed) {
             alreadyIndexing = !claimed;
             if (alreadyIndexing) {
               console.log("[chat-engine] skipping a duplicate index request for", member.storagePath);

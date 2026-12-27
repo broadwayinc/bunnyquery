@@ -5,8 +5,8 @@ Changes to the widget (`bunnyquery.js` / `bunnyquery.css`) and the chat engine
 
 A few notes on how to read this:
 
-- **Published vs built.** The source tree is at **1.28.7**. The latest version on npm
-  when this was written is 1.28.6. Versions that never reached npm on their own: 1.6.1, 1.6.3 and 1.6.4 (their changes shipped inside 1.6.2
+- **Published vs built.** The source tree is at **1.28.8**. The latest version on npm
+  when this was written is 1.28.7. Versions that never reached npm on their own: 1.6.1, 1.6.3 and 1.6.4 (their changes shipped inside 1.6.2
   and 1.7.0) and the source bumps 1.8.7, 1.9.2, 1.9.12, 1.12.0, 1.14.0-beta.0 and
   1.15.0-beta.0. Two numbers were skipped outright and exist nowhere: 1.10.9 and 1.15.3.
 - **Gap between 1.8.0 and 1.10.0.** Versions 1.8.1 to 1.9.12 shipped without
@@ -25,7 +25,16 @@ A few notes on how to read this:
 
 ---
 
-## 1.28.7 (not published yet)
+## 1.28.8 (not published yet)
+
+- **A question sent with a file stays in the chat history.** It went out on the indexing queue, which the history has left
+  out since 1.19: after a reload the question and its answer were gone. It now goes on the chat's own queue, once its files
+  are indexed, as before.
+- **A file overwritten right after it was indexed, or while it is, gets its new content indexed.** For two minutes after a
+  file was sent to indexing it counted as "already being indexed", also when that had ended: the new file was stored, the old
+  index stayed. Engine: `claimOverwrittenIndexRun`.
+
+## 1.28.7 (2026-12-27)
 
 - **A file whose indexing stopped is not called "Indexed".** Its record said "working" for good, and once nothing was
   left in the queue the row turned to "Indexed", with nothing saved. After 6 hours it now reads "Indexing failed: Indexing

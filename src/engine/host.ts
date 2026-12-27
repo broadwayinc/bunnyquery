@@ -410,7 +410,7 @@ export interface ChatHost {
 	 * claimIndexRun asks before a file is sent, only while more files are queued than one
 	 * look at the queue shows. Reject when it could not be read.
 	 */
-	readFileRun?(storagePath: string): Promise<{ status?: string; queue?: string; platform?: string } | null>;
+	readFileRun?(storagePath: string): Promise<{ status?: string; queue?: string; platform?: string; finished?: number } | null>;
 	/**
 	 * Optional. A provider answer (or a provider error) just settled a request of this
 	 * project, whichever path read it (a poll, a look, a stream). The host may judge the
