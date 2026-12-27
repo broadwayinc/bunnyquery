@@ -4942,16 +4942,16 @@ function copiesToPromote(linked, removed, removedFolders, actor) {
   var folders = (removedFolders || []).filter(Boolean).map(function(f) {
     return f.replace(/\/+$/, "") + "/";
   });
-  var isGone = function(p) {
+  var isGone2 = function(p) {
     if (gone.has(p)) return true;
     for (var i = 0; i < folders.length; i++) if (p.indexOf(folders[i]) === 0) return true;
     return false;
   };
   var out = [];
   copiesByOriginal(linked).forEach(function(copies, original) {
-    if (!isGone(original)) return;
+    if (!isGone2(original)) return;
     var keep = copies.filter(function(c) {
-      return !isGone(c);
+      return !isGone2(c);
     });
     if (keep.length) out.push({ original, copies: keep });
   });
@@ -6926,11 +6926,16 @@ async function fetchLiveIndexingKeys(params, opts) {
     probeBgQueue({ ...base, status: "running", limit: LIVE_INDEX_PROBE_LIMIT }, { maxAgeMs })
   ]);
   const keys = /* @__PURE__ */ new Set();
+  const runningKeys = /* @__PURE__ */ new Set();
   let truncated = false;
+  let runningTruncated = false;
   for (const entry2 of [pending, running]) {
     const res = entry2.result;
     const list = res && Array.isArray(res.list) ? res.list : [];
-    if (list.length >= LIVE_INDEX_PROBE_LIMIT || res && res.endOfList === false) truncated = true;
+    if (list.length >= LIVE_INDEX_PROBE_LIMIT || res && res.endOfList === false) {
+      truncated = true;
+      if (entry2 === running) runningTruncated = true;
+    }
     for (const item of list) {
       const text = listedRequestText(item);
       if (!text || !isIndexingRequestText(text)) continue;
@@ -6938,9 +6943,12 @@ async function fetchLiveIndexingKeys(params, opts) {
       if (!ref) continue;
       if (ref.path) keys.add(ref.path);
       if (ref.name) keys.add(ref.name);
+      if (entry2 !== running) continue;
+      if (ref.path) runningKeys.add(ref.path);
+      else if (ref.name) runningKeys.add(ref.name);
     }
   }
-  return { keys, checked: !truncated, at: Math.min(pending.at, running.at) };
+  return { keys, checked: !truncated, at: Math.min(pending.at, running.at), running: runningKeys, runningChecked: !runningTruncated };
 }
 var BG_COVERAGE_MAX_PAGES = 2;
 var splitHistoryStates = {};
@@ -7802,6 +7810,96 @@ function createHistoryFiller(base) {
       }).then(done, done);
     }
   };
+}
+
+// src/engine/index_steps.ts
+var isGone = (err) => /NOT_EXISTS|not exist/i.test(String(err && (err.code || err.message) || err || ""));
+async function listIndexSteps(service, storagePath) {
+  const list = chatEngineConfig().listIndexPasses;
+  if (typeof list !== "function") return [];
+  const ids = await list(service, storagePath) || [];
+  return ids.filter((x) => typeof x === "string" && !!x).sort((a, b) => a < b ? 1 : a > b ? -1 : 0);
+}
+async function readIndexSteps(p) {
+  const lookup = chatEngineConfig().csrHistoryItemLookup;
+  if (typeof lookup !== "function") return [];
+  const steps = await Promise.all(p.ids.map(async (id) => {
+    const step = (state, text = "") => ({ id, at: requestIdTimeMs(id) || 0, state, text });
+    let body;
+    try {
+      body = await lookup(buildHistoryItemFullId(p.platform, p.service, id), p.service, p.owner);
+    } catch (err) {
+      return isGone(err) ? null : step("unread");
+    }
+    if (body && typeof body === "object" && typeof body.status === "string" && "in_queue" in body) {
+      if (body.status === "running") return step("running");
+      if (body.status === "pending") return step("waiting");
+      if (body.status === "cancelled") return step("stopped");
+    }
+    if (isErrorResponseBody(body)) return step("error", getErrorMessage(body));
+    const answer = (isResponsesPlatform(p.platform) ? extractOpenAIText(body) : extractClaudeText(body)) || "";
+    return step("done", answer.split(INDEXING_COMPLETE_MARKER).join("").trim() || EMPTY_INDEXING_REPLY);
+  }));
+  return steps.filter((s) => !!s);
+}
+async function listQueuedIndexPasses(p) {
+  const queue = bgIndexingQueueName(p.userId, p.service);
+  const found = {};
+  for (const status of ["pending", "running"]) {
+    await readPages((o) => getChatHistory(
+      { service: p.service, owner: p.owner, platform: p.platform, queue, status, compact: true, queue_exact: true },
+      o
+    ), (res) => {
+      for (const item of res && res.list || []) {
+        const text = listedRequestText(item);
+        const ref = text && isIndexingRequestText(text) ? parseIndexingRequestText(text) : null;
+        if (ref && item.id) found[item.id] = { id: item.id, path: ref.path || "", name: ref.name || "", running: status === "running" };
+      }
+    }, { limit: 50 });
+  }
+  return Object.keys(found).map((id) => found[id]);
+}
+var FILE_INDEX_LABELS = {
+  queued: "Queued",
+  indexing: "Indexing",
+  indexed: "Indexed",
+  incomplete: "Incomplete",
+  failed: "Failed",
+  stopped: "Stopped",
+  none: "Not indexed"
+};
+var seenRunning = {};
+function isFileQueued(service, path, live, ownRunOpen) {
+  const key = service + "|" + path;
+  const name = path.split("/").pop() || path;
+  if (!live) return false;
+  const inQueue = !!(live.keys[path] || live.keys[name]);
+  if (live.running && (live.running[path] || live.running[name])) {
+    seenRunning[key] = true;
+    return false;
+  }
+  if (live.checked && !inQueue) {
+    delete seenRunning[key];
+    return false;
+  }
+  if (seenRunning[key] || !live.runningChecked) return false;
+  return inQueue || !live.checked && !!ownRunOpen;
+}
+function fileIndexStatus(p) {
+  const run = p.run;
+  const own = !!run && run.status === "working" && (!run.queue || run.queue === bgIndexingQueueName(p.userId, p.service));
+  const is = (state, note = "") => ({ state, label: FILE_INDEX_LABELS[state], note });
+  if (isFileQueued(p.service, p.path, p.live, own)) return is("queued");
+  if (p.live && (p.live.keys[p.path] || p.live.keys[p.path.split("/").pop() || p.path])) return is("indexing");
+  if (!run) return is("none");
+  if (run.status === "working") return indexRunStopped(run, void 0, !own) ? is("failed", INDEX_STOPPED_REASON) : is("indexing");
+  if (run.status === "error") return is("failed", run.error || "Indexing failed.");
+  if (run.status === "cancelled") return is("stopped", "Indexing was stopped. Reindex the file to read all of it.");
+  const missing = missingContentText(run.missing);
+  if (missing) return is("incomplete", missing);
+  if (run.linked && run.alias_of) return is("indexed", linkedRowLabel(run.alias_of, run.link_ms));
+  const took = formatIndexDuration(runRecordDurationMs(run));
+  return is("indexed", took ? "Indexed in " + took : "");
 }
 
 // src/engine/session.ts
@@ -11969,6 +12067,61 @@ var _ChatSession = class _ChatSession {
       self.cancelQueuedMessage(self.state.messages[idx], idx);
     });
   }
+  /**
+   * Stop indexing a file, or (no `storagePath`) every file in this user's queue. For a page
+   * without a chat: it works from the queue itself, not from what a chat has loaded. What was
+   * indexed so far is kept. Resolves with the paths that were stopped; rejects when nothing
+   * could be stopped because the server could not be reached.
+   */
+  async stopIndexing(ident, storagePath) {
+    var self = this;
+    var stopped = {};
+    var tried = {};
+    var failure = null;
+    for (var round = 0; round < 3; round++) {
+      var all = await listQueuedIndexPasses({ service: ident.projectId, owner: ident.owner, platform: ident.platform, userId: ident.userId });
+      var mine = all.filter(function(q) {
+        return !!q.path && !tried[q.id] && (!storagePath || q.path === storagePath);
+      });
+      if (!mine.length) break;
+      var next = 0;
+      var worker = async function() {
+        while (next < mine.length) {
+          var q = mine[next++];
+          tried[q.id] = true;
+          try {
+            await self.host.cancelRequest({
+              url: platformApiUrl(ident.platform),
+              method: "POST",
+              id: q.id,
+              queue: bgIndexingQueueName(ident.userId, ident.projectId),
+              service: ident.projectId,
+              owner: ident.owner
+            });
+            stopped[q.path] = true;
+            self._stopPoll(q.id);
+            self._closeItem(q.id);
+          } catch (err) {
+            failure = err;
+          }
+        }
+      };
+      await Promise.all([worker(), worker(), worker(), worker(), worker(), worker()]);
+    }
+    var paths = Object.keys(stopped);
+    if (!paths.length && failure) throw failure;
+    for (var i = this.bgTaskQueue.length - 1; i >= 0; i--) {
+      var e = this.bgTaskQueue[i];
+      if (e && e.projectId === ident.projectId && e.storagePath && stopped[e.storagePath]) this.bgTaskQueue.splice(i, 1);
+    }
+    this.noteBgQueueChanged();
+    for (var p = 0; p < paths.length; p++) {
+      this._forgetChain(ident.projectId, paths[p]);
+      this.releaseIndexRun(paths[p]);
+      await upsertIndexRunRecordSafe(ident.projectId, paths[p], { status: "cancelled", finished: Date.now() });
+    }
+    return paths;
+  }
   // --- typewriter -------------------------------------------------------
   // Reveal `fullText` into a message bubble at a constant wall-clock RATE
   // (chars/second) driven by requestAnimationFrame, rather than a fixed number
@@ -12880,9 +13033,13 @@ var _ChatSession = class _ChatSession {
           tell(null, true);
           return;
         }
-        var snap2 = { keys: {}, checked: !!res.checked, at: res.at };
+        var runningNow = {};
+        var snap2 = { keys: {}, checked: !!res.checked, at: res.at, running: runningNow, runningChecked: !!res.runningChecked };
         res.keys.forEach(function(fk) {
           snap2.keys[fk] = true;
+        });
+        res.running.forEach(function(fk) {
+          runningNow[fk] = true;
         });
         var cur = self.indexQueueSnapshot(g.ident.projectId);
         if (!cur || cur.at <= snap2.at) {
@@ -14527,6 +14684,19 @@ var _ChatSession = class _ChatSession {
       self._progressInflight = false;
     });
   }
+  /** One file's page progress, read now, or null when it has none. For a page without a chat. */
+  async readPageProgress(projectId, storagePath) {
+    var read = chatEngineConfig().readIndexProgress;
+    if (typeof read !== "function") return null;
+    var d = null;
+    try {
+      d = await read(projectId, storagePath);
+    } catch (e) {
+      return null;
+    }
+    if (!d || typeof d.pages_saved !== "number") return null;
+    return { saved: d.pages_saved, total: typeof d.pages_total === "number" && d.pages_total > 0 ? d.pages_total : null };
+  }
   /** The page progress to show for a file's row, or null (see _refreshPageProgress). */
   pageProgressFor(storagePath, fileName2) {
     var map = this.state.indexPageProgress;
@@ -15910,6 +16080,7 @@ var _ChatSession = class _ChatSession {
             return;
           }
           urls.push({ name: member.relPath, url, storagePath: member.storagePath });
+          if (!isIndexRetry) (att._landed = att._landed || []).push({ path: member.storagePath, name: member.file.name });
           if (att.kind !== "folder") {
             att.uploadedUrl = url;
             att.storagePath = member.storagePath;
@@ -16191,6 +16362,58 @@ var _ChatSession = class _ChatSession {
 _ChatSession.RUN_PASS_PAGE = 10;
 var ChatSession = _ChatSession;
 
+// src/engine/uploads.ts
+var UPLOAD_INDEX = "bq_upload";
+var FILES_PER_RECORD = 500;
+var nameOf = (path) => path.split("/").pop() || path;
+var uploadTable = () => ({ name: "__INDEXING__", access_group: "authorized" });
+var userCode = (userId) => String(userId || "").replace(/[^a-zA-Z0-9]/g, "");
+function newChatUpload(files, at, platform) {
+  return { id: Math.floor(at).toString(36) + Math.random().toString(36).slice(2, 10), at, platform, files };
+}
+function chatUploadRecords(upload, userId) {
+  const out = [];
+  for (let i = 0; i < upload.files.length; i += FILES_PER_RECORD) {
+    out.push({
+      unique_id: ["upl", userCode(userId), upload.id, out.length].join("::"),
+      table: uploadTable(),
+      index: { name: UPLOAD_INDEX, value: userCode(userId) },
+      data: { upload: upload.id, at: upload.at, written: Date.now(), platform: upload.platform || null, files: upload.files.slice(i, i + FILES_PER_RECORD).map((f) => f.path) }
+    });
+  }
+  return out;
+}
+var chatUploadQuery = (userId) => ({ table: uploadTable(), index: { name: UPLOAD_INDEX, value: userCode(userId) } });
+function chatUploadsOf(records) {
+  const byId = {};
+  const sorted = (records || []).filter((r) => r && r.data && typeof r.data.upload === "string" && typeof r.data.at === "number" && Array.isArray(r.data.files)).sort((a, b) => Number(String(a.unique_id).split("::").pop()) - Number(String(b.unique_id).split("::").pop()));
+  for (const r of sorted) {
+    const off = typeof r.uploaded === "number" && typeof r.data.written === "number" ? r.uploaded - r.data.written : 0;
+    const u = byId[r.data.upload] || (byId[r.data.upload] = { id: r.data.upload, at: r.data.at + (Math.abs(off) > 6e4 ? off : 0), platform: r.data.platform || void 0, files: [] });
+    for (const path of r.data.files) if (typeof path === "string" && path) u.files.push({ path, name: nameOf(path) });
+  }
+  return Object.keys(byId).map((k) => byId[k]).filter((u) => u.files.length).sort((a, b) => a.at - b.at);
+}
+var chatUploadLabel = (upload) => upload.files.length === 1 ? "1 file uploaded" : upload.files.length + " files uploaded";
+function chatRows(messages, uploads, o) {
+  const waiting = (uploads || []).filter((u) => u.at > (o.clearedAt || 0) && (!u.platform || !o.platform || u.platform === o.platform));
+  const rows = [];
+  let next = 0;
+  let started = false;
+  (messages || []).forEach((msg, index) => {
+    if (!msg || msg.isBackgroundTask) return;
+    const at = messageTimeMs(msg);
+    if (at > 0 && msg.role === "user") {
+      if (!started && !o.whole) while (next < waiting.length && waiting[next].at < at) next++;
+      while (next < waiting.length && waiting[next].at <= at) rows.push({ kind: "upload", upload: waiting[next++] });
+      started = true;
+    }
+    rows.push({ kind: "message", msg, index });
+  });
+  while (next < waiting.length) rows.push({ kind: "upload", upload: waiting[next++] });
+  return rows;
+}
+
 exports.AI_PLATFORMS = AI_PLATFORMS;
 exports.ANSWER_MODES = ANSWER_MODES;
 exports.ANSWER_MODE_HINTS = ANSWER_MODE_HINTS;
@@ -16230,6 +16453,7 @@ exports.EXPIRED_ATTACHMENT_URL_ORIGIN = EXPIRED_ATTACHMENT_URL_ORIGIN;
 exports.EXPIRED_LINK_REFRESH_EXPIRES_SECONDS = EXPIRED_LINK_REFRESH_EXPIRES_SECONDS;
 exports.EXT_CONTENT_TYPES = EXT_CONTENT_TYPES;
 exports.FILE_GROUP_HEADER = FILE_GROUP_HEADER;
+exports.FILE_INDEX_LABELS = FILE_INDEX_LABELS;
 exports.FOLDER_ACCESS_GROUPS_KEY = FOLDER_ACCESS_GROUPS_KEY;
 exports.GEMINI_INTERACTIONS_API_URL = GEMINI_INTERACTIONS_API_URL;
 exports.GROK_RESPONSES_API_URL = GROK_RESPONSES_API_URL;
@@ -16344,8 +16568,13 @@ exports.chatCacheKey = chatCacheKey;
 exports.chatEffortFields = chatEffortFields;
 exports.chatEngineConfig = chatEngineConfig;
 exports.chatGreetingFrom = chatGreetingFrom;
+exports.chatRows = chatRows;
 exports.chatStarterQuestions = chatStarterQuestions;
 exports.chatStreamWiring = chatStreamWiring;
+exports.chatUploadLabel = chatUploadLabel;
+exports.chatUploadQuery = chatUploadQuery;
+exports.chatUploadRecords = chatUploadRecords;
+exports.chatUploadsOf = chatUploadsOf;
 exports.chatWindowCut = chatWindowCut;
 exports.citationFileName = citationFileName;
 exports.citationLinkPart = citationLinkPart;
@@ -16389,6 +16618,7 @@ exports.extractRetrievalNote = extractRetrievalNote;
 exports.fetchLiveIndexingKeys = fetchLiveIndexingKeys;
 exports.fileExt = fileExt;
 exports.fileGroupHeader = fileGroupHeader;
+exports.fileIndexStatus = fileIndexStatus;
 exports.fileNameOf = fileNameOf;
 exports.fillHistoryViewport = fillHistoryViewport;
 exports.filterListByClearHorizon = filterListByClearHorizon;
@@ -16434,6 +16664,7 @@ exports.isCsrStatusEnvelope = isCsrStatusEnvelope;
 exports.isDataToolName = isDataToolName;
 exports.isDuplicateCandidateId = isDuplicateCandidateId;
 exports.isErrorResponseBody = isErrorResponseBody;
+exports.isFileQueued = isFileQueued;
 exports.isHttpUrlLike = isHttpUrlLike;
 exports.isImageVisionFile = isImageVisionFile;
 exports.isIndexingRequestText = isIndexingRequestText;
@@ -16466,8 +16697,10 @@ exports.linkedMarkerOf = linkedMarkerOf;
 exports.linkedRowLabel = linkedRowLabel;
 exports.listClaudeModels = listClaudeModels;
 exports.listContentClaims = listContentClaims;
+exports.listIndexSteps = listIndexSteps;
 exports.listLinkedCopies = listLinkedCopies;
 exports.listOpenAIModels = listOpenAIModels;
+exports.listQueuedIndexPasses = listQueuedIndexPasses;
 exports.listedRequestText = listedRequestText;
 exports.liveSafePrefix = liveSafePrefix;
 exports.loadProjectSettings = loadProjectSettings;
@@ -16485,6 +16718,7 @@ exports.mintCacheBustStamp = mintCacheBustStamp;
 exports.missingContentOf = missingContentOf;
 exports.missingContentText = missingContentText;
 exports.needsBomForExt = needsBomForExt;
+exports.newChatUpload = newChatUpload;
 exports.newClientRef = newClientRef;
 exports.nextPlace = nextPlace;
 exports.normalizeAnswerMode = normalizeAnswerMode;
@@ -16541,6 +16775,7 @@ exports.providerBodyWasRead = providerBodyWasRead;
 exports.providerDocument = providerDocument;
 exports.queueFileIndexReset = queueFileIndexReset;
 exports.readExpiredAttachmentHref = readExpiredAttachmentHref;
+exports.readIndexSteps = readIndexSteps;
 exports.readPages = readPages;
 exports.readStoredFileMeta = readStoredFileMeta;
 exports.readyProjectSettings = readyProjectSettings;

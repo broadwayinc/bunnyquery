@@ -182,7 +182,13 @@ export async function fetchLiveIndexingKeys(params: {
 }, opts?: {
 	/** Reuse a shared answer up to this old (default BG_PROBE_TTL_MS); 0 always asks. */
 	maxAgeMs?: number;
-}): Promise<{ keys: Set<string>; checked: boolean; at: number }> {
+}): Promise<{
+	keys: Set<string>; checked: boolean; at: number;
+	/** Of `keys`, the ones with a pass running now; the rest wait. */
+	running: Set<string>;
+	/** The running half came back whole, even when the waiting half was cut off. */
+	runningChecked: boolean;
+}> {
 	const queue = bgIndexingQueueName(params.userId, params.service);
 	const base = { service: params.service, owner: params.owner, platform: params.platform, queue };
 	const maxAgeMs = opts && typeof opts.maxAgeMs === 'number' ? opts.maxAgeMs : BG_PROBE_TTL_MS;
@@ -191,14 +197,19 @@ export async function fetchLiveIndexingKeys(params: {
 		probeBgQueue({ ...base, status: 'running', limit: LIVE_INDEX_PROBE_LIMIT }, { maxAgeMs }),
 	]);
 	const keys = new Set<string>();
+	const runningKeys = new Set<string>();
 	let truncated = false;
+	let runningTruncated = false;
 	for (const entry of [pending, running]) {
 		const res = entry.result;
 		const list: any[] = (res && Array.isArray((res as any).list)) ? (res as any).list : [];
 		// Cut off when the page came back full OR the server says more exist: the queue
 		// filters run after the range read, so a short page can still have a cursor, and
 		// reading it as whole would show files as idle while passes remain.
-		if (list.length >= LIVE_INDEX_PROBE_LIMIT || (res && (res as any).endOfList === false)) truncated = true;
+		if (list.length >= LIVE_INDEX_PROBE_LIMIT || (res && (res as any).endOfList === false)) {
+			truncated = true;
+			if (entry === running) runningTruncated = true;
+		}
 		for (const item of list) {
 			const text = listedRequestText(item);
 			if (!text || !isIndexingRequestText(text)) continue;
@@ -206,12 +217,17 @@ export async function fetchLiveIndexingKeys(params: {
 			if (!ref) continue;
 			if (ref.path) keys.add(ref.path);
 			if (ref.name) keys.add(ref.name);
+			if (entry !== running) continue;
+			if (ref.path) runningKeys.add(ref.path);
+			// Without a path the name is all there is; with one, two files of the same name in
+			// two folders would answer for each other.
+			else if (ref.name) runningKeys.add(ref.name);
 		}
 	}
 	// `at` = when the OLDER of the two underlying fetches ran. Consumers that
 	// need two independent looks (dbfile's green ladder) key on this, so a
 	// memo re-serve is correctly seen as the same single look.
-	return { keys, checked: !truncated, at: Math.min(pending.at, running.at) };
+	return { keys, checked: !truncated, at: Math.min(pending.at, running.at), running: runningKeys, runningChecked: !runningTruncated };
 }
 
 // ─── Split history fetch ─────────────────────────────────────────────────────

@@ -267,6 +267,16 @@ export {
 	// with this, so a view can tell it from a failed one.
 	UPLOAD_CANCELLED_MESSAGE, isUploadCancelledError,
 } from './session';
+// Files sent from a chat, as one line where they were sent.
+export {
+	newChatUpload, chatUploadRecords, chatUploadQuery, chatUploadsOf, chatUploadLabel, chatRows,
+	type ChatUpload, type ChatUploadFile, type ChatRow,
+} from './uploads';
+// One file's indexing, for a page without a chat (ChatSession.stopIndexing stops it).
+export {
+	listIndexSteps, readIndexSteps, listQueuedIndexPasses, fileIndexStatus, isFileQueued, FILE_INDEX_LABELS,
+	type IndexStep, type QueuedIndexPass, type FileIndexState, type FileIndexStatus,
+} from './index_steps';
 export type { ChatHost, ChatIdentity, ChatState, ChatMessage, IndexingFileRef, PinnedDispatchContext, IndexQueueSnapshot } from './host';
 
 // Display transform: collapse a file's many background-indexing turns into one

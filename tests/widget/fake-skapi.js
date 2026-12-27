@@ -48,8 +48,16 @@ var FK = (() => {
   var turns = [];
   for (let i = 0; i < CHATS; i++) {
     const t = q.get("at") === "mix" ? T0 + Math.floor((i + 0.5) * N / CHATS) * 1e3 + 300 : T0 - 6e5 + i * 1e3;
-    const id = Math.floor(t).toString(32).toUpperCase().padStart(13, "0") + ":" + String(i).padStart(13, "0");
+    const id = (BigInt(Math.floor(t)) * 2000000n).toString(32).toUpperCase().padStart(13, "0") + ":" + String(i).padStart(13, "0");
     turns.push({ id, created: t, updated: t + 200, status: "resolved", request_body: { messages: [{ role: "user", content: `question ${i}` }] }, response_body: { content: [{ type: "text", text: `answer ${i} ` + "lorem ipsum ".repeat(20) }] } });
+  }
+  if (q.get("up")) {
+    const add = (id, at, files, who = "u1", platform = "claude") => w.recs.unshift({ unique_id: `upl::${who}::${id}::0`, uploaded: at, user_id: who, index: { name: "bq_upload", value: who }, data: { upload: id, at, written: at, platform, files } });
+    const at = (i) => turns[i].created - 300;
+    add("A", at(0), ["docs/first.pdf"]);
+    add("B", at(CHATS - 1), ["docs/b1.pdf", "docs/b2.xlsx"]);
+    add("C", at(CHATS - 1), ["other-user.pdf"], "u2");
+    add("D", at(CHATS - 1), ["other-ai.pdf"], "u1", "openai");
   }
   turns.reverse();
   w.turns = turns;
@@ -59,7 +67,7 @@ var FK = (() => {
     owner: "own",
     user: { user_id: "u1", email: "a@b.c" },
     getRecords: async (query, o = {}) => {
-      w.calls.push({ k: query.table ? "page" : "one", id: query.unique_id, at: performance.now() });
+      w.calls.push({ k: query.index || query.tag ? "some" : query.table ? "page" : "one", id: query.unique_id, at: performance.now() });
       await wait(query.table ? LAG : 60);
       if (query.unique_id) {
         const r = w.recs.find((x) => x.unique_id === query.unique_id);
@@ -67,6 +75,7 @@ var FK = (() => {
         return { list: [structuredClone(r)], endOfList: true };
       }
       if (w.failPages) throw new Error("network");
+      if (query.index || query.tag) return { list: structuredClone(w.recs.filter((r) => query.index ? r.index && r.index.name === query.index.name && r.index.value === query.index.value : r.data && r.data.status === "working")), endOfList: true };
       let s = o.startKey ? w.recs.findIndex((x) => x === w.keys[o.startKey.n]) : o.fetchMore ? w.cur || 0 : 0;
       const e = s + (o.limit || 50);
       w.cur = e;

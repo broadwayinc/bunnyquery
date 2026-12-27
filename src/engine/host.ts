@@ -349,6 +349,10 @@ export interface IndexQueueSnapshot {
 	keys: { [fileKey: string]: true };
 	checked: boolean;
 	at: number;
+	/** The keys with a pass running at that look; every other one waits. */
+	running?: { [fileKey: string]: true };
+	/** `running` is complete, even when `checked` is false (a long line of waiting files). */
+	runningChecked?: boolean;
 }
 
 export interface ChatHost {

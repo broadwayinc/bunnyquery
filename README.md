@@ -663,7 +663,7 @@ helpers. See the `.d.ts` shipped with `bunnyquery/engine`.
 | `streamRecovery`              | `boolean?`  | Set `false` to force the read-back of already-streamed turns **off**, even though the chunk reader is injected. There is no need to set it to turn recovery on: injecting `forwardRequestStream` is what arms it. |
 | `mintIndexDoneMarker`         | `function?` | Write the durable "indexing finished" marker (`done::<path>`, reference `src::<path>`, table `__INDEXING__`) for the runs this client knows are complete. Best-effort, must never throw. May return a promise that rejects when the write failed (not when the marker is already there): the engine then writes it again, up to 5 times. Without it the engine falls back to inference. |
 | `upsertIndexRunRecord`        | `function?` | Create-or-update the per-file run record (`run::<path>`, reference `src::<path>`, table `__INDEXING__`), which is what lets chat rows and files-page badges paint without scanning background history. You implement the upsert (the records API has none) and the status precedence: `'working'` must never overwrite a terminal status. May return a promise that rejects when the write failed: the engine then writes it again, up to 5 times. Without it the engine uses the legacy scan/probe path. |
-| `csrHistoryItemLookup`        | `function?` | Single-item `csr-poll` point lookup. Used by `ChatSession.hydrateCompactItems` to fetch a compact history stub's real body when an indexing row is expanded, and to settle every indexing pass (each file's first pass and the passes the worker runs in parallel): with it, each 10-second check of the indexing queue lists the finished passes and reads each one once by id, so a pass shows within about 10 seconds of finishing instead of waiting for the passes ahead of it to be polled one at a time. Without it stubs keep their server-extracted heads and indexing passes are polled as before. |
+| `csrHistoryItemLookup`        | `function?` | Single-item `csr-poll` point lookup. Used by `ChatSession.hydrateCompactItems` to fetch a compact history stub's real body, by `readIndexSteps` for one file's indexing steps, and to settle every indexing pass (each file's first pass and the passes the worker runs in parallel): with it, each 10-second check of the indexing queue lists the finished passes and reads each one once by id, so a pass shows within about 10 seconds of finishing instead of waiting for the passes ahead of it to be polled one at a time. Without it stubs keep their server-extracted heads and indexing passes are polled as before. |
 | `listIndexPasses`             | `function?` | `(service, storagePath) => Promise<string[]>`: the request ids of one file's indexing passes, read from the `pass::<storagePath>#<request id>` records the indexing worker writes as each pass starts (`getUniqueId` with the prefix `pass::<storagePath>#`, every page). With it and `csrHistoryItemLookup`, the chat history fetches the conversation only: a file's row comes from its `run::` record, says "Fetching status" until the indexing queue has answered and then Indexing, Queued, Indexed, Indexing failed or Indexing cancelled, and opening the row loads its steps ten at a time with a Load more button. Without it the history pages the indexing queue as before. |
 | `readIndexProgress`           | `function?` | `(service, storagePath) => Promise<{ pages_saved, pages_total } \| null>`: reads a document's `prog::<storagePath>` record, which the MCP keeps up to date while the document's pages are saved. Asked by the 10-second check of the indexing queue for files still being indexed; a row then shows "175 of 530 pages" beside its passes. Without it a row shows passes only. |
 | `forwardRequestStatus`        | `function?` | `skapi.forwardRequestStatus`, bound to the host's skapi instance (skapi-js 2.7.0+). With it and `forwardRequestRead`, the engine's reconciler follows every waiting chat turn and indexing pass with one batch status read per look (100 ids a call) instead of one poll each, and shows a queued turn running when the server says so. Without them the engine keeps its polls. |
@@ -722,8 +722,7 @@ widget rather than approximately:
   ends the continuation chain.
 - **`fillHistoryViewport` / `createHistoryFiller`** keep older history
   reachable. Paging is triggered only by scrolling to the top of the message
-  box, so a box too short to scroll has no trigger at all, which is the normal
-  state once a page of history collapses into a single indexing row. Implement
+  box, so a box too short to scroll has no trigger at all. Implement
   the optional `ChatHost.onHistoryLoaded` hook, measure your own box, and let
   the loop page until the reader genuinely gained reachable content.
 - **`citationsFor` / `citationLinkPart`** turn the retrieval note the engine keeps
@@ -740,7 +739,7 @@ widget rather than approximately:
   sentence without dots: draw your own "still working" mark beside it. `lang` is a
   BCP 47 tag such as `navigator.language`; `ko` picks Korean, anything else
   English. The widget and bunnyquery.com show it in a chat turn's own waiting
-  bubble (not on indexing rows), as a `span.bq-activity-text` next to
+  bubble, as a `span.bq-activity-text` next to
   the `.bq-loader`, which `chat.css` draws as a pulsing dot in front of the sentence. A turn that does not stream shows the thinking sentences,
   timed from when the bubble was first drawn.
 - **`ChatSession.cancelPendingReply(msg, idx)`** is the "stop waiting" control:

@@ -149,26 +149,20 @@ import {
     extractLastUserTextFromRequest,
     mapHistoryListToMessages,
     isTurnSubmitting,
-    buildChatDisplayList,
-    chatWindowCut,
-    olderChatWindow,
-    olderHistorySource,
+    // Files sent from the chat, as one line where they were sent.
+    chatRows,
+    chatUploadLabel,
+    chatUploadQuery,
+    chatUploadRecords,
+    chatUploadsOf,
+    newChatUpload,
+    indexRunOf,
     fileExt,
     plainFileName,
     createTopPull,
-    INDEX_PAGES_PER_PULL,
-    oldestChatTime,
-    createIndexRunReader,
     readPages,
     mimeTypeOfName,
     mimeTypeOfFile,
-    INDEX_RUN_PAGE_LIMIT,
-    INDEX_RUN_RECHECK_MAX,
-    // "N passes · 12 min 5 s": a finished file's index time, same text as agent.vue.
-    indexGroupDurationLabel,
-    indexGroupLinkedLabel,
-    // An incomplete file: "Missing pages 5-6." (agent.vue same).
-    indexGroupMissingText,
     listLinkedCopies,
     createHistoryFiller,
     HISTORY_FILL_SLACK_PX,
@@ -1988,14 +1982,11 @@ import {
     // ---- chat state ------------------------------------------------------
     var CS = {
         messages: [],
-        // Rendered .bq-message nodes, indexed BY MESSAGE INDEX (sparse: a message
-        // folded into a collapsed indexing row has no node of its own).
+        // Rendered .bq-message nodes, indexed BY MESSAGE INDEX (sparse: an
+        // indexing pass is not drawn).
         messageEls: [],
-        // Expanded background-indexing rows, keyed by FILE (group.key). Not by run:
-        // runKey is renamed whenever an earlier pass of the run loads, which closed
-        // a row the user had opened. Two runs of one file therefore share an open
-        // state, which is the right reading of "show me this file's steps".
-        indexGroupsOpen: {},
+        // The upload lines ("3 files uploaded") the user opened, by row key.
+        uploadsOpen: {},
         messagesBox: null,       // .bq-messages element
         sending: false,
         typing: false,
@@ -2013,7 +2004,6 @@ import {
         // back to false; a collapsed indexing row that is still waiting for its own
         // earlier passes renders off this rather than flickering once per page.
         // View-side, not delegated to session.state: the filler is view-side too.
-        historyFilling: false,
         historyEndOfList: false,
         historyStartKeyHistory: [],
         historyRequestToken: 0,
@@ -2119,12 +2109,10 @@ import {
         // widget swaps the chat for another screen (sign-in, settings): the engine then
         // must not load history or draw into a list nobody sees.
         isViewMounted: function () { return !!CS.messagesBox && CS.messagesBox.isConnected !== false; },
-        // The reconciler asks for the records of files still 'working' while they are
-        // not seen live (every 30 s, no round limit); the read hands the working
-        // paths back through session.syncFileRuns (maybeArmStubRecheck).
-        recheckFileRuns: function (projectId, paths) {
+        // The reconciler asks again which runs are still open.
+        recheckFileRuns: function (projectId) {
             if (projectId !== S.projectId) return;
-            void recheckIndexRuns(paths || []);
+            void followOwnRuns();
         },
         getClearedAt: function () { return getClearedAt(); },
         // attachment upload I/O (bunnyquery: get-signed-url + db CDN)
@@ -2322,6 +2310,7 @@ import {
         // staged bubble, so the collapsed row sits right before the message its files
         // came with from the moment it appears (see BgTaskEntry.stageId).
         return session.uploadPendingAttachments(job.batchId, job.stageId).then(function (attachmentUrls) {
+            listUploaded(job);
             // Collect any failures (upload or indexing) now, grouped by error
             // code + description, so we can report them once below.
             var batchChips = CS.attachments.filter(function (a) {
@@ -2333,7 +2322,6 @@ import {
             // chips they are recorded on. Same dialog, own section (agent.vue).
             var duplicates = [];
             batchChips.forEach(function (a) { (a.duplicates || []).forEach(function (d) { duplicates.push(d); }); });
-            // Per-file "Indexing:" bubbles were already injected during upload (#1).
             // Keep only this batch's FAILED chips (red/yellow) so the user can
             // see/retry them; clear the successful ones.
             clearSuccessfulAttachments(job.batchId);
@@ -2341,6 +2329,7 @@ import {
             return attachmentUrls;
         }).catch(function (err) {
             console.error("[bunnyquery] attachment upload failed", err);
+            listUploaded(job);
             updateComposerControls(); renderAttachmentChips();
             // Nothing will be dispatched, so settle the staged bubble rather than
             // leaving it uploading forever — the user's text stays on screen above
@@ -2449,13 +2438,14 @@ import {
         // warning) have to be recomputed now — the batch itself may not start for
         // a while if an earlier one is still uploading.
         recomputeAttachmentWarning(); renderAttachmentChips(); updateComposerControls();
+        var sentAt = Date.now();
         var stageId = text ? session.stageOutgoingMessage(text) : undefined;
         var pinned = {
             identity: currentIdentity(),
             systemPrompt: buildSystemPrompt(),
             stageId: stageId,
         };
-        enqueueAttachmentSend({ text: text, batchId: batchId, stageId: stageId, pinned: pinned });
+        enqueueAttachmentSend({ text: text, batchId: batchId, stageId: stageId, sentAt: sentAt, pinned: pinned });
     }
 
     function scrollToBottom() {
@@ -2608,7 +2598,7 @@ import {
     function messagesAtTop() { return !!CS.messagesBox && CS.messagesBox.scrollTop <= 0; }
     function onMessagesWheel(e) {
         if (e.deltaY < 0) CS.stickToBottom = false;
-        if (topPull.wheel(e.deltaY, messagesAtTop())) pageOlderHistoryUntilTaller(true);
+        if (topPull.wheel(e.deltaY, messagesAtTop())) pageOlderHistoryUntilTaller();
     }
     function onMessagesTouchStart(e) {
         topPull.touchStart();
@@ -2619,7 +2609,7 @@ import {
         // messages), so release stickiness.
         var y = (e.touches && e.touches[0]) ? e.touches[0].clientY : 0;
         if (y > _touchStartY + 4) CS.stickToBottom = false;
-        if (topPull.touchMove(y - _touchStartY, messagesAtTop())) pageOlderHistoryUntilTaller(true);
+        if (topPull.touchMove(y - _touchStartY, messagesAtTop())) pageOlderHistoryUntilTaller();
     }
 
     /* ---- render helpers (agent.vue) -------------------------------------- */
@@ -4150,12 +4140,7 @@ import {
         if (!CS.messagesBox) return;
         var nodes = CS.messagesBox.querySelectorAll("img.bq-img-preview:not([data-bq-img-state])");
         if (!nodes.length) return;
-        // A collapsed indexing row is one line and its label is the indexed
-        // file's own path, which is often an image. Never mint for those.
-        var list = Array.prototype.filter.call(nodes, function (n) {
-            return !(n.closest && n.closest(".bq-index-label"));
-        });
-        if (list.length) hydrateImagePreviews(list, imagePreviewCtx());
+        hydrateImagePreviews(Array.prototype.slice.call(nodes), imagePreviewCtx());
     }
 
     // Drop minted hrefs on the same wall-clock boundary the dashboard uses, so a
@@ -4291,26 +4276,10 @@ import {
     // at all, but does change that row's own height ("3+ passes" → "10 passes").
     // Returns false when it did NOT issue a request, so the fill loop retries
     // rather than reading the unchanged message count as an exhausted pager.
-    // `chatOnly`: for a row that waits for its own passes, which only the conversation holds.
-    function fetchOlderHistoryIfNeeded(chatOnly) {
+    function fetchOlderHistoryIfNeeded() {
         if (CS.loadingHistory || CS.loadingOlderHistory) return Promise.resolve(false);
-        var source = chatOnly ? (CS.historyEndOfList ? "none" : "chat") : nextOlderSource();
-        if (source === "none") return Promise.resolve(true);
-        if (source === "index") {
-            indexRows.pages--;
-            return readIndexRows(function (r) { return r.older(); }, true).then(function () { return true; });
-        }
+        if (CS.historyEndOfList) return Promise.resolve(true);
         return session.loadHistory(true).then(function () { return true; });
-    }
-    function nextOlderSource() {
-        return olderHistorySource({
-            chatWhole: !!CS.historyEndOfList,
-            chatFrom: oldestChatTime(CS.messages),
-            indexWhole: isAnonymousSession() || !indexRowsSettled || indexReadWhole(),
-            readTo: indexReadTo(),
-            indexPages: indexRows.pages,
-            rowsShown: buildChatDisplayList(CS.messages, displayListOptions()).some(function (e) { return e.kind === "indexing"; }),
-        });
     }
 
     // Can the user reach older history at all? Paging is triggered ONLY by
@@ -4365,35 +4334,23 @@ import {
     // chat rather than whichever one happened to start the loop.
     var _historyFillToken = 0;
     var _historyFiller = createHistoryFiller({
-        // Older chat pages, rows held back, or index records not read yet: any of them is more.
-        isEndOfList: function () { return !!CS.historyEndOfList && !indexRows.from && (isAnonymousSession() || indexReadWhole()); },
+        isEndOfList: function () { return !!CS.historyEndOfList; },
         isLoading: function () { return !!(CS.loadingHistory || CS.loadingOlderHistory); },
         // The settings panel occupies the messages box and suppresses
         // renderMessages, so a fill started before it opened must stop.
         isStale: function () { return _historyFillToken !== CS.gateRefreshToken || !CS.messagesBox || CS.chatSettingsOpen; },
-        messageCount: function () { return CS.messages.length + indexRows.progress; },
+        messageCount: function () { return CS.messages.length; },
         fetchOlder: function () { return fetchOlderHistoryIfNeeded(); },
-        // A collapsed indexing row whose run begins above the loaded window says
-        // "loading" for as long as the pages that would complete it keep coming, and
-        // that span is the LOOP, not a page (see createHistoryFiller). Rendering the
-        // flip is safe from here: renderMessages never starts a fill of its own, and
-        // the loop's own guard has already flipped before this is called.
-        onRunningChange: function (running) {
-            CS.historyFilling = running;
-            renderMessages();
-        },
     });
     function pageOlderHistoryUntil(isSatisfied, token) {
         if (token === undefined) token = CS.gateRefreshToken;
         if (token !== CS.gateRefreshToken) return Promise.resolve();
         _historyFillToken = token;
         // Measure only once the just-fetched page has actually painted.
-        // Rows that are already here come up before anything more is asked for.
         function look() {
             return raf2().then(isSatisfied).then(function (ok) {
-                if (ok || token !== CS.gateRefreshToken || CS.chatSettingsOpen) return ok;
-                // Nothing more to show or to read: as good as satisfied.
-                return revealOlderRows() ? look() : nextOlderSource() === "none";
+                // Nothing more to read: as good as satisfied.
+                return ok || (token === CS.gateRefreshToken && !CS.chatSettingsOpen && !!CS.historyEndOfList);
             });
         }
         return _historyFiller.fill(look);
@@ -4415,8 +4372,7 @@ import {
     // fires no further event. (If that page carried the run's FIRST pass, the row
     // is re-identified — `contentAboveRow` finds no such row, and the loop stops
     // rather than paging on a measurement it can no longer make.)
-    function pageOlderHistoryUntilTaller(byReader) {
-        if (byReader) indexRows.pages = INDEX_PAGES_PER_PULL;
+    function pageOlderHistoryUntilTaller() {
         var anchorKey = topVisibleRowKey();
         var before = anchorKey ? contentAboveRow(anchorKey) : null;
         return pageOlderHistoryUntil(function () {
@@ -4775,7 +4731,7 @@ import {
             // Order matters: a staged turn carries isPendingQueued the whole way
             // through, so the two attachment phases have to be tested first.
             if (msg.isUploadingAttachments) bubble.appendChild(h("span", { class: "bq-pending-note", text: "(Uploading files...)" }));
-            else if (msg.isAwaitingIndexing) bubble.appendChild(h("span", { class: "bq-pending-note", text: "(Indexing files...)" }));
+            else if (msg.isAwaitingIndexing) bubble.appendChild(h("span", { class: "bq-pending-note", text: "(Reading files...)" }));
             else if (msg.isPendingQueued) bubble.appendChild(h("span", { class: "bq-pending-note", text: "(In queue)" }));
             if (msg.isCancelled) bubble.appendChild(h("span", { class: "bq-cancel-error", text: "(cancelled)" }));
             if (msg._cancelError && !working) bubble.appendChild(h("span", { class: "bq-cancel-error", text: msg._cancelError }));
@@ -4810,788 +4766,116 @@ import {
         return h("div", { class: cls.join(" "), dataset: { msgIndex: String(idx) } }, bubble);
     }
 
-    /* ---- collapsed background-indexing rows ------------------------------
-     * One file's indexing turns (first pass + every CONTINUE pass, request AND
-     * response) render as a SINGLE status row wherever they sit in the
-     * conversation. Grouping is the shared engine's (buildChatDisplayList) so
-     * agent.vue collapses identically; only this markup is widget-side.
+    // The spinner of "Fetching history", inlined: the widget ships no icon font.
+    var FETCH_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M20.5 12a8.5 8.5 0 0 1-8.5 8.5 8.5 8.5 0 0 1-7.6-4.7"/><path d="M3.5 12A8.5 8.5 0 0 1 12 3.5a8.5 8.5 0 0 1 7.6 4.7"/><path d="M20 3.6v4.8h-4.8"/><path d="M4 20.4v-4.8h4.8"/></svg>';
+
+    /* ---- files sent from the chat ------------------------------------------
+     * One line where they were sent ("3 files uploaded"), opening to their names, and nothing
+     * about indexing (owner, 2026-12-27). Kept in the page and as records of the project for the
+     * next visit (engine uploads.ts). Mirrored in agent.vue (.bq-uploads) and chat_uploads.ts.
      */
-    // Inlined SVG, never an icon font (the widget ships none). The active one is
-    // spun by CSS (.bq-index-group.is-active .bq-index-icon svg).
-    var INDEX_ICON_ACTIVE = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M20.5 12a8.5 8.5 0 0 1-8.5 8.5 8.5 8.5 0 0 1-7.6-4.7"/><path d="M3.5 12A8.5 8.5 0 0 1 12 3.5a8.5 8.5 0 0 1 7.6 4.7"/><path d="M20 3.6v4.8h-4.8"/><path d="M4 20.4v-4.8h4.8"/></svg>';
-    var INDEX_ICON_DONE = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12.5l5 5L20 6.5"/></svg>';
-    var INDEX_ICON_ERROR = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7.5v5.5"/><path d="M12 16.6h.01"/></svg>';
-    var INDEX_ICON_CANCELLED = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M8.2 8.2l7.6 7.6"/></svg>';
-    // "Not known yet" — a clock, deliberately NOT the circular arrow: a spinning
-    // sync glyph is how this row says WORK IS HAPPENING, and the whole point of
-    // this state is that it is not claiming that. CSS fades it instead of spinning.
-    var INDEX_ICON_PENDING = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7.4V12l3.3 2"/></svg>';
-
-    // Head and tail must never contradict each other, so both read `finished` BEFORE
-    // status: a run between two passes has status "done" and is not finished, and a
-    // check-mark reading "Indexed" over a still-spinning tail is the exact claim this
-    // is meant to stop making. Cancelled is tested first because a stop is final
-    // whatever else is true, then `resolving` — which outranks `finished` for the
-    // same reason `finished` outranks status: it is the coarsest thing known, and
-    // both of the answers below it are derived from data still arriving. Mirrored
-    // verbatim in agent.vue.
-    function indexGroupIcon(group) {
-        if (group.status === "cancelled") return INDEX_ICON_CANCELLED;
-        if (group.resolving) return INDEX_ICON_PENDING;
-        if (!group.finished) return INDEX_ICON_ACTIVE;
-        if (group.status === "error" || indexGroupMissingText(group)) return INDEX_ICON_ERROR;
-        return INDEX_ICON_DONE;
+    var chatUploads = {};      // "<project>|<user>" -> uploads, oldest first
+    function uploadsKey(service, user) { return service + "|" + user; }
+    function myUserId() { return (S.user && S.user.user_id) || ""; }
+    function byTime(a, b) { return a.at - b.at; }
+    function noRecords(err) { return /NOT_EXISTS|not exist/i.test(String((err && (err.code || err.message)) || err)); }
+    function loadChatUploads() {
+        var svc = S.projectId, user = myUserId(), key = uploadsKey(svc, user);
+        if (!svc || !user || isAnonymousSession() || !S.skapi || typeof S.skapi.getRecords !== "function") return Promise.resolve();
+        var records = [];
+        return readPages(function (o) {
+            return Promise.resolve(S.skapi.getRecords(Object.assign({ service: svc }, chatUploadQuery(user)), o))
+                .catch(function (err) { if (noRecords(err)) return null; throw err; });
+        }, function (res) { records.push.apply(records, (res && res.list) || []); }).then(function () {
+            var read = chatUploadsOf(records), known = {};
+            read.forEach(function (u) { known[u.id] = true; });
+            chatUploads[key] = read.concat((chatUploads[key] || []).filter(function (u) { return !known[u.id]; })).sort(byTime);
+            if (S.projectId === svc) { if (read.length) renderMessages(); void followOwnRuns(); }
+        }).catch(function (err) { console.warn("[bunnyquery] uploads could not be read", err); });
     }
-
-    function indexGroupVerb(group) {
-        if (group.status === "cancelled") return "Indexing cancelled:";
-        // Name the wait. "Loading history" is a statement about the CHAT being paged
-        // in, not about the file — the row deliberately says nothing about the file
-        // until it has the run's beginning to say it from.
-        //
-        // Short on purpose. The label is one nowrap ellipsized line shared with the
-        // file name, and at the widget's narrow end (~360px) the row has roughly
-        // 196px for both: a 26-character verb ate the name down to a few characters
-        // for the whole wait, which trades one confusing row for another.
-        if (group.resolving) {
-            return group.resolvingReason === "history" ? "Loading history:" : "Fetching status:";
-        }
-        if (group.queued) return "Queued:";
-        if (!group.finished) return group.isReindex ? "Reindexing" : "Indexing";
-        if (group.status === "error") return "Indexing failed:";
-        if (indexGroupMissingText(group)) return "Incomplete:";
-        return group.isReindex ? "Reindexed" : "Indexed";
-    }
-
-    // The file renders as a BARE storage-path markdown link, the same form the
-    // uncollapsed bubble used, so a click mints a fresh temporary URL.
-    // The reason a FAILED row failed, for the line under its head; empty while the
-    // row is anything else. Mirrors agent.vue's indexGroupErrorReason.
-    function indexGroupErrorReason(group) {
-        return group.status === "error" && group.finished && !group.resolving && !group.cancelling
-            ? (group.errorReason || "") : "";
-    }
-
-    function indexGroupLabel(group) {
-        var nameLabel = group.path ? storedFileLink(group.name, group.path) : group.name;
-        return indexGroupVerb(group) + " " + nameLabel;
-    }
-
-    // Passes LOADED, never a server-side total: history pages newest-first, so a
-    // scroll-up can always reveal more. "+" marks a run whose start is unpaged.
-    function indexGroupCount(group) {
-        // A file LINKED to an identical file's index: no passes, no AI; one line says
-        // so (engine indexGroupLinkedLabel, agent.vue same).
-        var linkedLine = indexGroupLinkedLabel(group);
-        if (linkedLine) return linkedLine;
-        // A run:: stub has NO loaded passes — "0+ passes" is noise (agent.vue same).
-        // Its record still knows how long a finished run took.
-        if (group.stub) return indexGroupDurationLabel(group);
-        // While the file is indexing: how many of its pages are saved (the MCP's count,
-        // refreshed by the engine's 10-second check), ahead of the passes.
-        var prog = group.status === "active" && session && session.pageProgressFor ? session.pageProgressFor(group.path || group.key, group.name) : null;
-        var pages = prog ? (prog.total ? prog.saved + " of " + prog.total + " pages" : prog.saved + " pages") : "";
-        var passes = group.passCount <= 1 && !group.mayHaveOlder ? "" : group.passCount + (group.mayHaveOlder ? "+" : "") + " passes";
-        // How long the file took, for a finished 'done' run only (engine helper).
-        return [pages, passes, indexGroupDurationLabel(group)].filter(Boolean).join(" \u00b7 ");
-    }
-
-    // Everything buildChatDisplayList needs to state a row's case, in ONE place:
-    // renderMessages draws the rows from it and the stop dialog re-resolves its
-    // target from it, and the two asking different questions is a bug the dialog
-    // already had (see findCancellableIndexGroup).
-    /* ---- indexing rows (run:: and done:: records) --------------------------- */
-    // The rows are a history like the conversation: the newest page of records when the chat
-    // opens, older ones as the reader scrolls up (engine index_history; agent.vue same). The
-    // table is never read to its end by itself.
-    //   from     the time the drawn part starts at (null: not decided yet, 0: everything)
-    //   progress pages read and rows revealed, for the pager
-    var indexRows = { key: "", svc: "", reader: null, from: null, progress: 0, pages: 1, shown: { from: 0 } };
-    function indexReader() {
-        var svc = S.projectId;
-        var key = svc + "|" + ((S.user && S.user.user_id) || "");
-        if (indexRows.key === key && indexRows.reader) return indexRows.reader;
-        indexRows.key = key; indexRows.svc = svc; indexRows.from = null; indexRows.shown = { from: 0 };
-        var none = function (err) {
-            return /NOT_EXISTS|not exist/i.test(String((err && (err.code || err.message)) || err));
-        };
-        indexRows.reader = createIndexRunReader({
-            readPage: function (startKey) {
-                if (!S.skapi || typeof S.skapi.getRecords !== "function") return Promise.reject(new Error("no records API"));
-                var opts = { limit: INDEX_RUN_PAGE_LIMIT, ascending: false };
-                if (startKey) opts.startKey = startKey;
-                return Promise.resolve(S.skapi.getRecords(
-                    { service: svc, table: { name: "__INDEXING__", access_group: "authorized" } }, opts
-                )).catch(function (err) {
-                    // Nothing was ever indexed in this project: no such table yet.
-                    if (none(err)) return { list: [], endOfList: true };
-                    throw err;
-                });
-            },
-            readRun: function (path) {
-                return Promise.resolve(S.skapi.getRecords({ service: svc, unique_id: runIndexUniqueId(path) }))
-                    .then(function (res) { return (res && res.list && res.list[0]) || null; }, function (err) {
-                        if (none(err)) return null;
-                        throw err;
-                    });
-            },
-        });
-        return indexRows.reader;
-    }
-    // Nothing before "Clear chat history" is shown, so nothing before it is read.
-    function indexReadWhole() {
-        var r = indexReader(), cleared = getClearedAt();
-        return r.whole || (r.loaded && !!cleared && r.readTo <= cleared);
-    }
-    function indexReadTo() {
-        var r = indexReader();
-        return !r.loaded || indexReadWhole() ? 0 : r.readTo;
-    }
-    // The rows to draw: everything loaded, from the window's start on.
-    function windowedEntries(messages) {
-        var all = buildChatDisplayList(messages, displayListOptions());
-        return all.slice(chatWindowCut(all, indexRows.from, indexRows.shown));
-    }
-    // A page of index records is being read: "Loading indexing history" at the top. After half
-    // a second, so a quick read does not flash it (agent.vue same).
-    var pegsLoading = false, pegsLoadingTimer = null;
-    function setPegsLoading(on) {
-        if (pegsLoadingTimer) clearTimeout(pegsLoadingTimer);
-        pegsLoadingTimer = on ? setTimeout(function () { pegsLoading = true; renderMessages(); }, 500) : null;
-        if (!on) pegsLoading = false;
-    }
-    // True once the current project's records have answered (success or failure).
-    var indexRowsSettled = false;
-    function maybeArmStubRecheck() {
-        // The engine's reconciler follows each 'working' run (reconciler plan, section 3
-        // item 1): it asks for its record again through the host's recheckFileRuns every 30 s
-        // while the file is not seen live, with no fixed number of rounds, and drops the
-        // run when its record says it ended or a complete queue look finds no pass of it.
-        try {
-            var reader = indexReader();
-            if (!reader.loaded || !session) return;
-            var working = [];
-            // Who wrote each record, and its file name: a run of this user's own whose
-            // client-driven chain was lost (a reload) is closed by the engine when its queue
-            // goes idle (session.ts _flipIfChainLost).
-            var info = {};
-            for (var pth in reader.runs) {
-                var r = reader.runs[pth];
-                if (!r || r.status !== "working") continue;
-                var fn = r.filename || pth.split("/").pop() || pth;
-                if (reader.done[pth] || reader.done[fn]) continue;
-                working.push(pth);
-                info[pth] = { owner: r.owner, filename: r.filename };
-            }
-            session.syncFileRuns(S.projectId, working, info);
-        } catch (e) { /* display-side best effort */ }
-    }
-    function readIndexRows(read, showsLoading) {
-        if (!S.projectId || isAnonymousSession()) { indexRowsSettled = true; return Promise.resolve(); }
-        var reader = indexReader(), reads = reader.reads;
-        if (showsLoading) setPegsLoading(true);
-        return read(reader).then(function () {
-            if (indexRows.reader !== reader) return;
-            if (reader.reads !== reads) indexRows.progress++;
-            var readTo = indexReadTo();
-            // The rows' older part was dropped by the read (a lot was indexed since): start over.
-            if (indexRows.from !== null && indexRows.from < readTo) indexRows.from = null;
-            if (indexRows.from === null) {
-                indexRows.from = olderChatWindow(buildChatDisplayList(CS.messages, displayListOptions()), { start: null, readTo: readTo });
-            }
-            maybeArmStubRecheck();
-        }, function (err) {
-            console.warn("[bunnyquery] indexing rows could not be read", err);
-        }).then(function () {
-            if (indexRows.reader !== reader) return;
-            // A failed read still SETTLES the hold on it: better early than never.
-            indexRowsSettled = true;
-            if (showsLoading) setPegsLoading(false);
-            renderMessages();
-        });
-    }
-    // The chat opens: the rows of the last visit are there at once, then the newest page.
-    function openIndexRows() {
-        var reader = indexReader();
-        // Not coming back to a place further up: the newest rows only.
-        if (!CS.returnTo) { indexRows.from = null; indexRows.shown = { from: 0 }; }
-        // The one page the chat may read on by itself, to have something to scroll.
-        indexRows.pages = 1;
-        if (reader.loaded && indexRows.from === null) {
-            indexRows.from = olderChatWindow(buildChatDisplayList(CS.messages, displayListOptions()), { start: null, readTo: indexReadTo() });
-        }
-        var token = CS.gateRefreshToken;
-        return readIndexRows(function (r) { return r.refresh(); }, !reader.loaded).then(function () {
-            // Too few rows to scroll: the older ones could not be reached.
-            if (CS.gateRefreshToken === token) ensureHistoryFillsViewport(token);
-        });
-    }
-    // Files whose state may have changed: only their records are read (agent.vue same).
-    function recheckIndexRuns(paths) {
-        var all = paths.length > INDEX_RUN_RECHECK_MAX && !!session.getLiveIndexState().checked;
-        return readIndexRows(function (r) { return all || !paths.length ? r.refresh() : r.recheck(paths); });
-    }
-    // More of what is already here: true when older rows (or the messages among them) came up.
-    function revealOlderRows() {
-        var from = indexRows.from;
-        if (!from) return false;
-        var next = olderChatWindow(buildChatDisplayList(CS.messages, displayListOptions()), {
-            start: from, readTo: indexReadTo(),
-            chatFrom: CS.historyEndOfList ? 0 : oldestChatTime(CS.messages),
-        });
-        if (next >= from) return false;
-        indexRows.from = next;
-        indexRows.progress++;
-        renderMessages();
-        return true;
-    }
-
-    function displayListOptions() {
-        var liveIndex = session.getLiveIndexState();
-        var reader = indexReader();
-        var fresh = reader.loaded;
-        // Stub rows are per-CHAT and this chat belongs to the signed-in end
-        // user: another user's runs must not splice rows into it. Ownerless
-        // records (pre-owner sweeps) are kept.
-        // An anonymous visitor owns no runs — they cannot upload or index at
-        // all — so they get no stub rows. Stated rather than left to fall out
-        // of an empty owner id, which SKIPS the filter and would splice in every
-        // user's rows the moment an anonymous read of these records succeeds.
-        var stubs = undefined;
-        if (fresh && !isAnonymousSession()) {
-            stubs = {};
-            var myId = (S.user && S.user.user_id) || "";
-            for (var rp in reader.runs) {
-                var rr = reader.runs[rp];
-                if (rr && rr.owner && myId && rr.owner !== myId) continue;
-                stubs[rp] = rr;
-            }
-        }
-        return {
-            hasMoreHistory: !CS.historyEndOfList,
-            // Older pages coming in RIGHT NOW. CS.historyFilling, not just the
-            // per-request flag: the viewport fill is many pages and that flag drops
-            // to false between every one of them, which is once per page of flicker
-            // on any row rendered off it.
-            loadingOlderHistory: !!(CS.loadingOlderHistory || CS.historyFilling),
-            liveIndexKeys: liveIndex.keys,
-            liveIndexChecked: liveIndex.checked,
-            liveIndexConfirmed: liveIndex.confirmed,
-            // Which live files have a pass running: a live row without one says "Queued".
-            liveIndexRunningKeys: liveIndex.running,
-            liveIndexRunningChecked: liveIndex.runningChecked,
-            // Runs the user stopped. A stop that landed on a RUNNING pass leaves no
-            // cancelled bubble behind (that pass finishes and answers normally), so
-            // without this the row reports the stop as a finished "Indexed".
-            stoppedIndexIds: session.getStoppedIndexIds(),
-            // Durable completion markers + run records (one sweep, see above).
-            // doneKeys settle worker-run greens without a queue round trip;
-            // runStubs paint rows for runs whose passes are not loaded yet.
-            // Plus the files the queue check saw leave the queue (agent.vue same).
-            doneKeys: Object.assign({}, fresh ? reader.done : {}, liveIndex.settled || {}),
-            runStubs: stubs,
-            // Finished rows older than the oldest loaded message come with their page.
-            stubsWithHistory: true,
-            // Records are service-wide and horizon-blind; without this every
-            // "Clear chat history" resurrected one row per indexed file.
-            stubClearedAt: getClearedAt(),
-            // A run:: record is per FILE; a chat is per (project, PLATFORM).
-            stubPlatform: isAiPlatform(S.aiPlatform) ? S.aiPlatform : undefined,
-        };
-    }
-
-    /* ---- stop-indexing confirmation ----------------------------------------
-     * The row's Stop only ASKS. Cancelling is not resumable from the row (the
-     * queued passes are dropped, not paused, so finishing the file means
-     * reindexing it from the start), and the button sits inside a one-line row
-     * the user is often just trying to expand — one stray click should not throw
-     * away an hour of indexing. agent.vue asks with the same wording.
-     *
-     * State holds the run KEY, not the group object: the display list is rebuilt
-     * on every render, so a group captured at click time goes stale within
-     * seconds and a pass queued while the dialog sat open would be missing from
-     * the cancellableIds we would then cancel. */
-    var stopIndexState = { runKey: "", fileKey: "", handle: null };
-
-    // Is there still work to stop? NOT "does the row have a cancellable pass right
-    // now", which is what this used to ask. A worker-driven file (any PDF, and every
-    // windowed read) has no pass in this client between two passes: the worker mints
-    // the next one itself and the client only learns about it a beat later. That gap
-    // is seconds long, happens once per pass, and is the most likely moment for a
-    // user to be looking at the row — so keying the button and the dialog off a live
-    // pass made both blink out mid-run, and a confirm that landed in the gap
-    // cancelled nothing at all while the worker carried on. `finished` is the
-    // question actually being asked, and for a worker run it is answered by the
-    // queue; `resolving` keeps it from being asked before anything is known.
-    // agent.vue's indexGroupStoppable is the same predicate.
-    function indexGroupStoppable(group) {
-        // A run:: STUB is never stoppable: its passes are not loaded, and the
-        // record may describe ANOTHER user's run, whose queue this client's
-        // cancel cannot reach (agent.vue same).
-        return !!group && !group.stub && !group.finished && !group.resolving && !group.stopped && !group.cancelling;
-    }
-
-    // The group the open dialog is about, or null once there is nothing left to
-    // stop. Rows are matched by runKey; the FILE key is the fallback for the one
-    // thing that renames a run under an open dialog — an older history page arriving
-    // with the run's true first pass, which the run is named after. Without it the
-    // confirm would silently cancel nothing.
-    function findCancellableIndexGroup(runKey, fileKey) {
-        if (!runKey) return null;
-        // The SAME options renderMessages builds the rows from. Anything less and
-        // this asks a different question than the row the user clicked: without
-        // liveIndexKeys, `finished` is false for every worker-driven run, so a file
-        // the queue has confirmed is over would still look stoppable here.
-        var list = buildChatDisplayList(CS.messages, displayListOptions());
-        var byFile = null;
-        for (var i = 0; i < list.length; i++) {
-            var row = list[i];
-            if (row.kind !== "indexing") continue;
-            var live = indexGroupStoppable(row.group) ? row.group : null;
-            if (row.group.runKey === runKey) return live;
-            if (!byFile && live && fileKey && row.group.key === fileKey) byFile = row.group;
-        }
-        return byFile;
-    }
-
-    /* ---- "also stop the other files" --------------------------------------
-     * The dialog is opened from ONE file's row, and a user who has a batch being
-     * indexed usually wants the whole batch stopped, which used to mean opening and
-     * confirming this dialog once per file. So when other files are being indexed
-     * too, the dialog offers a checkbox to stop them in the same confirm.
-     *
-     * "Other" is every row that currently offers its own Stop (the same
-     * indexGroupStoppable the button is drawn from), minus the file this dialog is
-     * about. Compared by FILE key, not run key: stopping a file stops every run of
-     * it, so a second live run of the same file is not another file.
-     *
-     * Unchecked every time the dialog opens, so the default confirm does exactly
-     * what it always did. agent.vue offers the same checkbox with the same wording. */
-    var stopIndexOthers = { checked: false, row: null, text: null, box: null };
-
-    function otherStoppableIndexGroups(target) {
-        if (!target) return [];
-        var list = buildChatDisplayList(CS.messages, displayListOptions());
-        var others = [];
-        for (var i = 0; i < list.length; i++) {
-            var row = list[i];
-            if (row.kind !== "indexing") continue;
-            if (!indexGroupStoppable(row.group) || row.group.key === target.key) continue;
-            others.push(row.group);
-        }
-        return others;
-    }
-
-    // How many other FILES that is: two live runs of one file are one file.
-    function countIndexFiles(groups) {
-        var seen = {}, n = 0;
-        for (var i = 0; i < groups.length; i++) {
-            if (seen[groups[i].key]) continue;
-            seen[groups[i].key] = true;
-            n++;
-        }
-        return n;
-    }
-
-    function stopOthersLabel(n) {
-        return n === 1 ? "Also stop the other file being indexed" : "Also stop the " + n + " other files being indexed";
-    }
-
-    // Files finish (and new ones start) while the dialog sits open, so the count is
-    // re-read on every render. With nothing else left to stop the checkbox goes away
-    // and its tick with it, rather than promising to stop files that are done.
-    function refreshStopIndexOthers() {
-        if (!stopIndexOthers.row) return;
-        var n = countIndexFiles(otherStoppableIndexGroups(findCancellableIndexGroup(stopIndexState.runKey, stopIndexState.fileKey)));
-        if (!n) {
-            stopIndexOthers.checked = false;
-            if (stopIndexOthers.box) stopIndexOthers.box.checked = false;
-        } else if (stopIndexOthers.text) {
-            stopIndexOthers.text.textContent = stopOthersLabel(n);
-        }
-        stopIndexOthers.row.style.display = n ? "" : "none";
-    }
-
-    // openModal's own dismissals (backdrop click, ×) just detach the root, so a
-    // dismissed dialog is detected here rather than through a callback.
-    function stopIndexModalIsOpen() {
-        var hnd = stopIndexState.handle;
-        if (hnd && hnd.root && hnd.root.parentNode) return true;
-        stopIndexState.runKey = "";
-        stopIndexState.fileKey = "";
-        stopIndexState.handle = null;
-        return false;
-    }
-
-    function closeStopIndexModal() {
-        var hnd = stopIndexState.handle;
-        stopIndexState.runKey = "";
-        stopIndexState.fileKey = "";
-        stopIndexState.handle = null;
-        if (hnd) hnd.close();
-    }
-
-    // The file can finish (or fail, or start cancelling) while the dialog sits
-    // open, which takes the row's Stop away — drop the dialog with it rather than
-    // leave a dead confirm on screen offering to cancel nothing. Called from every
-    // renderMessages; the list rebuild only happens while a confirm is actually
-    // open, which is a human-timescale window.
-    function syncStopIndexModal() {
-        if (!stopIndexModalIsOpen()) return;
-        if (!findCancellableIndexGroup(stopIndexState.runKey, stopIndexState.fileKey)) closeStopIndexModal();
-        else refreshStopIndexOthers();
-    }
-
-    function openStopIndexModal(group) {
-        if (!indexGroupStoppable(group)) return;
-        closeStopIndexModal();
-        stopIndexState.runKey = group.runKey;
-        stopIndexState.fileKey = group.key;
-        var name = group.name;
-        stopIndexState.handle = openModal(function (close) {
-            var stopBtn = h("button", { class: "btn btn--danger", type: "button" }, "Stop indexing");
-            stopBtn.addEventListener("click", function () {
-                var runKey = stopIndexState.runKey;
-                var fileKey = stopIndexState.fileKey;
-                var alsoOthers = stopIndexOthers.checked;
-                closeStopIndexModal();
-                // Re-resolve: the row this was opened from is several renders old.
-                var live = findCancellableIndexGroup(runKey, fileKey);
-                // The others are re-resolved too, and BEFORE anything is cancelled:
-                // a stop rewrites the message list these rows are built from.
-                var others = alsoOthers ? otherStoppableIndexGroups(live) : [];
-                if (live) session.cancelIndexingGroup(live);
-                for (var oi = 0; oi < others.length; oi++) session.cancelIndexingGroup(others[oi]);
+    /** Shows an upload in the chat at once and writes it down. */
+    function addChatUpload(service, user, upload) {
+        if (!service || !user || !upload.files.length) return;
+        var key = uploadsKey(service, user);
+        chatUploads[key] = (chatUploads[key] || []).concat([upload]).sort(byTime);
+        renderMessages(); scrollToBottomIfSticky();
+        chatUploadRecords(upload, user).reduce(function (before, record) {
+            return before.then(function () { return write(record, 1); });
+        }, Promise.resolve()).catch(function (err) { console.warn("[bunnyquery] the list of uploaded files was not saved", err); });
+        function write(record, attempt) {
+            return Promise.resolve(S.skapi.postRecord(null, Object.assign({ service: service }, record))).catch(function (err) {
+                if (/already taken/i.test(String((err && err.message) || err))) return;
+                if (attempt === 3) throw err;
+                return new Promise(function (ok) { setTimeout(ok, attempt * 3000); }).then(function () { return write(record, attempt + 1); });
             });
-            var othersBox = h("input", { type: "checkbox" });
-            othersBox.addEventListener("change", function () { stopIndexOthers.checked = !!othersBox.checked; });
-            var othersText = h("span");
-            var othersRow = h("label", { class: "bq-overwrite-applyall" }, othersBox, othersText);
-            stopIndexOthers.checked = false;
-            stopIndexOthers.box = othersBox;
-            stopIndexOthers.text = othersText;
-            stopIndexOthers.row = othersRow;
-            refreshStopIndexOthers();
-            return h("div", { class: "bq-modal" },
-                h("button", { class: "bq-modal-close", type: "button", html: "&times;", onclick: close }),
-                h("div", { class: "bq-modal-delete-header" }, h("span", { text: "Stop indexing" })),
-                // The file name is user data: translate="no" keeps a browser
-                // translator from rewriting it (agent.vue tags it the same way).
-                h("p", { class: "bq-modal-desc" },
-                    "Stop indexing “", h("span", { translate: "no", text: name }), "”?"),
-                h("p", { class: "bq-modal-desc bq-modal-delete-warn" },
-                    "Whatever has been indexed so far stays searchable, and the pass already running finishes on the server. " +
-                    "The remaining passes are dropped, not paused, so the file stays partly indexed until you reindex it."),
-                othersRow,
-                h("div", { class: "bq-modal-btns" },
-                    h("button", { class: "btn btn--outline", type: "button", onclick: close }, "Keep indexing"),
-                    stopBtn));
+        }
+    }
+    /** One line for this send, with the files that reached the bucket, whatever became of the others. */
+    function listUploaded(job) {
+        var landed = [];
+        CS.attachments.forEach(function (a) {
+            if (a._batchId !== job.batchId || !a._landed) return;
+            landed.push.apply(landed, a._landed);
+            a._landed = undefined;
         });
+        if (landed.length) addChatUpload(job.pinned.identity.projectId, job.pinned.identity.userId, newChatUpload(landed, job.sentAt, job.pinned.identity.platform));
     }
-
-    // Keyed by FILE (group.key), NOT by run (group.runKey): a run is named after its
-    // first LOADED pass, so it is renamed the moment an earlier pass arrives —
-    // routine while a worker-driven chain runs, because an adopted pass reaches the
-    // client before the ones before it are paged in. Keyed by run, a row the user had
-    // opened closed itself every time that happened. See IndexingGroup.key.
-    function toggleIndexGroup(key) {
-        if (CS.indexGroupsOpen[key]) {
-            delete CS.indexGroupsOpen[key];
-            if (chatScrollAnchor.closeRow(key)) CS.stickToBottom = true;
-        } else {
-            CS.indexGroupsOpen[key] = true;
-            // First: what follows can re-render the list. Scrolls the row's steps into
-            // view as they arrive (agent.vue same).
-            followOpenedRow(key);
-            fillOpenedRow(key);
-        }
-        renderMessages();
-        // Collapsing a row can drop the list below one screen, which removes the
-        // scroll-to-top pager trigger along with the height.
-        ensureHistoryFillsViewport();
+    function conversationRows() {
+        return chatRows(CS.messages, chatUploads[uploadsKey(S.projectId, myUserId())] || [],
+            { platform: S.aiPlatform, clearedAt: getClearedAt(), whole: !!CS.historyEndOfList });
     }
-
-    function fillOpenedRow(key) {
-        // The row's settled replies may be compact stubs (split history
-        // fetch) — ask the engine for their real bodies now that someone
-        // wants to read them. The engine memoizes per chat, so refreshes
-        // cannot revert an expanded row to its stub heads.
-        hydrateCompactIndexGroup(key);
-        if (session.lazyIndexRowsEnabled()) {
-            // The row's own steps, first page; later pages from its Load more
-            // button (agent.vue same).
-            var og = findIndexGroup(key);
-            if (og && og.path && !session.runPassPaging(og.path)) void session.loadRunPasses(og.path, og.name);
-        } else {
-            // And an INCOMPLETE row starts paging its history in now — opening
-            // it is the demand signal the lazy split fetch was waiting for
-            // (agent.vue same).
-            void loadIndexGroupHistory(key);
-        }
-    }
-
-    /** An opened row's steps come into view, and stay there while a reply is being
-     *  written. The newest row, still working: its newest step is followed. Any other:
-     *  read from its first line, so the bottom pin is released (agent.vue same). */
-    function followOpenedRow(key) {
-        var last = null;
-        try {
-            var entries = buildChatDisplayList(CS.messages, displayListOptions());
-            last = entries[entries.length - 1];
-        } catch (e) { /* treated as not the newest */ }
-        var wasStuck = !!CS.stickToBottom;
-        var atEnd = wasStuck && !!last && last.kind === "indexing" && last.group.key === key &&
-            !last.group.finished && last.group.status !== "cancelled";
-        if (!atEnd) CS.stickToBottom = false;
-        chatScrollAnchor.openRow(key, atEnd, wasStuck);
-    }
-
-    /* ---- expand-triggered lazy history fetch (agent.vue mirror) ------------
-     * An opened row whose passes are not fully loaded pages older history until
-     * its run is complete on screen, the history ends, or a cap trips. The row
-     * shows a spinner in its head and a loading note in its body throughout —
-     * whatever its status verdict (a green row can be fetching detail). */
-    var INDEX_GROUP_FETCH_MAX_PAGES = 40;
-    var indexGroupFetching = {};
-    function findIndexGroup(key) {
-        try {
-            var entries = buildChatDisplayList(CS.messages, displayListOptions());
-            for (var i = 0; i < entries.length; i++) {
-                if (entries[i].kind === "indexing" && entries[i].group.key === key) return entries[i].group;
-            }
-        } catch (e) { /* none */ }
-        return null;
-    }
-    function groupNeedsHistory(key) {
-        if (CS.historyEndOfList) return false;
-        try {
-            var entries = buildChatDisplayList(CS.messages, displayListOptions());
-            for (var i = 0; i < entries.length; i++) {
-                if (entries[i].kind !== "indexing" || entries[i].group.key !== key) continue;
-                return !!(entries[i].group.stub || entries[i].group.mayHaveOlder);
-            }
-        } catch (e) { /* fall through */ }
-        return false;
-    }
-    function loadIndexGroupHistory(key) {
-        if (indexGroupFetching[key]) return Promise.resolve();
-        if (!groupNeedsHistory(key)) return Promise.resolve();
-        indexGroupFetching[key] = true;
-        renderMessages();
-        var pages = 0, waits = 0;
-        function step() {
-            if (!CS.indexGroupsOpen[key]) return null;          // closed: stop paying
-            if (!groupNeedsHistory(key)) return null;
-            if (pages >= INDEX_GROUP_FETCH_MAX_PAGES) return null;
-            if (CS.loadingOlderHistory || CS.historyFilling || session.state.bgHistoryLoading) {
-                // Another pager (or the deferred stub batch) owns the wire.
-                // Bounded: a stuck flag must not pin the spinner forever.
-                if (++waits > 240) return null;
-                return new Promise(function (r) { setTimeout(r, 250); }).then(step);
-            }
-            pages++;
-            return fetchOlderHistoryIfNeeded(true).then(step);
-        }
-        return Promise.resolve(step()).catch(function () { }).then(function () {
-            delete indexGroupFetching[key];
-            // Newly-paged passes may be compact stubs — fetch their bodies.
-            hydrateCompactIndexGroup(key);
-            renderMessages();
-        });
-    }
-
-    // Map an expanded group's compact passes to their item ids and delegate the
-    // fetch/memo/swap to the engine (mirror of agent.vue's wrapper).
-    function hydrateCompactIndexGroup(key) {
-        try {
-            var entries = buildChatDisplayList(session.state.messages, displayListOptions());
-            for (var i = 0; i < entries.length; i++) {
-                var en = entries[i];
-                if (en.kind !== "indexing" || en.group.key !== key) continue;
-                var ids = [];
-                for (var mi = 0; mi < en.group.members.length; mi++) {
-                    var m = en.group.members[mi].msg;
-                    if (m && m._compact && m.role === "assistant" && m._serverItemId && !m.isError && !m.isPending) ids.push(m._serverItemId);
-                }
-                if (ids.length) session.hydrateCompactItems(ids);
-                return;
-            }
-        } catch (e) { /* best-effort: stubs keep their heads */ }
-    }
-
-    function buildIndexGroupEl(group, isOpen) {
-        var cls = ["bq-index-group"];
-        // The row's colour, one class per state: yellow working, green indexed, red
-        // failed, grey not-known-yet and grey for anything else, cancelled included.
-        // Same ordering as indexGroupIcon: is-active is the WORKING look (warning
-        // colour, a spinning glyph) and must never win over is-resolving, where "not
-        // confirmed over" is precisely what has not been established; is-indexed
-        // mirrors the DONE glyph and is reachable only from status 'done', so a
-        // failure or a stop can never come out green.
-        //
-        // Each condition is self-contained, NOT chained with `else`: agent.vue
-        // expresses these as a class-binding object, where every entry stands alone,
-        // and the two clients must be the same booleans rather than the same
-        // outcome reached two different ways.
-        if (group.resolving) cls.push("is-resolving");
-        if (!group.resolving && !group.finished && group.status !== "cancelled") cls.push("is-active");
-        if (!group.resolving && group.finished && group.status === "done") cls.push(indexGroupMissingText(group) ? "is-incomplete" : "is-indexed");
-        if (group.finished && group.status === "error") cls.push("is-error");
-        if (isOpen) cls.push("is-open");
-
-        // The rendered html goes inside a .bq-md wrapper, matching agent.vue's
-        // label DOM: every shared chat.css rule that flattens the label
-        // (.bq-index-label .bq-md p { display:inline; margin:0 }, the image-
-        // preview hiding) is scoped through .bq-md. Setting the html directly
-        // on the label span left a bare <p> carrying the host page's default
-        // margins, which made the collapsed row tall in the widget only.
-        var label = h("span", { class: "bq-index-label" },
-            h("span", { class: "bq-md", html: parseMsgPartsHtml(indexGroupLabel(group), { imagePreviews: false, fitLinkLabels: true }) }));
-        label.addEventListener("click", function (e) {
-            // A click on the file name is a download, not a collapse toggle.
-            if (e.target && e.target.closest && e.target.closest("a")) e.stopPropagation();
-            onBubbleLinkClick(e);
-        });
-
-        // Stop indexing this file: cancels every queued/running pass and keeps the
-        // client from dispatching the next one. Sits in the head so it is reachable
-        // without expanding the row; its click must not toggle that row.
-        // Offered while there is work left to stop, not while a pass happens to be
-        // live in THIS client: a worker-driven file has none between passes and the
-        // button used to blink out for the whole gap. See indexGroupStoppable.
-        var cancelBtn = null;
-        if (indexGroupStoppable(group) || group.cancelling) {
-            cancelBtn = h("button", {
-                class: "bq-index-cancel" + (group.cancelling ? " is-disabled bq-busy" : ""),
-                type: "button",
-                title: group.cancelling ? "Stopping..." : "Stop indexing this file",
-                "aria-label": "Stop indexing " + group.name,
-                text: "Stop",
-            });
-            if (group.cancelling) cancelBtn.disabled = true;
-            else cancelBtn.addEventListener("click", function (e) {
-                e.stopPropagation();
-                openStopIndexModal(group);
-            });
-            cancelBtn.addEventListener("keydown", function (e) { e.stopPropagation(); });
-        }
-
-        // A div, not a button: the file name inside is a real anchor, and an
-        // anchor nested in a button is invalid and swallows its own activation.
-        var head = h("div", {
-            class: "bq-index-head",
-            role: "button",
-            tabindex: "0",
-            "aria-expanded": isOpen ? "true" : "false",
-            title: isOpen ? "Hide indexing steps" : "Show indexing steps",
-            onclick: function () { toggleIndexGroup(group.key); },
-            onkeydown: function (e) {
-                if (e.key !== "Enter" && e.key !== " " && e.key !== "Spacebar") return;
-                e.preventDefault();
-                toggleIndexGroup(group.key);
-            },
-        },
-            h("span", { class: "bq-index-icon", html: indexGroupIcon(group) }),
-            label,
-            // A linked copy's line is a sentence: it gives way to the file name
-            // (.is-linked, chat.css) and its title holds the whole of it.
-            indexGroupCount(group)
-                ? h("span", indexGroupLinkedLabel(group)
-                    ? { class: "bq-index-count is-linked", text: indexGroupCount(group), title: indexGroupCount(group) }
-                    : { class: "bq-index-count", text: indexGroupCount(group) })
-                : null,
-            // Spinning arrows while this row's history is being paged in —
-            // separate from the status icon, so a green (done) row spins too.
-            indexGroupFetching[group.key]
-                ? h("span", { class: "bq-index-fetch", html: INDEX_ICON_ACTIVE, title: "Fetching this file's indexing history" })
-                : null,
-            cancelBtn,
-            h("span", { class: "bq-index-chevron", text: "▶" }));
-
-        var el = h("div", { class: cls.join(" ") }, head);
-        if (group.cancelError) {
-            el.appendChild(h("div", {
-                class: "bq-index-note is-error",
-                text: "Could not stop this file: " + group.cancelError,
-            }));
-        }
-        // Why a failed file failed (a DRM-protected file, a damaged one...), in the
-        // worker's words, without opening the row.
-        // An open row whose steps are on screen already shows it in the failed step's bubble.
-        var failReason = indexGroupErrorReason(group);
-        if (failReason && !(isOpen && group.visibleMembers && group.visibleMembers.length)) {
-            el.appendChild(h("div", { class: "bq-index-note is-error bq-index-reason", title: failReason, text: failReason }));
-        }
-        // An incomplete file: which pages are missing, and why.
-        var missingText = indexGroupMissingText(group);
-        if (missingText) {
-            el.appendChild(h("div", { class: "bq-index-note is-incomplete bq-index-reason", title: missingText, text: missingText }));
-        }
-        var paging = group.path ? session.runPassPaging(group.path) : null;
-        if (isOpen && session.lazyIndexRowsEnabled()) {
-            // Rows that load their own steps (agent.vue same): a loader while the FIRST
-            // page of steps is read (nothing to show yet, no button), Load more while older
-            // ones remain (busy in place while its page is read, never swapped for the
-            // loader), and a plain note for a run from before steps were recorded.
-            var firstPageLoading = !!(paging && paging.loading && !paging.pagesRead);
-            if (firstPageLoading) {
-                el.appendChild(h("div", { class: "bq-index-note" },
-                    h("span", { text: "Loading this file's indexing steps" }),
-                    h("span", { class: "bq-loader" })));
-            } else if (paging && paging.error) {
-                el.appendChild(h("div", { class: "bq-index-note is-error", text: "Could not load the steps: " + paging.error }));
-            } else if (!group.path && !group.visibleMembers.length) {
-                el.appendChild(h("div", { class: "bq-index-note", text: "This file's indexing steps can't be listed." }));
-            } else if (paging && paging.done && !group.visibleMembers.length) {
-                el.appendChild(h("div", {
-                    class: "bq-index-note",
-                    text: "The steps of this indexing run were not recorded. Steps are kept for files indexed from now on.",
-                }));
-            }
-            if (group.path && !(paging && paging.done) && !firstPageLoading) {
-                var moreBusy = !!(paging && paging.loading);
-                var moreBtn = h("button", { class: "bq-index-more" + (moreBusy ? " bq-busy" : ""), type: "button", text: "Load more" });
-                if (moreBusy) { moreBtn.disabled = true; moreBtn.setAttribute("aria-busy", "true"); }
-                moreBtn.addEventListener("click", function (ev) {
-                    ev.stopPropagation();
-                    void session.loadRunPasses(group.path, group.name);
-                });
-                moreBtn.addEventListener("keydown", function (ev) { ev.stopPropagation(); });
-                el.appendChild(moreBtn);
-            }
-        }
-        // "Scroll up to load them" is an instruction, so it must not be given while
-        // the loading it asks for is already in flight: following it does nothing the
-        // row is not doing, and reads as the row not having noticed.
-        else if (isOpen && indexGroupFetching[group.key]) {
-            // While the expand-triggered fetch runs, the note IS the progress:
-            // dot-trail loader, not an instruction (agent.vue same).
-            el.appendChild(h("div", { class: "bq-index-note" },
-                h("span", { text: "Loading this file's indexing history" }),
-                h("span", { class: "bq-loader" })));
-        } else if (isOpen && group.mayHaveOlder) {
-            var loadingNow = group.resolvingReason === "history" ||
-                (group.stub && session.state.bgHistoryLoading);
-            el.appendChild(h("div", {
-                class: "bq-index-note",
-                text: "Earlier passes of this file are further back in the conversation. "
-                    + (loadingNow ? "Loading them now." : "Scroll up to load them."),
-            }));
-        } else if (isOpen && !group.visibleMembers.length) {
-            // An open row must NEVER be a void: when the whole history is
-            // walked and the passes still are not here (cleared conversation,
-            // another chat or platform's run), say so (agent.vue same).
-            el.appendChild(h("div", {
-                class: "bq-index-note",
-                text: "This file's indexing steps aren't in this chat's history. They may belong to another chat or platform, or the conversation was cleared.",
-            }));
-        }
+    function buildUploadEl(upload) {
+        var key = "u" + upload.id, open = !!CS.uploadsOpen[key];
+        var el = h("div", { class: "bq-uploads" + (open ? " is-open" : "") },
+            h("button", { class: "bq-uploads-head", type: "button", "aria-expanded": open ? "true" : "false", onclick: function () { toggleUpload(key); } },
+                h("span", { class: "bq-uploads-label", text: chatUploadLabel(upload) }),
+                h("span", { class: "bq-uploads-chevron", translate: "no", "aria-hidden": "true", text: "\u25B6" })),
+            open ? h("ul", { class: "bq-uploads-files", translate: "no" }, upload.files.map(function (f) { return h("li", { title: f.path, text: f.name }); })) : null);
+        el.setAttribute("data-row-key", key);
+        el.setAttribute("data-group-key", key);
         return el;
     }
+    function toggleUpload(key) {
+        var wasStuck = CS.stickToBottom, box = CS.messagesBox;
+        if (CS.uploadsOpen[key]) {
+            delete CS.uploadsOpen[key];
+            if (chatScrollAnchor.closeRow(key)) CS.stickToBottom = true;
+        } else {
+            CS.uploadsOpen[key] = true;
+            // Read from its first line: the end of the chat is let go.
+            chatScrollAnchor.openRow(key, false, wasStuck);
+            CS.stickToBottom = false;
+        }
+        renderMessages();
+        scrollToBottomIfSticky();
+        // The list was rebuilt: the button that was pressed keeps the focus.
+        var row = box && box.querySelector('[data-group-key="' + key + '"] .bq-uploads-head');
+        if (row) row.focus({ preventScroll: true });
+    }
 
-    /** The opening line, from the engine so agent.vue cannot say something else.
-     *  buildSystemPrompt sends this
-     *  same text to the model, which never sees the bubble itself. */
+    // This user's own indexing runs. Nothing of them is drawn, but a run whose page was closed
+    // gets its ending recorded by the engine's reconciler, which is told which runs are open.
+    // Only asked for after an upload that may still be running, one tag query (agent.vue same).
+    var OWN_RUNS_MS = 6 * 60 * 60 * 1000;
+    function followOwnRuns() {
+        var svc = S.projectId, me = myUserId();
+        var recent = (chatUploads[uploadsKey(svc, me)] || []).some(function (u) { return Date.now() - u.at < OWN_RUNS_MS; });
+        if (!svc || !me || !recent) return Promise.resolve();
+        var paths = [], info = {}, queue = me + BG_INDEXING_QUEUE_SUFFIX;
+        return readPages(function (o) {
+            return Promise.resolve(S.skapi.getRecords({ service: svc, table: { name: "__INDEXING__", access_group: "authorized" }, tag: "bq_index_working" }, o))
+                .catch(function (err) { if (noRecords(err)) return null; throw err; });
+        }, function (res) {
+            ((res && res.list) || []).forEach(function (rec) {
+                var run = indexRunOf(rec);
+                if (!run || run.info.status !== "working" || run.info.queue !== queue) return;
+                paths.push(run.path);
+                info[run.path] = { owner: me, filename: run.info.filename };
+            });
+        }).then(function () { if (S.projectId === svc) session.syncFileRuns(svc, paths, info); })
+            .catch(function (err) { console.warn("[bunnyquery] open indexing runs could not be read", err); });
+    }
+
     function greetingParts() {
         return buildChatGreeting({
             projectName: S.serviceName,
@@ -5663,15 +4947,11 @@ import {
             bunnyLoader("Fetching history..."));
     }
     // History still arriving into a list already on screen: the small pill over the top
-    // edge of the chat (agent.vue draws the same one). pegsLoading: the first read of the
-    // index records, whose rows are drawn as they land.
+    // edge of the chat (agent.vue draws the same one).
     function historyLoadingText() {
         if (CS.chatSettingsOpen) return "";
         if (CS.loadingOlderHistory) return "Fetching history";
         if (CS.loadingHistory && !CS.messages.length) return ""; // the bunny says it
-        // Shown over an empty list too: a chat that is all indexing has no messages
-        // while its first rows are on the way.
-        if (session.state.bgHistoryLoading || pegsLoading) return "Loading indexing history";
         return "";
     }
     // One element that stays, beside the scroller and not in it: inside, it stops at the
@@ -5719,15 +4999,6 @@ import {
         var id = msg._serverItemId || msg._localId;
         return id ? "s" + id + ":" + msg.role : "i" + index;
     }
-    // Identifies the turn a collapsed row is currently anchored at. Straight from
-    // the engine: WHICH member the row renders at is buildChatDisplayList's
-    // decision, and re-deriving it here as "the last member" made this disagree
-    // with the engine the moment the anchor moved to the run's FIRST pass. "" when
-    // that turn has no id yet, which reads as "cannot tell" and simply skips the
-    // moved-row check.
-    function indexGroupAnchorId(group) {
-        return group.anchorId || "";
-    }
     // One implementation, shared with agent.vue (engine/scroll_anchor.ts).
     // rawFallback, unlike there: this view REBUILDS the list, and the teardown
     // clamps scrollTop to 0, so when the anchored row cannot be found again the
@@ -5772,26 +5043,10 @@ import {
     }
 
     function renderMessages() {
-        // Before the early returns below: a cleared history and an opened settings
-        // panel both take the row (and its Stop) off screen while the confirm this
-        // opened is still sitting on top of the widget.
-        syncStopIndexModal();
         // The engine's notify (this function) is also how a change of
         // state.reconnecting / state.signInNeeded reaches the view.
         syncChatStatus();
         syncHistoryLoading();
-        // A file left the live keys = its run just ended, so its record has a verdict:
-        // read it again (agent.vue watches the same edge). The keys hold each file's path
-        // and its bare name; the name is dropped where the path is there too.
-        var _lk = session.getLiveIndexState().keys || {};
-        var _was = CS._lastLiveKeys || {};
-        CS._lastLiveKeys = _lk;
-        if (_was !== _lk && CS._lastLiveKeysOf === S.projectId) {
-            var _left = Object.keys(_was).filter(function (k) { return !_lk[k]; });
-            _left = _left.filter(function (k) { return !_left.some(function (p) { return p.slice(-k.length - 1) === "/" + k; }); });
-            if (_left.length) void recheckIndexRuns(_left);
-        }
-        CS._lastLiveKeysOf = S.projectId;
         if (!CS.messagesBox) return;
         if (CS.chatSettingsOpen) return; // the settings panel occupies the messages area
         var anchor = captureScrollAnchor();
@@ -5805,138 +5060,16 @@ import {
         // used it. Mirrored in agent.vue.
         CS.messagesBox.appendChild(buildGreetingEl());
 
-        if (!CS.messages.length) {
+        if (!CS.messages.length && CS.loadingHistory && !CS.loadingOlderHistory) {
             // Initial load: show "Fetching history..." instead of the greeting.
-            if (CS.loadingHistory && !CS.loadingOlderHistory) {
-                CS.messagesBox.appendChild(historyInitialEl());
-                // Every exit that leaves a list on screen has to put the reader
-                // back: this branch rebuilt the box just as thoroughly as the main
-                // one did, and the teardown above clamped scrollTop to 0. An empty
-                // surface conversation is not an empty SCREEN — a chat that is all
-                // background indexing renders one stub row per file, which
-                // overflows easily.
-                restoreScrollAnchor(anchor);
-                return;
-            }
-            // run:: stub rows render even with no messages (a returning user's
-            // indexed files) — agent.vue paints the same rows, so the two
-            // clients must match.
-            var emptyStubEls = [];
-            try {
-                var emptyEntries = windowedEntries([]);
-                for (var ge = 0; ge < emptyEntries.length; ge++) {
-                    if (emptyEntries[ge].kind !== "indexing") continue;
-                    var sg = emptyEntries[ge].group;
-                    var stubEl = buildIndexGroupEl(sg, !!CS.indexGroupsOpen[sg.key]);
-                    // Keyed exactly as the main path keys a group row. These are
-                    // the ONLY rows on screen in this branch, so without the
-                    // attributes the anchor has nothing to hold and the reader is
-                    // dropped at the top of the file list on every re-render.
-                    stubEl.setAttribute("data-row-key", "g" + sg.runKey);
-                    stubEl.setAttribute("data-row-pos", indexGroupAnchorId(sg));
-                    stubEl.setAttribute("data-group-key", sg.key);
-                    emptyStubEls.push(stubEl);
-                }
-            } catch (e) { /* display-side best effort */ }
-            for (var gse = 0; gse < emptyStubEls.length; gse++) CS.messagesBox.appendChild(emptyStubEls[gse]);
-            // Same contract as the branch above and as the main exit below.
+            CS.messagesBox.appendChild(historyInitialEl());
+            // The teardown above clamped scrollTop to 0: every exit puts the reader back.
             restoreScrollAnchor(anchor);
             return;
         }
-        // Rows, not raw messages: a file's many background-indexing turns collapse
-        // into one status row. An expanded row's own turns are emitted as ordinary
-        // message rows right after it, so buildMessageEl stays the single source.
-        var rows = windowedEntries(CS.messages);
-        // Mint-on-observe (mirror of agent.vue's recordChatIndexVerdicts tail):
-        // a loaded REAL row proving a run deterministically over — single-pass
-        // settled clean, or a done:: marker — while its run:: record still says
-        // 'working' means no client ever observed the settle (tab closed
-        // mid-run, or a pre-flip record). Flip it once per path.
-        try {
-            if (indexReader().loaded) {
-                var moSeen = S._mintObserved || (S._mintObserved = {});
-                for (var moi = 0; moi < rows.length; moi++) {
-                    var moe = rows[moi];
-                    if (moe.kind !== "indexing" || moe.group.stub) continue;
-                    var mog = moe.group;
-                    if (!mog.path || !mog.finished || mog.status !== "done" || mog.resolving) continue;
-                    if (!(mog.driver === "single" || indexReader().done[mog.path])) continue;
-                    // Existing-but-unobserved 'working' AND missing-entirely
-                    // (LEGACY run, pre-run::) both mint: same deterministic
-                    // authority as the done:: marker, and the create is what
-                    // moves a legacy run onto the fast path (agent.vue same).
-                    var morec = indexReader().runs[mog.path];
-                    // No record among those read so far is not "no record".
-                    if (!morec && !indexReadWhole()) continue;
-                    if ((!morec || morec.status === "working") && !moSeen[mog.path]) {
-                        moSeen[mog.path] = true;
-                        var moFirst = mog.members && mog.members[0] && mog.members[0].msg && mog.members[0].msg._ts;
-                        var moLast = mog.members && mog.members.length &&
-                            mog.members[mog.members.length - 1].msg && mog.members[mog.members.length - 1].msg._ts;
-                        var moPatch = { status: "done", finished: typeof moLast === "number" ? moLast : Date.now() };
-                        if (typeof moFirst === "number") moPatch.started = moFirst;
-                        if (mog.name) moPatch.filename = mog.name;
-                        // `platform` is not optional (agent.vue same): a record minted
-                        // without it is shown in BOTH chats, so a run finished under one
-                        // model painted a green "Indexed" row into the other's.
-                        if (isAiPlatform(S.aiPlatform)) moPatch.platform = S.aiPlatform;
-                        upsertIndexRunRecordDb(S.projectId, mog.path, moPatch).catch(function () { /* logged; the next sweep writes it again */ });
-                        // And what was read, for the next render (agent.vue same).
-                        indexReader().note(mog.path, { status: "done" });
-                    }
-                }
-            }
-        } catch (e) { /* best-effort */ }
-        rows.forEach(function (row) {
-            if (row.kind === "indexing") {
-                var isOpen = !!CS.indexGroupsOpen[row.group.key];
-                var groupEl = buildIndexGroupEl(row.group, isOpen);
-                // The group's own key: it survives passes joining the group and
-                // the row relocating to the file's newest turn. data-row-pos says
-                // WHICH turn it is currently anchored at, so the scroll anchor can
-                // tell that the row moved rather than dutifully following it (see
-                // captureScrollAnchor). It is the newest member's server id, not
-                // its array index, because a prepend renumbers indices without
-                // moving anything.
-                groupEl.setAttribute("data-row-key", "g" + row.group.runKey);
-                groupEl.setAttribute("data-row-pos", indexGroupAnchorId(row.group));
-                groupEl.setAttribute("data-group-key", row.group.key);
-                CS.messagesBox.appendChild(groupEl);
-                if (!isOpen) return;
-                // visibleMembers, not members: a CONTINUE pass's request bubble only
-                // repeats the row's own header, and the running placeholder is
-                // superseded by the group's own loader below. members stays the full
-                // list for every count/status/cancel/anchor decision.
-                row.group.visibleMembers.forEach(function (member) {
-                    var pass = buildMessageEl(member.msg, member.index);
-                    pass.classList.add("bq-index-pass");
-                    pass.setAttribute("data-row-key", rowAnchorKey(member.msg, member.index));
-                    CS.messageEls[member.index] = pass;
-                    CS.messagesBox.appendChild(pass);
-                });
-                // Still working, or we cannot confirm otherwise. Carries NO
-                // data-row-key: the scroll anchor picks its target by that attribute
-                // and a keyed element with no data-row-pos would be preferred over the
-                // real rows. aria-hidden because the state is already on the row head.
-                //
-                // NOT while resolving, for the same reason the head refuses to spin
-                // there: an animated rail under an open row is the "work is happening
-                // here" signal, and this state exists to withhold exactly that claim.
-                // It also has nothing to point at — the passes a 'history' wait is
-                // missing are EARLIER ones, which arrive above the row, not below it.
-                //
-                // Cancelled is tested here for the same reason indexGroupIcon tests it
-                // first: a stop is final whatever else is true. The engine does already
-                // force `finished` on a cancelled run, so this can never fire — but the
-                // head does not lean on that and neither should the tail, which is the
-                // whole point of the two being one claim made twice.
-                if (!row.group.finished && !row.group.resolving && row.group.status !== "cancelled") {
-                    CS.messagesBox.appendChild(h("div", {
-                        class: "bq-index-pass bq-index-tail", "aria-hidden": "true",
-                    }, h("span", { class: "bq-loader" })));
-                }
-                return;
-            }
+        // The conversation without its indexing passes, and the upload lines between.
+        conversationRows().forEach(function (row) {
+            if (row.kind === "upload") { CS.messagesBox.appendChild(buildUploadEl(row.upload)); return; }
             var el = buildMessageEl(row.msg, row.index);
             el.setAttribute("data-row-key", rowAnchorKey(row.msg, row.index));
             CS.messageEls[row.index] = el;
@@ -5971,8 +5104,7 @@ import {
     function refreshMessageBubble(idx) {
         if (idx < 0 || idx >= CS.messages.length) return;
         var oldEl = CS.messageEls[idx];
-        // No node means the message is folded into a collapsed indexing row; its
-        // text is not on screen, so there is nothing to patch.
+        // An indexing pass is not drawn, so there is nothing to patch.
         if (!oldEl || !oldEl.parentNode) return;
         // Bracketed, like renderMessages: this swaps ONE bubble for a taller or
         // shorter one, and when that bubble is above the viewport (a chip
@@ -5982,7 +5114,6 @@ import {
         markOwnScroll();
         chatScrollAnchor.preserve(function () {
             var newEl = buildMessageEl(CS.messages[idx], idx);
-            if (oldEl.classList.contains("bq-index-pass")) newEl.classList.add("bq-index-pass");
             oldEl.parentNode.replaceChild(newEl, oldEl);
             CS.messageEls[idx] = newEl;
             // INSIDE the bracket, for the same reason as renderMessages: preserve()
@@ -6029,7 +5160,7 @@ import {
         var draft = same && CS.inputEl ? CS.inputEl.value : "";
         CS.openedFor = openedFor;
         if (!same) {
-            CS.returnTo = null; CS.indexGroupsOpen = {};
+            CS.returnTo = null; CS.uploadsOpen = {};
             CS.attachments = []; CS.uploadingAttachments = false;
         }
         CS.messages = []; CS.messageEls = []; CS.sending = false; CS.typing = false; CS.typingAbort = true;
@@ -6171,10 +5302,10 @@ import {
             var chatStatus = h("div", { class: "bq-chat-status", role: "status", "aria-live": "polite" });
             chatStatus.hidden = true;
             CS.chatStatusEl = chatStatus;
-            // "Fetching history" / "Loading indexing history", see syncHistoryLoading.
+            // "Fetching history", see syncHistoryLoading.
             CS.historyLoadingEl = h("div", { class: "bq-history-loading", role: "status", "aria-hidden": "true" },
                 h("div", { class: "bq-history-loading-inner" },
-                    h("span", { class: "bq-history-loading-icon", "aria-hidden": "true", html: INDEX_ICON_ACTIVE }),
+                    h("span", { class: "bq-history-loading-icon", "aria-hidden": "true", html: FETCH_ICON }),
                     h("span", { class: "bq-history-loading-text" })));
             chatArea = h("div", { class: "bq-chat" }, CS.historyLoadingEl, box, chatStatus, composer);
             CS.chatEl = chatArea; CS.composerEl = composer;
@@ -6189,9 +5320,8 @@ import {
         });
 
         if (S.aiPlatform === "none") return;
-        // Durable index markers, in parallel with the history fetch: run::
-        // stubs let indexing rows paint before any bg history arrives.
-        var markers = openIndexRows();
+        // The upload lines, in parallel with the history fetch.
+        void loadChatUploads();
         // load markdown renderer, then show history
         loadMarked().then(function () {
             renderMessages();
@@ -6236,11 +5366,6 @@ import {
             return session.loadHistory(false, CS.gateRefreshToken);
         }).then(function () {
             schedulePendingPoll();
-            // The first page drops the steps loaded per row: load them again for the rows
-            // that are still open.
-            return markers;
-        }).then(function () {
-            if (CS.openedFor === openedFor) Object.keys(CS.indexGroupsOpen).forEach(fillOpenedRow);
         });
     }
 

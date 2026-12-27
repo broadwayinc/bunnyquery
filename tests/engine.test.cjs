@@ -190,6 +190,40 @@ function lists(n, size) {
         return { list: items.slice(s, e), endOfList: e >= n, startKey: e >= n ? 'end' : { i: e } };
     };
 }
+// ---------------------------------------------------------------- uploads in the chat, status and Stop on the Files page (2026-12-27)
+test('an upload stands before the question it was sent with, by the server\'s clock, and only in its own chat', () => {
+    const q = (at, more) => ({ role: 'user', content: 'q', _ts: at, ...more }), up = (id, at, platform = 'claude') => ({ id, at, platform, files: [{ path: 'a/' + id, name: id }] });
+    const line = (r) => r.map((x) => x.kind === 'upload' ? x.upload.id : x.index).join();
+    const ms = [q(100), { role: 'assistant', _ts: 900, content: 'a' }, q(200, { isBackgroundTask: true }), q(1000)];
+    eq(line(E.chatRows(ms, [up('old', 50), up('mid', 500), up('gpt', 500, 'openai'), up('new', 2000)], { platform: 'claude', whole: true })), 'old,0,1,mid,3,new');
+    eq(line(E.chatRows(ms, [up('old', 50), up('mid', 500)], { platform: 'claude', whole: false })), '0,1,mid,3');   // waits for its page
+    eq(line(E.chatRows([], [up('old', 50), up('mid', 500)], { platform: 'claude', whole: true, clearedAt: 100 })), 'mid');
+    const many = E.newChatUpload(Array.from({ length: 1201 }, (_, i) => ({ path: 'f/' + i, name: String(i) })), now, 'claude'), recs = E.chatUploadRecords(many, 'u-1');
+    eq(recs.length, 3); eq(new Set(recs.map((r) => r.unique_id)).size, 3);
+    const back = E.chatUploadsOf(recs.reverse().map((r) => ({ ...r, uploaded: r.data.written - HOUR }))); // this device's clock is an hour ahead
+    eq(back.length, 1); eq(back[0].files.map((f) => f.name), many.files.map((f) => f.name)); eq(back[0].at, now - HOUR);
+    eq(E.chatUploadLabel(back[0]), '1201 files uploaded');
+});
+test('a file waiting in the queue is not called indexing, and one between two steps not queued', () => {
+    const live = (o) => ({ keys: {}, running: {}, checked: true, runningChecked: true, at: 1, ...o }), is = (l, own) => E.isFileQueued('s', 'd/a.pdf', l, own);
+    eq(is(live({ keys: { 'd/a.pdf': true } })), true); eq(is(live({ keys: { 'd/a.pdf': true }, running: { 'd/a.pdf': true } })), false);
+    eq(is(live({ keys: { 'd/a.pdf': true } })), false);                      // seen running: its next step waits
+    eq(is(live({})), false); eq(is(live({ keys: { 'd/a.pdf': true } })), true); // left the queue, sent again
+    eq(is(live({}), true), false); eq(is(live({ checked: false }), true), true); eq(is(live({ checked: false, runningChecked: false }), true), false);
+});
+test('Stop cancels every step of that file, the one queued meanwhile too, and no other file', async () => {
+    const row = (id, n) => ({ id, compact: true, request_text: 'A new file has just been uploaded\n- name: ' + n + '\n- storage path: d/' + n });
+    const q = { pending: [row('p1', 'a.pdf'), row('p2', 'b.pdf')], running: [row('r1', 'a.pdf')] }, cancelled = [], patches = [];
+    E.configureChatEngine({
+        forwardRequest: async () => ({}), mcpBaseUrl: 'https://m', upsertIndexRunRecord: (p) => { patches.push([p.storagePath, p.patch.status]); },
+        forwardRequestHistory: async (p) => ({ list: q[p.status].slice(), endOfList: true }),
+    });
+    const host = new Proxy({ getIdentity: () => ({ projectId: 's', owner: 'o', userId: 'u', platform: 'claude' }), isViewMounted: () => false,
+        cancelRequest: async (p) => { cancelled.push(p.id); for (const k in q) q[k] = q[k].filter((x) => x.id !== p.id); if (p.id === 'r1') q.pending.push(row('next', 'a.pdf')); return { removed: true }; } }, { get: (t, k) => k in t ? t[k] : () => { } });
+    const s = new E.ChatSession(host), who = { projectId: 's', owner: 'o', userId: 'u', platform: 'claude' };
+    eq(await s.stopIndexing(who, 'd/a.pdf'), ['d/a.pdf']); eq(cancelled.sort(), ['next', 'p1', 'r1']); eq(patches, [['d/a.pdf', 'cancelled']]);
+    eq(await s.stopIndexing(who), ['d/b.pdf']); eq(q, { pending: [], running: [] });
+});
 test('text that stops growing is not called writing; new text is again', () => {
     const say = (text, t) => E.noteChatActivity('w1', { text, writing: true, toolCalls: [] }, t), at = (t) => E.chatActivityLine({ _serverItemId: 'w1' }, t, 'en');
     say('This will take a while.', 1000); eq(at(2000), 'Writing the answer'); eq(at(5000), 'Working on it'); eq(at(9000), 'Going through your data');

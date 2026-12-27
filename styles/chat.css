@@ -50,7 +50,7 @@
    adds no specificity: this weighs exactly as much as `.bq-bubble` above, and a
    page's own `.bq-bubble` or `.is-assistant .bq-bubble` rule still wins over it.
    Errors, cancelled turns and indexing passes keep their box. */
-:where(.bq-message.is-assistant:not(.is-error, .is-cancelled, .bq-index-pass, .is-pending-older)) .bq-bubble {
+:where(.bq-message.is-assistant:not(.is-error, .is-cancelled, .is-pending-older)) .bq-bubble {
     padding: 0;
     border: 0;
     box-shadow: none;
@@ -62,7 +62,7 @@
 /* A user's message is its tint alone, no grey edge. Transparent and not removed, so the
    size stays; in :where() like the rule above, so a page's own border wins, and the
    queued, cancelled and error colours below do too. */
-:where(.bq-message.is-user:not(.bq-index-pass)) .bq-bubble { border-color: transparent; }
+:where(.bq-message.is-user) .bq-bubble { border-color: transparent; }
 /* User asks in the accent tint. --bq-main-bg is the widget's own token; the
    admin bridges it to --bq-pink-bg. */
 .bq-message.is-user .bq-bubble {
@@ -70,7 +70,7 @@
 }
 /* The corner nearest the user is the pointed one, and a long question never runs the
    whole width. */
-:where(.bq-message.is-user:not(.bq-index-pass)) .bq-bubble {
+:where(.bq-message.is-user) .bq-bubble {
     max-width: 85%;
     border-radius: 10px 10px 2px 10px;
 }
@@ -128,7 +128,7 @@
    to its initial value, and no box is made at all. While it is set, the picture is
    the background of the top padding, and the copy `content` draws (in the
    picture's own size) lies below that padding and is clipped away. */
-.bq-message.is-assistant:not(.is-error):not(.is-cancelled):not(.bq-index-pass) .bq-bubble::before {
+.bq-message.is-assistant:not(.is-error):not(.is-cancelled) .bq-bubble::before {
     content: var(--bq-bubble-face);
     display: block;
     box-sizing: content-box;
@@ -147,7 +147,7 @@
    long sentence wraps inside its own column with the x still beside it, and a
    refused cancel (.bq-cancel-error) gets a line of its own. A recovery read has no
    sentence and shows the dot alone. */
-:where(.bq-message.is-assistant:not(.is-error, .is-cancelled, .bq-index-pass)) .bq-bubble:has(> .bq-loader),
+:where(.bq-message.is-assistant:not(.is-error, .is-cancelled)) .bq-bubble:has(> .bq-loader),
 .bq-working {
     display: grid;
     grid-template-columns: 0.55rem minmax(0, auto) auto;
@@ -157,7 +157,7 @@
     color: var(--bq-muted);
     font-size: 0.92rem;
 }
-:where(.bq-message.is-assistant:not(.is-error, .is-cancelled, .bq-index-pass)) .bq-bubble:has(> .bq-loader)::before {
+:where(.bq-message.is-assistant:not(.is-error, .is-cancelled)) .bq-bubble:has(> .bq-loader)::before {
     grid-column: 1 / -1;
     order: -2;
 }
@@ -191,7 +191,7 @@
 }
 /* A waiting reply's loader is the dot of its row (above), not a dot trail. The
    trail stays for a message being submitted and for indexing passes. */
-:where(.bq-message.is-assistant:not(.is-error, .is-cancelled, .bq-index-pass)) .bq-bubble > .bq-loader,
+:where(.bq-message.is-assistant:not(.is-error, .is-cancelled)) .bq-bubble > .bq-loader,
 .bq-working > .bq-loader {
     display: block;
     order: -1;
@@ -201,8 +201,8 @@
     background: var(--bq-main);
     animation: bq-pulse 1.1s ease-in-out infinite;
 }
-:where(.bq-message.is-assistant:not(.is-error, .is-cancelled, .bq-index-pass)) .bq-bubble > .bq-loader::before,
-:where(.bq-message.is-assistant:not(.is-error, .is-cancelled, .bq-index-pass)) .bq-bubble > .bq-loader::after,
+:where(.bq-message.is-assistant:not(.is-error, .is-cancelled)) .bq-bubble > .bq-loader::before,
+:where(.bq-message.is-assistant:not(.is-error, .is-cancelled)) .bq-bubble > .bq-loader::after,
 .bq-working > .bq-loader::before,
 .bq-working > .bq-loader::after { display: none; }
 @keyframes bq-pulse { 50% { opacity: 0.2; } }
@@ -421,274 +421,14 @@
 }
 .bq-stream-recover-btn:hover { background: rgba(127, 127, 127, 0.12); }
 .bq-bubble.is-stream-failed .bq-stream-recover-btn { border-color: var(--bq-warning-border); color: var(--bq-warning); }
-
-/* ---- collapsed background-indexing group ---------------------------------*/
-/* One file's many indexing passes (first pass + every CONTINUE pass, each with
-   a request AND a response bubble) render as a single status row instead of
-   filling the conversation with the same turn over and over. The row is a full
-   width strip rather than a bubble: it is chat CHROME, not something anyone
-   said. See engine/indexing_groups.ts for the grouping itself. */
-.bq-index-group {
-    display: block;
-    margin-bottom: 0.5rem;
-    border: 1px solid var(--bq-line);
-    border-radius: 8px;
-    background: rgba(127, 127, 127, 0.05);
-}
-/* Three states, three colours, and the row is readable at a glance without
-   opening it:
-     yellow  working on it now      (.is-active)
-     green   indexed, confirmed     (.is-indexed)
-     yellow  indexed with pages missing, icon still (.is-incomplete)
-     grey    not known yet          (.is-resolving, and the base look)
-   Grey is the DEFAULT rather than a colour of its own, so anything that has not
-   earned green or yellow reads as "no claim" — which is also what a cancelled
-   row should look like, and what an unrecognised future state would fall back
-   to. Red stays reserved for a failure. */
-.bq-index-group.is-active { border-color: var(--bq-warning-border); background: var(--bq-warning-bg); }
-.bq-index-group.is-indexed { border-color: var(--bq-success-border); background: var(--bq-success-bg); }
-.bq-index-group.is-incomplete { border-color: var(--bq-warning-border); background: var(--bq-warning-bg); }
-.bq-index-group.is-error { border-color: var(--bq-danger); background: var(--bq-danger-bg); }
-
-.bq-index-head {
-    display: flex;
-    align-items: center;
-    gap: 0.5rem;
-    width: 100%;
-    padding: 0.55rem 0.8rem;
-    border: 0;
-    border-radius: 7px;
-    box-shadow: none;
-    background: transparent;
-    color: var(--bq-muted);
-    font: inherit;
-    font-size: 0.78rem;
-    line-height: 1.35;
-    text-align: left;
-    cursor: pointer;
-    min-height: 0;
-}
-.bq-index-head:hover { background: rgba(127, 127, 127, 0.08); color: var(--bq-muted); }
-.bq-index-group.is-active .bq-index-head { color: var(--bq-warning); }
-.bq-index-group.is-indexed .bq-index-head { color: var(--bq-success); }
-.bq-index-group.is-incomplete .bq-index-head { color: var(--bq-warning); }
-.bq-index-group.is-error .bq-index-head { color: var(--bq-danger); }
-/* Stated rather than inherited: a waiting row keeping the muted default is a
-   DECISION (it is not claiming a state), not an oversight, and writing it here
-   means adding a colour to the base rule cannot silently give it one. */
-.bq-index-group.is-resolving .bq-index-head { color: var(--bq-muted); }
-
-/* Status glyph. The active one is a circular-arrow SVG the consumer inlines
-   (never an icon font: agent.vue's Material Symbols build gates glyphs behind
-   an icon_names allowlist, which a shared stylesheet cannot reach). */
-.bq-index-icon {
-    flex: 0 0 auto;
-    width: 0.95rem;
-    height: 0.95rem;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-}
-.bq-index-icon svg { width: 100%; height: 100%; display: block; }
-.bq-index-group.is-active .bq-index-icon svg { animation: bq-index-spin 1.1s linear infinite; }
 @keyframes bq-index-spin { to { transform: rotate(360deg); } }
-/* Waiting to find out (a run whose earlier passes are still being paged in, a
-   file whose queue state has not been answered). Deliberately NOT the active
-   look: no warning colour and no spin, because a spinning glyph on a chat row is
-   read as "this file is being worked on right now" and that is the one thing this
-   state does not know. A slow fade says "pending" without claiming progress. */
-.bq-index-group.is-resolving .bq-index-icon svg { animation: bq-index-fade 1.6s ease-in-out infinite; }
-@keyframes bq-index-fade { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
-/* Expand-triggered history fetch: spinning arrows in the row head while the
-   run's passes are being paged in. A SEPARATE element from the status icon on
-   purpose — the row keeps its verdict (green check, grey clock) and this only
-   says "fetching more detail about it", whatever that verdict is. */
-.bq-index-fetch {
-    width: 0.85rem;
-    height: 0.85rem;
-    flex: none;
-    margin-left: 0.35rem;
-    color: var(--bq-muted);
-    display: inline-flex;
-}
-.bq-index-fetch svg { width: 100%; height: 100%; display: block; animation: bq-index-spin 1.1s linear infinite; }
-/* The in-row loading note under an OPEN row while its passes stream in. */
-.bq-index-note .bq-loader { margin-left: 0.15rem; }
-@media (prefers-reduced-motion: reduce) {
-    .bq-index-fetch svg { animation-duration: 3s; }
-}
-@media (prefers-reduced-motion: reduce) {
-    .bq-index-group.is-active .bq-index-icon svg { animation-duration: 3s; }
-    /* A fade has no end state to settle on, so it stops rather than slows. */
-    .bq-index-group.is-resolving .bq-index-icon svg { animation: none; opacity: 0.7; }
-}
-
-.bq-index-label {
-    flex: 1 1 auto;
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-}
-.bq-index-label .bq-link-button { max-width: 100%; font-size: inherit; }
-/* The label runs through the same markdown renderer as a bubble, which wraps it
-   in a block <p>. Inline it so the row stays one line high. */
-.bq-index-label .bq-md,
-.bq-index-label .bq-md p { display: inline; margin: 0; }
-/* A row whose file name is a fitted chip (renderInlineLinkHtml fitLabel) lays
-   the label out as a flex line instead: the verb keeps its width and the chip
-   takes whatever is left, so the name shows in full when the row has room and is
-   cut to the row (stem ellipsis, end of the name and extension kept) only when it
-   does not. The counts and the Stop button are siblings of .bq-index-label and
-   never shrink, so a narrow screen cuts the name, not them. A label with no chip
-   (a file without a stored path) keeps the inline layout and the label's own
-   ellipsis above. */
-.bq-index-label .bq-md:has(.bq-link-fit),
-.bq-index-label .bq-md:has(.bq-link-fit) > p {
-    display: flex;
-    align-items: baseline;
-    min-width: 0;
-    column-gap: 0.35em;
-    /* The bubble's break-anywhere wrapping would let the verb ("Indexed") give
-       up its width a letter at a time before the name shrinks. Only the name's
-       stem may give way. */
-    white-space: nowrap;
-    overflow-wrap: normal;
-    word-break: normal;
-}
-.bq-index-label .bq-md:has(.bq-link-fit) > p { flex: 1 1 auto; }
-/* Passes LOADED, never a server-side total: history pages newest-first, so any
-   total derived from what is on screen is a lower bound. */
-.bq-index-count { flex: 0 0 auto; opacity: 0.75; font-size: 0.72rem; }
-/* A linked copy's line ("Same content as A.docx: linked in 0.7 s, no AI used") holds
-   a file name of any length. At a fixed width it squeezed the row's own file name
-   into a thin column, so this one gives way first (the huge shrink factor: the name
-   loses not even a fraction of a pixel, which would already cut "a.pdf" to "a.p..."): cut to the row with an ellipsis,
-   never below a fifth of it. The whole sentence is in its title. */
-.bq-index-count.is-linked {
-    flex: 0 1000000 auto;
-    min-width: min(20%, 12rem);
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-}
-/* Stop indexing. Only ever rendered while a file has a queued/running pass, so
-   it never competes with the row's normal (collapsed, finished) look. Sized off
-   the row's own font so it stays a thin strip, not a chat action button. */
-.bq-index-cancel {
-    flex: 0 0 auto;
-    padding: 0.1rem 0.4rem;
-    min-height: 0;
-    border: 1px solid currentColor;
-    border-radius: 4px;
-    background: transparent;
-    color: inherit;
-    font: inherit;
-    font-size: 0.68rem;
-    line-height: 1.3;
-    letter-spacing: 0.02em;
-    cursor: pointer;
-    box-shadow: none;
-    opacity: 0.8;
-}
-.bq-index-cancel:hover:not(.is-disabled) { background: var(--bq-warning-bg); color: var(--bq-warning); opacity: 1; }
-.bq-index-cancel.is-disabled { opacity: 0.45; cursor: default; pointer-events: none; }
-.bq-index-chevron {
-    flex: 0 0 auto;
-    font-size: 0.62rem;
-    opacity: 0.7;
-    transition: transform 0.15s ease;
-}
-.bq-index-group.is-open .bq-index-chevron { transform: rotate(90deg); }
-
-/* Expanded: the file's own turns, in order, rendered as ordinary messages
-   directly under the row they collapsed into (they are scattered through the
-   conversation otherwise). Rendered as SIBLINGS of the row, not children, so
-   both consumers keep exactly one copy of the message-bubble markup. */
-.bq-index-group.is-open { margin-bottom: 0.35rem; }
-.bq-message.bq-index-pass {
-    margin-bottom: 0.3rem;
-    margin-left: 0.7rem;
-    padding-left: 0.7rem;
-    border-left: 2px solid var(--bq-line);
-}
-.bq-message.bq-index-pass .bq-bubble { font-size: 0.85rem; padding: 0.55rem 0.8rem; }
-/* Passes inside a collapsed indexing row: requests on plain paper, responses in the success tint. The
-   state tints stay on top of this — error/cancelled danger and the queued
-   warning are excluded here so those rules keep winning. */
-.bq-message.bq-index-pass.is-user:not(.is-cancelled):not(.is-pending-older) .bq-bubble {
-    background: var(--bq-paper);
-}
-.bq-message.bq-index-pass.is-assistant:not(.is-error):not(.is-cancelled) .bq-bubble {
-    background: var(--bq-success-bg);
-    border-color: var(--bq-success-border);
-}
-/* Close the run: the next ordinary message needs its normal breathing room.
-   NOT scoped to .bq-message: the trailing loader below is a run member too, and
-   requiring .bq-message would silently drop the gap whenever it is the last one. */
-.bq-index-pass + :not(.bq-index-pass) { margin-top: 0.9rem; }
-/* and so does an ordinary message right after a run of collapsed rows */
-.bq-index-group + .bq-message:not(.bq-index-pass) { margin-top: 1.25rem; }
-/* Trailing loader: an open row keeps a "still working" mark of its own for as long
-   as the file's indexing is not confirmed over. It sits on the same rail as the
-   passes so it reads as the run continuing rather than as a message of its own —
-   which is why the rail is repeated here instead of reusing the rule above, whose
-   selector requires .bq-message. */
-.bq-index-tail {
-    margin-bottom: 0.3rem;
-    margin-left: 0.7rem;
-    padding: 0.1rem 0 0.1rem 0.7rem;
-    border-left: 2px solid var(--bq-line);
-    font-size: 0.78rem;
-    color: var(--bq-muted);
-}
-/* An open row animates for as long as the file is indexing, which can be
-   minutes, and a message being submitted animates until the server has it.
+/* A message being submitted animates until the server has it.
    Readers who ask for less motion get the static dots. */
 @media (prefers-reduced-motion: reduce) {
-    .bq-index-tail .bq-loader::after,
     .bq-message.is-submitting .bq-loader::after { animation: none; content: '...'; }
 }
 /* The reply of a message that is still being submitted: nothing to wait for yet. */
 .bq-message.is-assistant.is-submitting { display: none; }
-.bq-index-note {
-    padding: 0 0.6rem 0.45rem;
-    font-size: 0.7rem;
-    font-style: italic;
-    color: var(--bq-muted);
-}
-/* A cancel that the server refused (the pass had already finished). */
-.bq-index-note.is-error { color: var(--bq-danger); }
-.bq-index-note.is-incomplete { color: var(--bq-warning); }
-/* Why a failed file failed (DRM, a damaged file...): plain, wraps long file names,
-   at most four lines on the row (the whole text is the line's tooltip). */
-.bq-index-reason {
-    font-style: normal;
-    overflow-wrap: anywhere;
-    display: -webkit-box;
-    -webkit-box-orient: vertical;
-    -webkit-line-clamp: 4;
-    line-clamp: 4;
-    overflow: hidden;
-    /* the clip runs at the padding edge: spacing below goes outside it, or the top of
-       a fifth line shows in the padding */
-    padding-bottom: 0;
-    margin-bottom: 0.45rem;
-}
-/* "Load more" inside an opened file row: the next page of that run's steps. */
-.bq-index-more {
-    display: inline-block;
-    margin: 0 0.6rem 0.45rem;
-    padding: 0.15rem 0.55rem;
-    font: inherit;
-    font-size: 0.7rem;
-    color: var(--bq-main);
-    background: transparent;
-    border: 1px solid currentColor;
-    border-radius: 999px;
-    cursor: pointer;
-}
-.bq-index-more:disabled { opacity: 0.5; cursor: default; }
 
 /* ---- in-bubble file / link anchors --------------------------------------*/
 .bq-file-download,
@@ -832,10 +572,6 @@
     white-space: nowrap;
     vertical-align: bottom;
 }
-/* A collapsed indexing row is a single line and its label is the indexed file's
-   own path, which is frequently an image. Never grow that row into a picture. */
-.bq-index-label .bq-md img.bq-img-preview,
-.bq-index-label [data-bq-img-loader] { display: none; }
 
 /* ---- rendered-markdown body ----------------------------------------------*/
 /* Overrides the bubble's `white-space: pre-wrap` since marked already produces
@@ -944,3 +680,69 @@
    next to one. :has() is safe here - every supported browser ships it, and a
    miss only means a redundant bullet. */
 .bq-md li:has(> input[type="checkbox"]:first-child) { list-style: none; }
+
+/* ---- files sent from the chat ------------------------------------------------
+   One line where they were sent ("3 files uploaded"), opening to their names. */
+.bq-uploads {
+    align-self: stretch;
+    margin-bottom: 0.5rem;
+    border: 1px solid var(--bq-line);
+    border-radius: 8px;
+    background: rgba(127, 127, 127, 0.05);
+    color: var(--bq-muted);
+    font-size: 0.78rem;
+    line-height: 1.35;
+}
+
+.bq-uploads .bq-uploads-head {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    width: 100%;
+    min-height: 0;
+    margin: 0;
+    padding: 0.55rem 0.8rem;
+    border: 0;
+    border-radius: 7px;
+    box-shadow: none;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+}
+
+.bq-uploads .bq-uploads-head:focus-visible {
+    outline: 2px solid var(--bq-ink);
+    outline-offset: -2px;
+}
+
+.bq-uploads-label {
+    flex: 1 1 auto;
+    min-width: 0;
+}
+
+.bq-uploads-chevron {
+    flex: 0 0 auto;
+    font-size: 0.62rem;
+    opacity: 0.7;
+    transition: transform 0.15s ease;
+}
+
+.bq-uploads.is-open .bq-uploads-chevron {
+    transform: rotate(90deg);
+}
+
+.bq-uploads-files {
+    max-height: 18rem;
+    margin: 0;
+    padding: 0.15rem 0.8rem 0.6rem;
+    overflow-y: auto;
+    list-style: none;
+}
+
+.bq-uploads-files li {
+    padding: 0.2rem 0;
+    overflow-wrap: anywhere;
+    color: var(--bq-ink);
+}

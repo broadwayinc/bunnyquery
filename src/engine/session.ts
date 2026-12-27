@@ -64,6 +64,7 @@ import { extractRetrievalNote, type RetrievalNote } from './retrieval_memory';
 import { retrievalNoteOfAnswer, answerUsedNoDataTool } from './citations';
 import { createInlineLinkRegex, pendingLinkStart, sanitizeAttachmentLinksForHistory } from './links';
 import { markImagePreviewStale } from './image_preview';
+import { listQueuedIndexPasses } from './index_steps';
 import { chatCacheKey, indexScopeKey, mapHistoryListToMessages, extractLastUserTextFromRequest, listedRequestText, isIndexingRequestText, parseIndexingRequestText, isTurnSubmitting, probeBgQueue, BG_PROBE_TTL_MS, fetchLiveIndexingKeys, getSplitChatHistory, shouldRescueInFlightMessage, adoptLocalAnswerIntoPage, adoptLiveTextIntoRunningRow } from './history';
 import { wallClockNow, requestIdTimeMs, messageTimeMs } from './time';
 import { parseAttachmentContent } from './attachment_parsers';
@@ -5484,6 +5485,56 @@ export class ChatSession {
 		});
 	}
 
+	/**
+	 * Stop indexing a file, or (no `storagePath`) every file in this user's queue. For a page
+	 * without a chat: it works from the queue itself, not from what a chat has loaded. What was
+	 * indexed so far is kept. Resolves with the paths that were stopped; rejects when nothing
+	 * could be stopped because the server could not be reached.
+	 */
+	async stopIndexing(ident: IndexQueueIdentity, storagePath?: string): Promise<string[]> {
+		var self = this;
+		var stopped: { [path: string]: true } = {};
+		var tried: { [id: string]: true } = {};
+		var failure: any = null;
+		// A pass that ends while it is being stopped may have queued the next one: look again.
+		for (var round = 0; round < 3; round++) {
+			var all = await listQueuedIndexPasses({ service: ident.projectId, owner: ident.owner, platform: ident.platform, userId: ident.userId });
+			var mine = all.filter(function (q) { return !!q.path && !tried[q.id] && (!storagePath || q.path === storagePath); });
+			if (!mine.length) break;
+			var next = 0;
+			var worker = async function () {
+				while (next < mine.length) {
+					var q = mine[next++];
+					tried[q.id] = true;
+					try {
+						await self.host.cancelRequest({
+							url: platformApiUrl(ident.platform), method: 'POST', id: q.id,
+							queue: bgIndexingQueueName(ident.userId, ident.projectId), service: ident.projectId, owner: ident.owner,
+						});
+						stopped[q.path] = true;
+						self._stopPoll(q.id);
+						self._closeItem(q.id);
+					} catch (err) { failure = err; }
+				}
+			};
+			await Promise.all([worker(), worker(), worker(), worker(), worker(), worker()]);
+		}
+		var paths = Object.keys(stopped);
+		if (!paths.length && failure) throw failure;
+		// This page's own list of what it sent, and the chain it would have carried on.
+		for (var i = this.bgTaskQueue.length - 1; i >= 0; i--) {
+			var e = this.bgTaskQueue[i];
+			if (e && e.projectId === ident.projectId && e.storagePath && stopped[e.storagePath]) this.bgTaskQueue.splice(i, 1);
+		}
+		this.noteBgQueueChanged();
+		for (var p = 0; p < paths.length; p++) {
+			this._forgetChain(ident.projectId, paths[p]);
+			this.releaseIndexRun(paths[p]);
+			await upsertIndexRunRecordSafe(ident.projectId, paths[p], { status: 'cancelled', finished: Date.now() });
+		}
+		return paths;
+	}
+
 	// --- typewriter -------------------------------------------------------
 	// Reveal `fullText` into a message bubble at a constant wall-clock RATE
 	// (chars/second) driven by requestAnimationFrame, rather than a fixed number
@@ -6475,8 +6526,10 @@ export class ChatSession {
 			}, g.fresh ? { maxAgeMs: 0 } : undefined).then(function (res) {
 				// A look past its deadline (or a newer one) applies nothing it read.
 				if (!req.alive()) { tell(null, true); return; }
-				var snap: IndexQueueSnapshot = { keys: {}, checked: !!res.checked, at: res.at };
+				var runningNow: { [fileKey: string]: true } = {};
+				var snap: IndexQueueSnapshot = { keys: {}, checked: !!res.checked, at: res.at, running: runningNow, runningChecked: !!res.runningChecked };
 				res.keys.forEach(function (fk: string) { snap.keys[fk] = true; });
+				res.running.forEach(function (fk: string) { runningNow[fk] = true; });
 				var cur = self.indexQueueSnapshot(g.ident.projectId);
 				if (!cur || cur.at <= snap.at) {
 					var next: { [pid: string]: IndexQueueSnapshot } = Object.assign({}, self.state.indexQueues || {});
@@ -8230,6 +8283,16 @@ export class ChatSession {
 			}
 			if (changed) self.host.notify();
 		}, function () { self._progressInflight = false; });
+	}
+
+	/** One file's page progress, read now, or null when it has none. For a page without a chat. */
+	async readPageProgress(projectId: string, storagePath: string): Promise<{ saved: number; total: number | null } | null> {
+		var read = chatEngineConfig().readIndexProgress;
+		if (typeof read !== 'function') return null;
+		var d: any = null;
+		try { d = await read(projectId, storagePath); } catch (e) { return null; }
+		if (!d || typeof d.pages_saved !== 'number') return null;
+		return { saved: d.pages_saved, total: typeof d.pages_total === 'number' && d.pages_total > 0 ? d.pages_total : null };
 	}
 
 	/** The page progress to show for a file's row, or null (see _refreshPageProgress). */
@@ -10072,6 +10135,8 @@ export class ChatSession {
 						return; // not indexed: the stored copy already is
 					}
 					urls.push({ name: member.relPath, url: url, storagePath: member.storagePath });
+					// For the chat's upload line. Not again when only its indexing is retried.
+					if (!isIndexRetry) (att._landed = att._landed || []).push({ path: member.storagePath, name: member.file.name });
 					if (att.kind !== 'folder') { att.uploadedUrl = url; att.storagePath = member.storagePath; }
 					var mime = mimeTypeOfFile(member.file, function (n) { return self.host.getMimeType(n); });
 					// Delete-then-repost: when the file already existed (Reindex or
