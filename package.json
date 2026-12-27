@@ -33,6 +33,7 @@
     "build": "tsup && node scripts/build-css.mjs",
     "build:css": "node scripts/build-css.mjs",
     "dev": "npx bns port=5173",
+    "prepublishOnly": "node scripts/check-package.mjs",
     "test": "node tests/engine.test.cjs",
     "test:all": "tests/all.sh"
   },
