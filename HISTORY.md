@@ -25,6 +25,14 @@ A few notes on how to read this:
 
 ---
 
+## Not published yet
+
+- **The progress line stays until the answer is finished.** When the model wrote a sentence first ("This will take a while,
+  let me check...") and then went on searching, the pulsing dot, what it is doing and the × were gone, and the sentence
+  looked like a finished answer. They now stay under the text until the turn is over (`.bq-working`). Engine:
+  `SseSnapshot.writing`; a turn that has written something and works on, or
+  brings no new text for 3 seconds, is no longer called "Writing the answer".
+
 ## 1.28.8 (2026-12-27)
 
 - **A question sent with a file stays in the chat history.** It went out on the indexing queue, which the history has left

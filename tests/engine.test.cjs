@@ -190,6 +190,12 @@ function lists(n, size) {
         return { list: items.slice(s, e), endOfList: e >= n, startKey: e >= n ? 'end' : { i: e } };
     };
 }
+test('text that stops growing is not called writing; new text is again', () => {
+    const say = (text, t) => E.noteChatActivity('w1', { text, writing: true, toolCalls: [] }, t), at = (t) => E.chatActivityLine({ _serverItemId: 'w1' }, t, 'en');
+    say('This will take a while.', 1000); eq(at(2000), 'Writing the answer'); eq(at(5000), 'Working on it'); eq(at(9000), 'Going through your data');
+    say('This will take a while. The total', 9500); eq(at(9600), 'Writing the answer');
+    E.noteChatActivity('w1', { text: 'This will take a while.', writing: false, toolCalls: [{ index: 1, name: 'searchText', type: 'mcp_tool_use', input: { query: 'a' } }] }, 10000); assert.match(at(10100), /^Searching/);
+});
 test('two reads of the same list at once both get all of it', async () => {
     const read = lists(95, 10), got = [[], [], []];
     const whole = await Promise.all(got.map((g) => E.readPages(read, (r) => { g.push(...r.list); })));

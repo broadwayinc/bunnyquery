@@ -1753,6 +1753,7 @@ Project description: """${serviceDescription}"""`;
     var error = null;
     var stopReason = null;
     var toolCalls = [];
+    var writing = false;
     var argBuf = {};
     var malformedFrames = 0;
     var malformedToolJson = 0;
@@ -1871,6 +1872,7 @@ Project description: """${serviceDescription}"""`;
         }
         var block = ev.content_block ? shallowClone(ev.content_block) : {};
         blocks.set(idx, { block, json: "", sawJson: false });
+        writing = block.type === "text";
         invalidate();
         if (block && typeof block.type === "string" && CLAUDE_TOOL_BLOCKS[block.type]) {
           var call = {
@@ -2005,6 +2007,7 @@ Project description: """${serviceDescription}"""`;
     }
     function handleOpenAI(type, ev) {
       if (type === "response.output_text.delta") {
+        writing = true;
         putPart(ev, str(ev.delta), false);
         invalidate();
         return;
@@ -2030,6 +2033,7 @@ Project description: """${serviceDescription}"""`;
       }
       if (type === "response.output_item.added") {
         var item = ev.item;
+        writing = !!item && item.type === "message";
         if (item && typeof item.type === "string" && OPENAI_TOOL_ITEMS[item.type]) {
           var oc = {
             index: numberOr(ev.output_index, toolCalls.length),
@@ -2140,6 +2144,7 @@ Project description: """${serviceDescription}"""`;
         var at = numberOr(ev.index, steps.size);
         steps.set(at, step);
         var t = str(step.type);
+        writing = t === "model_output";
         if (/_call$/.test(t)) {
           var call = { index: at, name: geminiToolName(step) || (t === "url_context_call" ? "web_fetch" : t === "google_search_call" ? "web_search" : t), type: t };
           if (step.server_name) call.serverName = step.server_name;
@@ -2402,6 +2407,7 @@ Project description: """${serviceDescription}"""`;
       return {
         provider,
         text: currentText(),
+        writing,
         thinkingText: currentThinking(),
         // Copied per call, not just per array: a call's input/done fill in after it
         // is first seen, and a snapshot already handed out must not change under
@@ -6246,6 +6252,7 @@ Project description: """${serviceDescription}"""`;
 
   // src/engine/activity.ts
   var CHAT_ACTIVITY_ROTATE_MS = 4e3;
+  var CHAT_ACTIVITY_TEXT_QUIET_MS = 3e3;
   var byItem = /* @__PURE__ */ new Map();
   var startByObj = /* @__PURE__ */ new WeakMap();
   var startById = /* @__PURE__ */ new Map();
@@ -6261,7 +6268,7 @@ Project description: """${serviceDescription}"""`;
   function stepOf(snap) {
     if (!snap) return { step: "thinking", count: 0 };
     var calls = Array.isArray(snap.toolCalls) ? snap.toolCalls : [];
-    if (typeof snap.text === "string" && /\S/.test(snap.text)) return { step: "writing", count: calls.length };
+    if (snap.writing && typeof snap.text === "string" && /\S/.test(snap.text)) return { step: "writing", count: calls.length };
     if (!calls.length) return { step: "thinking", count: 0 };
     var last = calls[calls.length - 1];
     if (last && !last.done) return { step: "tool", call: last, count: calls.length };
@@ -6272,12 +6279,21 @@ Project description: """${serviceDescription}"""`;
     var t = Date.now();
     var s = stepOf(snap);
     var key = s.step + ":" + s.count;
+    var length = s.step === "writing" && snap ? snap.text.length : 0;
     var prev = byItem.get(serverItemId);
     if (prev && prev.key === key) {
+      if (length > (prev.textLength || 0)) {
+        prev.textLength = length;
+        prev.grewAt = t;
+      }
       if (s.call && s.call.input !== void 0 && prev.input === void 0) prev.input = s.call.input;
       return;
     }
     var act = { step: s.step, since: t, key };
+    if (length) {
+      act.textLength = length;
+      act.grewAt = t;
+    }
     if (s.call) {
       act.tool = s.call.name;
       if (s.call.input !== void 0) act.input = s.call.input;
@@ -6322,6 +6338,7 @@ Project description: """${serviceDescription}"""`;
       thinking: ["Reading your question", "Thinking about where to look", "Planning the search", "Still thinking, this can take a moment", "Working out the best way to find it", "Getting ready to look through your data"],
       between: ["Looking at what it found", "Deciding what to check next", "Putting the pieces together", "Checking that it has what it needs", "Still working on it"],
       writing: ["Writing the answer"],
+      working_on: ["Working on it", "Going through your data", "Still working on it", "Checking the details"],
       still: "Still working on it",
       working: "Working"
     },
@@ -6329,6 +6346,7 @@ Project description: """${serviceDescription}"""`;
       thinking: ["\uC9C8\uBB38\uC744 \uC77D\uB294 \uC911", "\uC5B4\uB514\uB97C \uCC3E\uC544\uBCFC\uC9C0 \uC0DD\uAC01\uD558\uB294 \uC911", "\uAC80\uC0C9 \uBC29\uBC95\uC744 \uC815\uD558\uB294 \uC911", "\uC544\uC9C1 \uC0DD\uAC01\uD558\uB294 \uC911, \uC7A0\uC2DC\uB9CC \uAE30\uB2E4\uB824 \uC8FC\uC138\uC694", "\uAC00\uC7A5 \uC88B\uC740 \uBC29\uBC95\uC744 \uCC3E\uB294 \uC911", "\uB370\uC774\uD130\uB97C \uC0B4\uD3B4\uBCFC \uC900\uBE44\uB97C \uD558\uB294 \uC911"],
       between: ["\uCC3E\uC740 \uB0B4\uC6A9\uC744 \uC0B4\uD3B4\uBCF4\uB294 \uC911", "\uB2E4\uC74C\uC5D0 \uD655\uC778\uD560 \uAC83\uC744 \uC815\uD558\uB294 \uC911", "\uB0B4\uC6A9\uC744 \uC815\uB9AC\uD558\uB294 \uC911", "\uD544\uC694\uD55C \uB0B4\uC6A9\uC774 \uB2E4 \uC788\uB294\uC9C0 \uD655\uC778\uD558\uB294 \uC911", "\uC544\uC9C1 \uC791\uC5C5 \uC911"],
       writing: ["\uB2F5\uBCC0\uC744 \uC791\uC131\uD558\uB294 \uC911"],
+      working_on: ["\uC791\uC5C5\uD558\uB294 \uC911", "\uB370\uC774\uD130\uB97C \uC0B4\uD3B4\uBCF4\uB294 \uC911", "\uC544\uC9C1 \uC791\uC5C5 \uC911", "\uC790\uC138\uD55C \uB0B4\uC6A9\uC744 \uD655\uC778\uD558\uB294 \uC911"],
       still: "\uC544\uC9C1 \uC791\uC5C5 \uC911",
       working: "\uC791\uC5C5 \uC911"
     }
@@ -6423,7 +6441,10 @@ Project description: """${serviceDescription}"""`;
     var act = chatActivityOf(msg);
     if (!act || act.step === "thinking") return pick(T[L].thinking, t - start, 1);
     var elapsed = t - act.since;
-    if (act.step === "writing") return pick(T[L].writing, elapsed);
+    if (act.step === "writing") {
+      var quiet = t - (act.grewAt || act.since) - CHAT_ACTIVITY_TEXT_QUIET_MS;
+      return quiet < 0 ? pick(T[L].writing, elapsed) : pick(T[L].working_on, quiet);
+    }
     if (act.step === "between") return pick(T[L].between, elapsed);
     return pick(toolLines(act.tool || "", act.input, L), elapsed);
   }
@@ -19747,6 +19768,22 @@ Project description: """${serviceDescription}"""`;
       if (!activityTicker) activityTicker = setInterval(tickActivityLines, 1e3);
       return text;
     }
+    function appendStopWait(row, msg, idx) {
+      var waitDisabled = !session.canCancelPendingReply(msg);
+      var stopWaitBtn = h("button", {
+        class: "bq-cancel-wait-btn" + (waitDisabled ? " is-disabled" : ""),
+        type: "button",
+        title: "Stop waiting for this reply",
+        "aria-label": "Stop waiting for this reply",
+        html: "&times;"
+      });
+      if (!waitDisabled) stopWaitBtn.addEventListener("click", function(e) {
+        e.stopPropagation();
+        session.cancelPendingReply(msg, idx);
+      });
+      row.appendChild(stopWaitBtn);
+      if (msg._cancelError) row.appendChild(h("span", { class: "bq-cancel-error", text: msg._cancelError }));
+    }
     function buildMessageEl(msg, idx) {
       var cls = ["bq-message"];
       cls.push(msg.role === "user" ? "is-user" : "is-assistant");
@@ -19784,20 +19821,7 @@ Project description: """${serviceDescription}"""`;
           h("span", { class: "bq-loader" })
         );
         if (msg.role === "assistant" && !msg.isBackgroundTask && !streamRecoveryPhase(msg)) {
-          var waitDisabled = !session.canCancelPendingReply(msg);
-          var stopWaitBtn = h("button", {
-            class: "bq-cancel-wait-btn" + (waitDisabled ? " is-disabled" : ""),
-            type: "button",
-            title: "Stop waiting for this reply",
-            "aria-label": "Stop waiting for this reply",
-            html: "&times;"
-          });
-          if (!waitDisabled) stopWaitBtn.addEventListener("click", function(e) {
-            e.stopPropagation();
-            session.cancelPendingReply(msg, idx);
-          });
-          bubble.appendChild(stopWaitBtn);
-          if (msg._cancelError) bubble.appendChild(h("span", { class: "bq-cancel-error", text: msg._cancelError }));
+          appendStopWait(bubble, msg, idx);
         }
       } else if (streamRecoveryPhase(msg)) {
         var labels = streamRecoveryLabels(streamRecoveryPhase(msg));
@@ -19828,6 +19852,14 @@ Project description: """${serviceDescription}"""`;
         var md = h("div", { class: "bq-md", translate: "no", html: parseMsgPartsHtml(msg.content) });
         md.addEventListener("click", onBubbleLinkClick);
         bubble.appendChild(md);
+        var working = msg.role === "assistant" && msg.isPending && msg._streaming && !msg.isBackgroundTask;
+        if (working) {
+          var dot = h("span", { class: "bq-loader" });
+          dot.style.animationDelay = "-" + Date.now() % 1100 + "ms";
+          var row = h("div", { class: "bq-working" }, buildActivityText(msg), dot);
+          appendStopWait(row, msg, idx);
+          bubble.appendChild(row);
+        }
         var citeNote = retrievalNoteOfAnswer(msg);
         if (citeNote) {
           var citeHtml = citationChipsHtml(citeNote);
@@ -19855,7 +19887,7 @@ Project description: """${serviceDescription}"""`;
         else if (msg.isAwaitingIndexing) bubble.appendChild(h("span", { class: "bq-pending-note", text: "(Indexing files...)" }));
         else if (msg.isPendingQueued) bubble.appendChild(h("span", { class: "bq-pending-note", text: "(In queue)" }));
         if (msg.isCancelled) bubble.appendChild(h("span", { class: "bq-cancel-error", text: "(cancelled)" }));
-        if (msg._cancelError) bubble.appendChild(h("span", { class: "bq-cancel-error", text: msg._cancelError }));
+        if (msg._cancelError && !working) bubble.appendChild(h("span", { class: "bq-cancel-error", text: msg._cancelError }));
         if (msg._notSent && session.canRetryNotSent(msg)) {
           var retryBtn = h("button", { class: "bq-wrong-answer-btn bq-retry-send-btn", type: "button", text: "Retry" });
           retryBtn.addEventListener("click", function(e) {

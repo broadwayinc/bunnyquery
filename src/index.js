@@ -4575,6 +4575,18 @@ import {
         return text;
     }
 
+    // The × of a turn being answered, and what went wrong with the last click on it.
+    function appendStopWait(row, msg, idx) {
+        var waitDisabled = !session.canCancelPendingReply(msg);
+        var stopWaitBtn = h("button", {
+            class: "bq-cancel-wait-btn" + (waitDisabled ? " is-disabled" : ""),
+            type: "button", title: "Stop waiting for this reply", "aria-label": "Stop waiting for this reply", html: "&times;",
+        });
+        if (!waitDisabled) stopWaitBtn.addEventListener("click", function (e) { e.stopPropagation(); session.cancelPendingReply(msg, idx); });
+        row.appendChild(stopWaitBtn);
+        if (msg._cancelError) row.appendChild(h("span", { class: "bq-cancel-error", text: msg._cancelError }));
+    }
+
     function buildMessageEl(msg, idx) {
         var cls = ["bq-message"];
         cls.push(msg.role === "user" ? "is-user" : "is-assistant");
@@ -4654,14 +4666,7 @@ import {
             // by the engine and sent when the id arrives (canCancelPendingReply).
             // Disabled only while a cancel is out. Mirrored in agent.vue.
             if (msg.role === "assistant" && !msg.isBackgroundTask && !streamRecoveryPhase(msg)) {
-                var waitDisabled = !session.canCancelPendingReply(msg);
-                var stopWaitBtn = h("button", {
-                    class: "bq-cancel-wait-btn" + (waitDisabled ? " is-disabled" : ""),
-                    type: "button", title: "Stop waiting for this reply", "aria-label": "Stop waiting for this reply", html: "&times;",
-                });
-                if (!waitDisabled) stopWaitBtn.addEventListener("click", function (e) { e.stopPropagation(); session.cancelPendingReply(msg, idx); });
-                bubble.appendChild(stopWaitBtn);
-                if (msg._cancelError) bubble.appendChild(h("span", { class: "bq-cancel-error", text: msg._cancelError }));
+                appendStopWait(bubble, msg, idx);
             }
         } else if (streamRecoveryPhase(msg)) {
             // 'idle' (nobody has been sent for it) and 'failed' (somebody went and
@@ -4704,6 +4709,19 @@ import {
             var md = h("div", { class: "bq-md", translate: "no", html: parseMsgPartsHtml(msg.content) });
             md.addEventListener("click", onBubbleLinkClick);
             bubble.appendChild(md);
+            // Still at work, with text already on screen ("This will take a while..."):
+            // the progress line stays under it until the turn is over, or the text looks
+            // like a finished answer. Mirrored in agent.vue.
+            var working = msg.role === "assistant" && msg.isPending && msg._streaming && !msg.isBackgroundTask;
+            if (working) {
+                // The bubble is rebuilt as the text grows: the dot goes on where the clock
+                // is, instead of starting its pulse again each time.
+                var dot = h("span", { class: "bq-loader" });
+                dot.style.animationDelay = "-" + (Date.now() % 1100) + "ms";
+                var row = h("div", { class: "bq-working" }, buildActivityText(msg), dot);
+                appendStopWait(row, msg, idx);
+                bubble.appendChild(row);
+            }
             // Citations and the no-source mark (engine citations.ts). Only a settled
             // chat answer with a retrieval note qualifies (retrievalNoteOfAnswer); a
             // bubble with nothing to show is laid out exactly as before. The chip
@@ -4741,7 +4759,7 @@ import {
             else if (msg.isAwaitingIndexing) bubble.appendChild(h("span", { class: "bq-pending-note", text: "(Indexing files...)" }));
             else if (msg.isPendingQueued) bubble.appendChild(h("span", { class: "bq-pending-note", text: "(In queue)" }));
             if (msg.isCancelled) bubble.appendChild(h("span", { class: "bq-cancel-error", text: "(cancelled)" }));
-            if (msg._cancelError) bubble.appendChild(h("span", { class: "bq-cancel-error", text: msg._cancelError }));
+            if (msg._cancelError && !working) bubble.appendChild(h("span", { class: "bq-cancel-error", text: msg._cancelError }));
             // A send whose POST got no answer and whose row the server never showed
             // ("Not sent. Retry?"): retried only when the user clicks. Mirrored in agent.vue.
             if (msg._notSent && session.canRetryNotSent(msg)) {

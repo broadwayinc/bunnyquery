@@ -11,6 +11,9 @@
  *   - The step comes from the latest stream snapshot (noteChatActivity, called by
  *     the session on every live paint): thinking (no tool yet), a tool running,
  *     between tools (the last one answered, the model is deciding), or writing.
+ *     Text on screen does not end the line: a model often says "this will take a
+ *     while" first and then works on, so both clients keep it under the text until
+ *     the turn is over.
  *   - Each step has a short list of sentences. The list advances every
  *     ROTATE_MS while the step lasts and loops after its end, so a slow search
  *     or a long first think reads as progress instead of a frozen label.
@@ -31,6 +34,10 @@ import type { SseSnapshot, SseToolCall } from './sse';
 /** How long one sentence stays before the next one in its list. */
 export const CHAT_ACTIVITY_ROTATE_MS = 4000;
 
+/** Writing with no new text for this long is not writing: the model has gone on to work,
+ *  and the relay may bring the start of its next tool only when that tool is done. */
+export const CHAT_ACTIVITY_TEXT_QUIET_MS = 3000;
+
 export type ChatActivityStep = 'thinking' | 'tool' | 'between' | 'writing';
 
 export interface ChatActivity {
@@ -41,6 +48,9 @@ export interface ChatActivity {
 	input?: any;
 	/** Wall-clock ms when this step began. */
 	since: number;
+	/** How much text there was, and when it last grew ('writing' step only). */
+	textLength?: number;
+	grewAt?: number;
 	/** Identifies the step, so a repeat snapshot of the same step keeps `since`. */
 	key: string;
 }
@@ -66,7 +76,7 @@ function remember(map: Map<string, any>, key: string, value: any): void {
 function stepOf(snap: SseSnapshot | null | undefined): { step: ChatActivityStep; call?: SseToolCall; count: number } {
 	if (!snap) return { step: 'thinking', count: 0 };
 	var calls = Array.isArray(snap.toolCalls) ? snap.toolCalls : [];
-	if (typeof snap.text === 'string' && /\S/.test(snap.text)) return { step: 'writing', count: calls.length };
+	if (snap.writing && typeof snap.text === 'string' && /\S/.test(snap.text)) return { step: 'writing', count: calls.length };
 	if (!calls.length) return { step: 'thinking', count: 0 };
 	var last = calls[calls.length - 1];
 	if (last && !last.done) return { step: 'tool', call: last, count: calls.length };
@@ -83,12 +93,15 @@ export function noteChatActivity(serverItemId: string, snap: SseSnapshot | null 
 	var t = typeof now === 'number' ? now : Date.now();
 	var s = stepOf(snap);
 	var key = s.step + ':' + s.count;
+	var length = s.step === 'writing' && snap ? snap.text.length : 0;
 	var prev = byItem.get(serverItemId);
 	if (prev && prev.key === key) {
+		if (length > (prev.textLength || 0)) { prev.textLength = length; prev.grewAt = t; }
 		if (s.call && s.call.input !== undefined && prev.input === undefined) prev.input = s.call.input;
 		return;
 	}
 	var act: ChatActivity = { step: s.step, since: t, key: key };
+	if (length) { act.textLength = length; act.grewAt = t; }
 	if (s.call) {
 		act.tool = s.call.name;
 		if (s.call.input !== undefined) act.input = s.call.input;
@@ -143,6 +156,7 @@ var T = {
 		thinking: ['Reading your question', 'Thinking about where to look', 'Planning the search', 'Still thinking, this can take a moment', 'Working out the best way to find it', 'Getting ready to look through your data'],
 		between: ['Looking at what it found', 'Deciding what to check next', 'Putting the pieces together', 'Checking that it has what it needs', 'Still working on it'],
 		writing: ['Writing the answer'],
+		working_on: ['Working on it', 'Going through your data', 'Still working on it', 'Checking the details'],
 		still: 'Still working on it',
 		working: 'Working',
 	},
@@ -150,6 +164,7 @@ var T = {
 		thinking: ['질문을 읽는 중', '어디를 찾아볼지 생각하는 중', '검색 방법을 정하는 중', '아직 생각하는 중, 잠시만 기다려 주세요', '가장 좋은 방법을 찾는 중', '데이터를 살펴볼 준비를 하는 중'],
 		between: ['찾은 내용을 살펴보는 중', '다음에 확인할 것을 정하는 중', '내용을 정리하는 중', '필요한 내용이 다 있는지 확인하는 중', '아직 작업 중'],
 		writing: ['답변을 작성하는 중'],
+		working_on: ['작업하는 중', '데이터를 살펴보는 중', '아직 작업 중', '자세한 내용을 확인하는 중'],
 		still: '아직 작업 중',
 		working: '작업 중',
 	},
@@ -247,7 +262,10 @@ export function chatActivityLine(msg: any, now?: number, lang?: string): string 
 	var act = chatActivityOf(msg);
 	if (!act || act.step === 'thinking') return pick(T[L].thinking, t - start, 1);
 	var elapsed = t - act.since;
-	if (act.step === 'writing') return pick(T[L].writing, elapsed);
+	if (act.step === 'writing') {
+		var quiet = t - (act.grewAt || act.since) - CHAT_ACTIVITY_TEXT_QUIET_MS;
+		return quiet < 0 ? pick(T[L].writing, elapsed) : pick(T[L].working_on, quiet);
+	}
 	if (act.step === 'between') return pick(T[L].between, elapsed);
 	return pick(toolLines(act.tool || '', act.input, L), elapsed);
 }

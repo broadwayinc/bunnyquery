@@ -164,6 +164,10 @@ export interface SseSnapshot {
 	toolCalls: SseToolCall[];
 	/** Convenience projection of toolCalls, same order, duplicates kept. */
 	toolNames: string[];
+	/** The model is writing the answer right now: the newest thing it started is text.
+	 *  False again once it goes on to a tool or to thinking, however much text came
+	 *  before that ("This will take a while, let me check..."). Render-only. */
+	writing: boolean;
 	/** Anthropic stop_reason ('end_turn' | 'tool_use' | 'max_tokens' | ...), or for
 	 *  OpenAI the terminal Response's status, or its incomplete_details.reason when
 	 *  it stopped short ('max_output_tokens'). null until the stream says. */
@@ -421,6 +425,7 @@ export function createSseParser(): SseParser {
 	var error: any = null;
 	var stopReason: string | null = null;
 	var toolCalls: SseToolCall[] = [];
+	var writing = false;
 	/** OpenAI tool-argument deltas by output index, for SseToolCall.input only. */
 	var argBuf: Record<number, string> = {};
 	var malformedFrames = 0;
@@ -623,6 +628,7 @@ export function createSseParser(): SseParser {
 			// the buffered response.
 			var block = ev.content_block ? shallowClone(ev.content_block) : {};
 			blocks.set(idx, { block: block, json: '', sawJson: false });
+			writing = block.type === 'text';
 			invalidate();
 			if (block && typeof block.type === 'string' && CLAUDE_TOOL_BLOCKS[block.type]) {
 				var call: SseToolCall = {
@@ -792,6 +798,7 @@ export function createSseParser(): SseParser {
 
 	function handleOpenAI(type: string, ev: any): void {
 		if (type === 'response.output_text.delta') {
+			writing = true;
 			putPart(ev, str(ev.delta), false);
 			invalidate();
 			return;
@@ -828,6 +835,7 @@ export function createSseParser(): SseParser {
 
 		if (type === 'response.output_item.added') {
 			var item = ev.item;
+			writing = !!item && item.type === 'message';
 			if (item && typeof item.type === 'string' && OPENAI_TOOL_ITEMS[item.type]) {
 				var oc: SseToolCall = {
 					index: numberOr(ev.output_index, toolCalls.length),
@@ -980,6 +988,7 @@ export function createSseParser(): SseParser {
 			var at = numberOr(ev.index, steps.size);
 			steps.set(at, step);
 			var t = str(step.type);
+			writing = t === 'model_output';
 			if (/_call$/.test(t)) {
 				var call: SseToolCall = { index: at, name: geminiToolName(step) || (t === 'url_context_call' ? 'web_fetch' : t === 'google_search_call' ? 'web_search' : t), type: t };
 				if (step.server_name) call.serverName = step.server_name;
@@ -1279,6 +1288,7 @@ export function createSseParser(): SseParser {
 		return {
 			provider: provider,
 			text: currentText(),
+			writing: writing,
 			thinkingText: currentThinking(),
 			// Copied per call, not just per array: a call's input/done fill in after it
 			// is first seen, and a snapshot already handed out must not change under

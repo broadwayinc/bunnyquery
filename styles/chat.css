@@ -147,7 +147,8 @@
    long sentence wraps inside its own column with the x still beside it, and a
    refused cancel (.bq-cancel-error) gets a line of its own. A recovery read has no
    sentence and shows the dot alone. */
-:where(.bq-message.is-assistant:not(.is-error, .is-cancelled, .bq-index-pass)) .bq-bubble:has(> .bq-loader) {
+:where(.bq-message.is-assistant:not(.is-error, .is-cancelled, .bq-index-pass)) .bq-bubble:has(> .bq-loader),
+.bq-working {
     display: grid;
     grid-template-columns: 0.55rem minmax(0, auto) auto;
     justify-content: start;
@@ -160,7 +161,11 @@
     grid-column: 1 / -1;
     order: -2;
 }
-.bq-bubble:has(> .bq-loader) > .bq-cancel-error { grid-column: 1 / -1; }
+.bq-bubble:has(> .bq-loader) > .bq-cancel-error,
+.bq-working > .bq-cancel-error { grid-column: 1 / -1; }
+/* Under the text the model has written so far ("This will take a while..."), until
+   the turn is over: text alone looks like a finished answer. */
+.bq-working { margin-top: 0.6rem; }
 
 /* The dot-trail cycles '.', '..', '...', so left to itself it is a box that
    changes width three times every 1.2s: the bubble pulsed with it, and the
@@ -186,7 +191,8 @@
 }
 /* A waiting reply's loader is the dot of its row (above), not a dot trail. The
    trail stays for a message being submitted and for indexing passes. */
-:where(.bq-message.is-assistant:not(.is-error, .is-cancelled, .bq-index-pass)) .bq-bubble > .bq-loader {
+:where(.bq-message.is-assistant:not(.is-error, .is-cancelled, .bq-index-pass)) .bq-bubble > .bq-loader,
+.bq-working > .bq-loader {
     display: block;
     order: -1;
     width: 0.55rem;
@@ -196,7 +202,9 @@
     animation: bq-pulse 1.1s ease-in-out infinite;
 }
 :where(.bq-message.is-assistant:not(.is-error, .is-cancelled, .bq-index-pass)) .bq-bubble > .bq-loader::before,
-:where(.bq-message.is-assistant:not(.is-error, .is-cancelled, .bq-index-pass)) .bq-bubble > .bq-loader::after { display: none; }
+:where(.bq-message.is-assistant:not(.is-error, .is-cancelled, .bq-index-pass)) .bq-bubble > .bq-loader::after,
+.bq-working > .bq-loader::before,
+.bq-working > .bq-loader::after { display: none; }
 @keyframes bq-pulse { 50% { opacity: 0.2; } }
 
 .bq-message.is-error .bq-bubble {
