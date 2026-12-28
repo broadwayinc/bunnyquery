@@ -25,6 +25,12 @@ A few notes on how to read this:
 
 ---
 
+## Not published yet
+
+- **An opened "N files uploaded" line has no scroll bar of its own.** The list of names was a box of at most 18rem, so 12
+  files or more scrolled inside the chat (12 files by 3 pixels). It is now as tall as its names. CSS only
+  (`.bq-uploads-files`), widget and bunnyquery.com.
+
 ## 1.29.0 (2026-12-28)
 
 - **Indexing is no longer shown in the chats.** The indexing rows are gone, in the widget and on bunnyquery.com. Files sent

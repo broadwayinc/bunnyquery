@@ -2032,11 +2032,10 @@
     transform: rotate(90deg);
 }
 
+/* As tall as its names: the chat scrolls, the list has no scroll bar of its own. */
 .bq-uploads-files {
-    max-height: 18rem;
     margin: 0;
     padding: 0.15rem 0.8rem 0.6rem;
-    overflow-y: auto;
     list-style: none;
 }
 

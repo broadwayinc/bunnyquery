@@ -59,6 +59,11 @@ const T = {
         await p.locator('.bq-uploads-head').nth(1).click(); await p.waitForTimeout(200); const again = await rows();
         return [JSON.stringify(shut) === JSON.stringify(['1 file uploaded ▶', 'question 0', 'answer 0 l', 'question 1', 'answer 1 l', '3 files'.replace('3', '2') + ' uploaded ▶', 'question 2', 'answer 2 l']) && opened[5] === '2 files uploaded ▶ b1.pdf b2.xlsx' && Math.abs(y1 - y0) <= 2 && /bq-uploads-head/.test(focus) && title === '/docs/b1.pdf' && went && JSON.stringify(again) === JSON.stringify(shut), { shut, opened, moved: y1 - y0, focus, title, went }, p.errs];
     },
+    async 'an opened list of files has no scroll bar of its own, however long it is'() {
+        const p = await open('n=0&chats=3&up=1&lag=60', +process.env.WIDTH || 900); await p.waitForSelector('.bq-uploads'); await p.waitForTimeout(800); await p.locator('.bq-uploads-head').nth(1).click(); await p.waitForTimeout(200);
+        const over = await p.evaluate(() => { const ul = document.querySelector('.bq-uploads-files'), li = ul.children[0]; return [2, 12, 13, 200].map((n) => { ul.replaceChildren(...Array.from({ length: n }, () => li.cloneNode(true))); return ul.scrollHeight - ul.clientHeight; }); });
+        return [over.every((x) => x === 0), over, p.errs];
+    },
     async 'Overwrite: upload, then the server clears, then it is indexed; names are not translated'() {
         const p = await open('n=0&chats=2&lag=50', 390); await p.waitForSelector('[data-row-key]');
         await p.setInputFiles('input[type=file]', { name: '노래.mp3의 사본', mimeType: '', buffer: Buffer.from('abc') }); await p.waitForSelector('.bq-attachment-name');
