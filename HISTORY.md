@@ -30,7 +30,7 @@ A few notes on how to read this:
 - **Indexing is no longer shown in the chats.** The indexing rows are gone, in the widget and on bunnyquery.com. Files sent
   from the chat are one line where they were sent, "3 files uploaded", that opens to their names. It is kept as a small
   record (`upl::`, index `bq_upload`), so it is there after a reload and on another device; files that reach the bucket any
-  other way are not in the chat, and uploads from before this version have no line. How a file is doing is on the Files
+  other way are not in the chat, a click on a name opens the file, and uploads from before this version have no line. How a file is doing is on the Files
   page: a Status column (Queued, Indexing, Indexed, Incomplete, Failed, Stopped), and in an opened file "Indexing details"
   with the times, the pages, every step, and Stop. A question sent with a file says "(Reading files...)" while it waits.
   The chat reads no indexing records on opening. Engine: `chatRows`, `newChatUpload`, `chatUploadRecords`, `chatUploadQuery`,
@@ -39,6 +39,8 @@ A few notes on how to read this:
   A look at the queue names a file by its path only, so two files of one name in two folders are told apart.
   CSS: `.bq-uploads*` is new, the `.bq-index-*` rows are gone.
 
+- **Hovering a file link says where the file is** ("/Contracts/2026/lease.pdf"), in answers, under them and in the upload
+  lines. Engine: `linkTitle`, `storedFileLinkPart`, `folderName` of `renderInlineLinkHtml`.
 - **The × stops the answer while its text is being typed, too.** The widget rebuilds the bubble on every frame then, so the
   button was gone before it was let go and the press did nothing. The × also stands as close to the sentence as before.
 

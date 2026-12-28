@@ -117,6 +117,7 @@ import {
     answerUsedNoDataTool,
     retrievalNoteOfAnswer,
     citationLinkPart,
+    storedFileLinkPart,
     NO_DATA_TOOL_MARK,
     // Per-format UTF-8 declaration for downloadable files, single-sourced in
     // engine/download_encoding.ts and mirrored in skapi-mcp.
@@ -2648,6 +2649,8 @@ import {
             allowImagePreview: allowImagePreview,
             unavailable: isLinkUnavailable(link, unavailableLinkMap),
             fitLabel: !!fitLabel,
+            // A user's own files are in a folder named by their id: they need not see it.
+            folderName: function (folder) { return folder === myUserId() ? "" : folder; },
         });
     }
     // The citation chips of one answer's retrieval note, as the SAME markup an
@@ -4827,7 +4830,11 @@ import {
             h("button", { class: "bq-uploads-head", type: "button", "aria-expanded": open ? "true" : "false", onclick: function () { toggleUpload(key); } },
                 h("span", { class: "bq-uploads-label", text: chatUploadLabel(upload) }),
                 h("span", { class: "bq-uploads-chevron", translate: "no", "aria-hidden": "true", text: "\u25B6" })),
-            open ? h("ul", { class: "bq-uploads-files", translate: "no" }, upload.files.map(function (f) { return h("li", { title: f.path, text: f.name }); })) : null);
+            open ? h("ul", { class: "bq-uploads-files", translate: "no" }, upload.files.map(function (f) {
+                // The same link as a file named in an answer: a click opens it, hovering says where it is.
+                var part = storedFileLinkPart(f, function (expiredHref) { return refreshedExpiredLinkMap[expiredHref]; });
+                return h("li", { html: linkToAnchorHtml(part, false, true), onclick: onBubbleLinkClick });
+            })) : null);
         el.setAttribute("data-row-key", key);
         el.setAttribute("data-group-key", key);
         return el;

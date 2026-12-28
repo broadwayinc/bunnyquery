@@ -60,14 +60,14 @@ export interface InlineLinkMarkupOptions {
 	unavailable?: boolean;
 	/**
 	 * Render the FULL name and let CSS shorten it to the room it has, instead of
-	 * the fixed LINK_LABEL_MAX_DISPLAY_CHARS cut. Used by the collapsed indexing
-	 * row head, which is one line with the whole chat width to spend: a 32
-	 * character cap left most of that line empty and cut names that would have
-	 * fit. The name is split into a stem that ellipsizes and a tail (the end of
+	 * the fixed LINK_LABEL_MAX_DISPLAY_CHARS cut. Used by the list of an
+	 * upload line, where each name has the whole chat width to spend. The name is split into a stem that ellipsizes and a tail (the end of
 	 * the name plus its extension) that never shrinks, so a name too long for the
 	 * row still shows what kind of file it is. Ignored on an image preview.
 	 */
 	fitLabel?: boolean;
+	/** See linkTitle. */
+	folderName?: (folder: string) => string;
 }
 
 /** Characters of the name kept beside the extension in a fitted label's tail. */
@@ -93,6 +93,24 @@ export function splitLabelForFit(name: string): { stem: string; tail: string } {
 	var tailStart = Math.max(0, extStart - FIT_LABEL_TAIL_CHARS);
 	if (tailStart < 4) return { stem: chars.join(''), tail: '' };
 	return { stem: chars.slice(0, tailStart).join(''), tail: chars.slice(tailStart).join('') };
+}
+
+/**
+ * What a file link says on hover: where the file is, "/Contracts/2026/lease.pdf", under its own
+ * words when those say something else ("lease.pdf p.4"). Any other link says its label.
+ * `folderName`: how to show the top folder; users' own folders are named by an id there. '' leaves it out.
+ */
+export function linkTitle(link: { label?: string; fullLabel?: string; remotePath?: string }, folderName?: (folder: string) => string): string {
+	var full = link.fullLabel || link.label || '';
+	if (!link.remotePath) return full;
+	var parts = link.remotePath.split('/').filter(function (p) { return !!p; });
+	var name = parts[parts.length - 1] || '';
+	if (parts.length > 1 && folderName) {
+		var top = folderName(parts[0]);
+		if (top) parts[0] = top; else parts.shift();
+	}
+	var where = '/' + parts.join('/');
+	return !full || full === name || full === link.remotePath || full === where ? where : full + '\n' + where;
 }
 
 export function renderInlineLinkHtml(link: RenderableInlineLink, opts?: InlineLinkMarkupOptions): string {
@@ -142,7 +160,7 @@ export function renderInlineLinkHtml(link: RenderableInlineLink, opts?: InlineLi
 	// default cursor, so nothing else has to remember to swallow the event.
 	if (unavailable) attrs.push('aria-disabled="true"', 'data-bq-unavailable="1"');
 	else attrs.push('href="' + escapeInlineHtml(link.href) + '"', 'target="_blank"', 'rel="noopener noreferrer"');
-	attrs.push('title="' + escapeInlineHtml(unavailable ? full + INLINE_LINK_UNAVAILABLE_SUFFIX : full) + '"');
+	attrs.push('title="' + escapeInlineHtml(linkTitle(link, o.folderName) + (unavailable ? INLINE_LINK_UNAVAILABLE_SUFFIX : '')) + '"');
 	// `download` is ignored cross-origin and forces a save same-origin. On a
 	// preview it states the wrong intent: the user clicked a picture to LOOK at
 	// it. Every other chip keeps the attribute exactly where it was.

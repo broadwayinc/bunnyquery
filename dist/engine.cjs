@@ -5991,6 +5991,9 @@ function retrievalNoteOfAnswer(msg) {
   if (msg.isError || msg.isPending || msg.isBackgroundTask || msg._streamPending) return null;
   return isRetrievalNote(msg._retrieval) ? msg._retrieval : null;
 }
+function storedFileLinkPart(file, resolveFreshHref) {
+  return citationLinkPart({ path: file.path, label: file.name }, resolveFreshHref);
+}
 function citationLinkPart(citation, resolveFreshHref) {
   var expiredHref = buildDisplayExpiredAttachmentHref(citation.path, citation.label);
   var cached = resolveFreshHref ? resolveFreshHref(expiredHref) : void 0;
@@ -6191,6 +6194,21 @@ function splitLabelForFit(name) {
   if (tailStart < 4) return { stem: chars.join(""), tail: "" };
   return { stem: chars.slice(0, tailStart).join(""), tail: chars.slice(tailStart).join("") };
 }
+function linkTitle(link, folderName) {
+  var full = link.fullLabel || link.label || "";
+  if (!link.remotePath) return full;
+  var parts = link.remotePath.split("/").filter(function(p) {
+    return !!p;
+  });
+  var name = parts[parts.length - 1] || "";
+  if (parts.length > 1 && folderName) {
+    var top = folderName(parts[0]);
+    if (top) parts[0] = top;
+    else parts.shift();
+  }
+  var where = "/" + parts.join("/");
+  return !full || full === name || full === link.remotePath || full === where ? where : full + "\n" + where;
+}
 function renderInlineLinkHtml(link, opts) {
   var o = opts || {};
   var unavailable = !!o.unavailable;
@@ -6216,7 +6234,7 @@ function renderInlineLinkHtml(link, opts) {
   var attrs = ['class="' + cls.join(" ") + '"'];
   if (unavailable) attrs.push('aria-disabled="true"', 'data-bq-unavailable="1"');
   else attrs.push('href="' + escapeInlineHtml(link.href) + '"', 'target="_blank"', 'rel="noopener noreferrer"');
-  attrs.push('title="' + escapeInlineHtml(unavailable ? full + INLINE_LINK_UNAVAILABLE_SUFFIX : full) + '"');
+  attrs.push('title="' + escapeInlineHtml(linkTitle(link, o.folderName) + (unavailable ? INLINE_LINK_UNAVAILABLE_SUFFIX : "")) + '"');
   if (!preview && !unavailable) attrs.push('download="' + escapeInlineHtml(full) + '"');
   attrs.push('data-bq-link="1"');
   if (link.expired && !unavailable) attrs.push('data-bq-expired="1"');
@@ -16774,6 +16792,7 @@ exports.isWindowedReadFile = isWindowedReadFile;
 exports.joinClaudeText = joinClaudeText;
 exports.leadingFileLink = leadingFileLink;
 exports.linkIdenticalFile = linkIdenticalFile;
+exports.linkTitle = linkTitle;
 exports.linkUnavailableKeyForHref = linkUnavailableKeyForHref;
 exports.linkUnavailableKeyForPath = linkUnavailableKeyForPath;
 exports.linkUnavailableKeysForPath = linkUnavailableKeysForPath;
@@ -16897,6 +16916,7 @@ exports.splitLabelForFit = splitLabelForFit;
 exports.statusPushEnabled = statusPushEnabled;
 exports.statusPushLive = statusPushLive;
 exports.storedFileLink = storedFileLink;
+exports.storedFileLinkPart = storedFileLinkPart;
 exports.streamRecoveryEnabled = streamRecoveryEnabled;
 exports.streamRecoveryLabels = streamRecoveryLabels;
 exports.streamRecoveryPhase = streamRecoveryPhase;

@@ -204,6 +204,13 @@ test('an upload stands before the question it was sent with, by the server\'s cl
     eq(back.length, 1); eq(back[0].files.map((f) => f.name), many.files.map((f) => f.name)); eq(back[0].at, now - HOUR);
     eq(E.chatUploadLabel(back[0]), '1201 files uploaded');
 });
+test('a file link says on hover which folder the file is in', () => {
+    const t = (l, f) => E.linkTitle(l, f), p = 'u-1/Contracts/lease "a".pdf';
+    eq(t({ label: 'x', fullLabel: 'x' }), 'x'); eq(t({ fullLabel: 'a.pdf', remotePath: 'a.pdf' }), '/a.pdf'); eq(t({ fullLabel: 'lease "a".pdf', remotePath: p }), '/' + p);
+    eq(t({ fullLabel: 'lease p.4', remotePath: p }, () => 'me@x.y'), 'lease p.4\n/me@x.y/Contracts/lease "a".pdf'); eq(t({ fullLabel: 'lease "a".pdf', remotePath: p }, () => ''), '/Contracts/lease "a".pdf');
+    const html = E.renderInlineLinkHtml(E.storedFileLinkPart({ path: p, name: 'lease "a".pdf' }), { fitLabel: true });
+    assert(html.includes('title="/u-1/Contracts/lease &quot;a&quot;.pdf"') && html.includes('data-bq-expired="1"') && html.includes('data-bq-remote-path="'));
+});
 test('a file waiting in the queue is not called indexing, and one between two steps not queued', () => {
     const live = (o) => ({ keys: {}, running: {}, checked: true, runningChecked: true, at: 1, ...o }), is = (l, own) => E.isFileQueued('s', 'd/a.pdf', l, own);
     eq(is(live({ keys: { 'd/a.pdf': true } })), true); eq(is(live({ keys: { 'd/a.pdf': true }, running: { 'd/a.pdf': true } })), false);

@@ -166,6 +166,14 @@ export interface CitationLinkPart {
 	remotePath: string;
 }
 
+/** An uploaded file as the same link part: opened by a click, like a file link in an answer. */
+export function storedFileLinkPart(
+	file: { path: string; name: string },
+	resolveFreshHref?: (expiredHref: string) => string | undefined,
+): CitationLinkPart {
+	return citationLinkPart({ path: file.path, label: file.name } as Citation, resolveFreshHref);
+}
+
 /**
  * One citation as the link part the clients already know how to draw and click:
  * the `_expired_.url` placeholder for the file's storage path (or the fresh url
