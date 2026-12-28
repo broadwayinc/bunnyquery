@@ -36,6 +36,7 @@ A few notes on how to read this:
   "[Retrieval note, not shown to the user: ... tools searchText]" though it had called nothing. That is our own note of
   what an earlier answer used: it was put at the end of the model's earlier answers, so the model wrote one as well
   instead of searching. The note is now on the question it belongs to, and one a model writes is not shown or sent back.
+- **A link to no file.** When the AI looked for names starting with "2층", that text was listed under the answer as a file.
 
 ## 1.30.0 (2026-12-28)
 

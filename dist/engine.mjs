@@ -948,6 +948,732 @@ function queueNameOf(q) {
   return i === -1 ? head : head.slice(i + 1);
 }
 
+// src/engine/file_name.ts
+function plainFileName(name) {
+  return String(name || "").replace(/(\.[a-z0-9]+)[^a-z0-9./][^./]*$/i, "$1");
+}
+function fileExt(name) {
+  const m = /\.([a-z0-9]+)[^./]*$/i.exec(String(name || ""));
+  return m ? m[1].toLowerCase() : "";
+}
+var PROVIDER_IMAGES = /* @__PURE__ */ new Set(["jpg", "jpeg", "png", "gif", "webp"]);
+function imageUrlsIn(text) {
+  const out = [];
+  const found = String(text || "").match(/\bhttps?:\/\/[^\s<>"'()\[\]{}|\\^`]+/gi) || [];
+  for (const raw of found) {
+    const url = raw.split("#")[0].replace(/[.,;:!*_~]+$/, "");
+    let path = url.split("?")[0].replace(/^https?:\/\/[^/]*/i, "");
+    try {
+      path = decodeURIComponent(path);
+    } catch {
+    }
+    if (PROVIDER_IMAGES.has(fileExt(path))) out.push(url);
+  }
+  return out;
+}
+var MIME_BY_EXT = {
+  txt: "text/plain",
+  md: "text/markdown",
+  csv: "text/csv",
+  tsv: "text/tab-separated-values",
+  json: "application/json",
+  html: "text/html",
+  htm: "text/html",
+  js: "text/javascript",
+  ts: "text/plain",
+  css: "text/css",
+  xml: "application/xml",
+  yaml: "text/yaml",
+  yml: "text/yaml",
+  rtf: "application/rtf",
+  pdf: "application/pdf",
+  doc: "application/msword",
+  docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+  xls: "application/vnd.ms-excel",
+  xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+  ppt: "application/vnd.ms-powerpoint",
+  pptx: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+  hwp: "application/x-hwp",
+  hwpx: "application/hwp+zip",
+  epub: "application/epub+zip",
+  eml: "message/rfc822",
+  zip: "application/zip",
+  png: "image/png",
+  jpg: "image/jpeg",
+  jpeg: "image/jpeg",
+  gif: "image/gif",
+  webp: "image/webp",
+  svg: "image/svg+xml",
+  bmp: "image/bmp",
+  tif: "image/tiff",
+  tiff: "image/tiff",
+  heic: "image/heic",
+  heif: "image/heif",
+  avif: "image/avif",
+  mp4: "video/mp4",
+  m4v: "video/x-m4v",
+  mov: "video/quicktime",
+  webm: "video/webm",
+  mkv: "video/x-matroska",
+  avi: "video/x-msvideo",
+  wmv: "video/x-ms-wmv",
+  flv: "video/x-flv",
+  mpg: "video/mpeg",
+  mpeg: "video/mpeg",
+  "3gp": "video/3gpp",
+  "3gpp": "video/3gpp",
+  "3g2": "video/3gpp2",
+  mts: "video/mp2t",
+  m2ts: "video/mp2t",
+  ogv: "video/ogg",
+  asf: "video/x-ms-asf",
+  mp3: "audio/mpeg",
+  m4a: "audio/mp4",
+  aac: "audio/aac",
+  wav: "audio/wav",
+  ogg: "audio/ogg",
+  oga: "audio/ogg",
+  opus: "audio/opus",
+  flac: "audio/flac",
+  wma: "audio/x-ms-wma",
+  amr: "audio/amr",
+  aiff: "audio/aiff",
+  aif: "audio/aiff",
+  caf: "audio/x-caf",
+  weba: "audio/webm",
+  mka: "audio/x-matroska"
+};
+function mimeTypeOfFile(file, byName = mimeTypeOfName) {
+  const type = String(file && file.type || "");
+  const generic = !type || /^(application|binary)\/octet-stream$/i.test(type);
+  return generic ? byName(String(file && file.name || "")) || type || null : type;
+}
+function mimeTypeOfName(name) {
+  const ext = fileExt(name);
+  return Object.prototype.hasOwnProperty.call(MIME_BY_EXT, ext) ? MIME_BY_EXT[ext] : null;
+}
+
+// src/engine/links.ts
+var EXPIRED_ATTACHMENT_URL_HOST = "_expired_.url";
+var EXPIRED_ATTACHMENT_URL_ORIGIN = "https://" + EXPIRED_ATTACHMENT_URL_HOST;
+var LINK_LABEL_MAX_DISPLAY_CHARS = 32;
+var EXPIRED_LINK_REFRESH_EXPIRES_SECONDS = 20 * 60;
+var PREVIEW_URL_EXPIRES_SECONDS = 60 * 60;
+var PREVIEW_BROWSER_CACHE_SECONDS = 7 * 24 * 60 * 60;
+var LINK_REFRESH_WINDOW_MS = (EXPIRED_LINK_REFRESH_EXPIRES_SECONDS - 5 * 60) * 1e3;
+var MINT_CACHE_GENERATION = 2;
+function mintCacheBustStamp(now) {
+  return Math.floor((now == null ? Date.now() : now) / LINK_REFRESH_WINDOW_MS);
+}
+function previewMintCacheToken(refresh) {
+  if (!refresh) return String(MINT_CACHE_GENERATION);
+  return MINT_CACHE_GENERATION + "." + mintCacheBustStamp();
+}
+var PRESIGN_SAFETY_MARGIN_MS = 60 * 1e3;
+function presignExpiryEpochMs(url) {
+  if (!url) return null;
+  var q = url.indexOf("?");
+  if (q < 0) return null;
+  var params;
+  try {
+    params = new URLSearchParams(url.slice(q + 1));
+  } catch (e) {
+    return null;
+  }
+  var v2 = params.get("Expires");
+  if (v2 && /^\d+$/.test(v2)) return parseInt(v2, 10) * 1e3;
+  var signed = params.get("X-Amz-Date");
+  var lifetime = params.get("X-Amz-Expires");
+  if (signed && lifetime && /^\d+$/.test(lifetime)) {
+    var m = /^(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})Z$/.exec(signed);
+    if (m) {
+      var at = Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +m[6]);
+      return at + parseInt(lifetime, 10) * 1e3;
+    }
+  }
+  return null;
+}
+var LINK_LABEL = "(?:(?:[^\\[\\]\\n]|\\[(?:[^\\[\\]\\n]|\\[[^\\[\\]\\n]*\\])*\\])+|[^\\]\\n]+)";
+var LINK_PATH = "(?:[^()\\n]|\\([^()\\n]*\\))+";
+function createInlineLinkRegex() {
+  return new RegExp(
+    "src::(\\S+)|\\[(" + LINK_LABEL + ")\\]\\((https?:\\/\\/(?:[^\\s()]|\\([^\\s()]*\\))+)\\)|\\[(" + LINK_LABEL + ")\\]\\((" + LINK_PATH + `)\\)|(https?:\\/\\/[^\\s<>"']+)`,
+    "g"
+  );
+}
+function pendingLinkStart(line) {
+  var linkRe = createInlineLinkRegex(), from = 0, m;
+  while ((m = linkRe.exec(line)) !== null) if (m[0].charAt(0) === "[") from = m.index + m[0].length;
+  var rest = line.slice(from);
+  var target = new RegExp("\\[" + LINK_LABEL + "\\]\\((?:[^()\\n]|\\([^()\\n]*\\))*(?:\\([^()\\n]*)?$").exec(rest);
+  if (target) return from + target.index;
+  var level = 0, found = -1;
+  for (var i = rest.length - 1; i >= 0; i--) {
+    var c = rest.charAt(i);
+    if (c === "]") level++;
+    else if (c === "[") {
+      if (level > 0) level--;
+      else found = i;
+    }
+  }
+  return found === -1 ? -1 : from + found;
+}
+function leadingFileLink(text) {
+  var m = new RegExp("^\\[(" + LINK_LABEL + ")\\]\\((" + LINK_PATH + ")\\)").exec(text || "");
+  return m ? { label: m[1], path: m[2] } : null;
+}
+function balanced(value, open, close, depth) {
+  var level = 0;
+  for (var i = 0; i < value.length; i++) {
+    var c = value.charAt(i);
+    if (c === open) {
+      if (++level > depth) return false;
+    } else if (c === close) {
+      if (--level < 0) return false;
+    }
+  }
+  return level === 0;
+}
+function storedFileLink(name, path) {
+  var label = balanced(name, "[", "]", 2) ? name : name.replace(/\]/g, "\uFF3D");
+  var target = balanced(path, "(", ")", 1) ? path : encodePathSegments(path).replace(/\(/g, "%28").replace(/\)/g, "%29");
+  return "[" + label + "](" + target + ")";
+}
+function safeDecodeURIComponent(v) {
+  try {
+    return decodeURIComponent(v);
+  } catch (e) {
+    return v;
+  }
+}
+function encodePathSegments(path) {
+  return path.split("/").filter(Boolean).map(function(s) {
+    return encodeURIComponent(s);
+  }).join("/");
+}
+function normalizeStoredPathTarget(value) {
+  var p = String(value || "").trim().replace(/\\/g, "/").replace(/^\/+/, "").replace(/\/+/g, "/");
+  if (!/\s/.test(p) && /%[0-9A-Fa-f]{2}/.test(p)) p = safeDecodeURIComponent(p);
+  return p;
+}
+function normalizeAttachmentPathCandidate(value) {
+  return safeDecodeURIComponent((value || "").trim()).replace(/\\/g, "/").replace(/^\/+/, "").replace(/\/+/g, "/");
+}
+function extractRemotePathFromAttachmentHref(href, projectId) {
+  try {
+    var parsed = new URL(href);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
+    var path = normalizeAttachmentPathCandidate(parsed.pathname || "");
+    var segs = path.split("/").filter(Boolean);
+    if (!segs.length) return null;
+    var HEX = /^[a-f0-9]{32,}$/i;
+    var sid = projectId || "";
+    var start = 0;
+    while (start < segs.length) {
+      var seg = segs[start];
+      if (seg === sid || HEX.test(seg)) {
+        start++;
+        continue;
+      }
+      break;
+    }
+    var real = segs.slice(start).join("/");
+    return real || null;
+  } catch (e) {
+    return null;
+  }
+}
+function getExpiredAttachmentVisiblePath(remotePath, fallback) {
+  var n = normalizeAttachmentPathCandidate(remotePath);
+  if (n) return n;
+  return normalizeAttachmentPathCandidate(fallback || "file") || "file";
+}
+function buildDisplayExpiredAttachmentHref(remotePath, fallback) {
+  return EXPIRED_ATTACHMENT_URL_ORIGIN + "/" + encodePathSegments(getExpiredAttachmentVisiblePath(remotePath, fallback));
+}
+function isServiceDbAttachmentHref(href, projectId) {
+  if (!projectId) return false;
+  try {
+    var parsed = new URL(href);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return false;
+    var segs = normalizeAttachmentPathCandidate(parsed.pathname || "").split("/").filter(Boolean);
+    return segs.length > 0 && segs[0] === projectId;
+  } catch (e) {
+    return false;
+  }
+}
+function readExpiredAttachmentHref(href) {
+  if (!href) return null;
+  try {
+    var parsed = new URL(href);
+    if (parsed.hostname !== EXPIRED_ATTACHMENT_URL_HOST) return null;
+    return normalizeAttachmentPathCandidate(parsed.pathname || "") || null;
+  } catch (e) {
+    return null;
+  }
+}
+function sanitizeAttachmentLinksForHistory(content, projectId, forAssistant) {
+  if (!content) return content;
+  if (!forAssistant && content.indexOf("Attached files:") === -1) return content;
+  return content.replace(new RegExp("\\[(" + LINK_LABEL + ")\\]\\((https?:\\/\\/[^\\s)]+)\\)", "g"), function(_m, label, href) {
+    if (!isServiceDbAttachmentHref(href, projectId)) return _m;
+    var remotePath = extractRemotePathFromAttachmentHref(href, projectId);
+    var fullPath = remotePath || normalizeAttachmentPathCandidate(label);
+    if (!fullPath) return _m;
+    return "[" + label + "](" + buildDisplayExpiredAttachmentHref(fullPath, label) + ")";
+  });
+}
+function isHttpUrlLike(target) {
+  return /^https?:\/\//i.test((target || "").trim());
+}
+function repairUrlWhitespace(href) {
+  if (!href || !/\s/.test(href)) return href;
+  var stripped = href.replace(/\s+/g, "");
+  if (/^https?:\/\/[^/\s]+\/download\/[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)?$/i.test(stripped)) return stripped;
+  return href.trim().replace(/\s/g, "%20");
+}
+function repairUrlEntities(href) {
+  if (!href || href.indexOf("&") === -1) return href;
+  var out = href, prev = "";
+  while (out !== prev) {
+    prev = out;
+    out = out.replace(/&amp;/gi, "&").replace(/&#0*38;/g, "&").replace(/&#x0*26;/gi, "&");
+  }
+  return out;
+}
+function normalizeTrailingInlineToken(value) {
+  if (!value) return value;
+  var out = value.replace(/[.,;:!?]+$/, "");
+  var trimUnmatched = function(openCh, closeCh) {
+    while (out.charAt(out.length - 1) === closeCh) {
+      var openCount = (out.match(new RegExp("\\" + openCh, "g")) || []).length;
+      var closeCount = (out.match(new RegExp("\\" + closeCh, "g")) || []).length;
+      if (closeCount > openCount) out = out.slice(0, -1);
+      else break;
+    }
+  };
+  trimUnmatched("(", ")");
+  trimUnmatched("[", "]");
+  trimUnmatched("{", "}");
+  out = out.replace(/[`'"*>]+$/, "");
+  return out;
+}
+var PREVIEWABLE_IMAGE_CONTENT_TYPES = {
+  png: "image/png",
+  jpg: "image/jpeg",
+  jpeg: "image/jpeg",
+  gif: "image/gif",
+  webp: "image/webp",
+  avif: "image/avif",
+  bmp: "image/bmp"
+};
+function previewableExtOf(nameOrPath) {
+  var v = String(nameOrPath || "");
+  var cut = v.search(/[?#]/);
+  if (cut !== -1) v = v.slice(0, cut);
+  v = plainFileName(v.replace(/[\\/]+$/, ""));
+  var dot = v.lastIndexOf(".");
+  if (dot <= 0) return "";
+  var ext = v.slice(dot + 1).trim().toLowerCase();
+  return /^[a-z0-9]+$/.test(ext) ? ext : "";
+}
+function isPreviewableImagePath(nameOrPath) {
+  return !!PREVIEWABLE_IMAGE_CONTENT_TYPES[previewableExtOf(nameOrPath)];
+}
+function previewImageContentType(nameOrPath) {
+  return PREVIEWABLE_IMAGE_CONTENT_TYPES[previewableExtOf(nameOrPath)] || null;
+}
+function mediaTimeFragment(value) {
+  var m = /^#t=(\d{1,6}(?:\.\d{1,3})?)$/.exec(String(value || ""));
+  return m ? "#t=" + m[1] : void 0;
+}
+function classifyInlineLink(full, groups, ctx) {
+  var g1 = groups[0], g2 = groups[1], g3 = groups[2], g4 = groups[3], g5 = groups[4], g6 = groups[5];
+  var dbHostPrefix = (ctx.dbHostPrefix || "").toLowerCase();
+  var fresh = function(expiredHref) {
+    return ctx.resolveFreshHref ? ctx.resolveFreshHref(expiredHref) : void 0;
+  };
+  var isDbHost = function(url) {
+    return !!dbHostPrefix && url.toLowerCase().indexOf(dbHostPrefix) === 0;
+  };
+  var asStoredFile = function(remotePath2, label) {
+    if (!remotePath2) return null;
+    var expiredHref = buildDisplayExpiredAttachmentHref(remotePath2, label);
+    var cached = fresh(expiredHref);
+    var part = {
+      type: "link",
+      label: truncateLabelForDisplay(label),
+      fullLabel: label,
+      href: cached || expiredHref,
+      expired: !cached,
+      expiredHref,
+      remotePath: remotePath2
+    };
+    var ext = previewableExtOf(remotePath2);
+    var ct = PREVIEWABLE_IMAGE_CONTENT_TYPES[ext];
+    if (ct) part.image = { ext, contentType: ct };
+    return { part };
+  };
+  if (g1) {
+    var rawPath = normalizeTrailingInlineToken(g1);
+    var tail = full.slice(("src::" + rawPath).length);
+    var srcIsUrl = isHttpUrlLike(rawPath);
+    if (srcIsUrl && !isDbHost(rawPath) && !readExpiredAttachmentHref(rawPath)) {
+      var srcUrl = repairUrlEntities(rawPath);
+      return {
+        part: { type: "link", label: truncateLabelForDisplay(srcUrl), fullLabel: srcUrl, href: srcUrl, expired: false },
+        tail
+      };
+    }
+    var srcPath = readExpiredAttachmentHref(rawPath) || (srcIsUrl ? extractRemotePathFromAttachmentHref(rawPath, ctx.projectId) || normalizeAttachmentPathCandidate(rawPath) : normalizeStoredPathTarget(rawPath));
+    var srcBuilt = asStoredFile(srcPath, srcPath);
+    return srcBuilt ? { part: srcBuilt.part, tail } : null;
+  }
+  if (g4 && g5) {
+    var dbTarget = /^db:(.+)$/i.exec(g5.trim());
+    if (dbTarget) {
+      var rawDbPath = normalizeStoredPathTarget(dbTarget[1].replace(/\s+"[^"\n]*"\s*$/, ""));
+      var timeMatch = /^([\s\S]*\S)(#t=\d{1,6}(?:\.\d{1,3})?)$/.exec(rawDbPath);
+      var timeFragment = timeMatch ? mediaTimeFragment(timeMatch[2]) : void 0;
+      if (timeMatch && timeFragment) rawDbPath = timeMatch[1];
+      var declared = asStoredFile(rawDbPath, g4);
+      if (!declared) return null;
+      declared.part.label = truncateLabelForDisplay(g4);
+      declared.part.fullLabel = g4;
+      if (timeFragment) {
+        declared.part.fragment = timeFragment;
+        if (!declared.part.expired) declared.part.href = declared.part.href + timeFragment;
+      }
+      return declared;
+    }
+    if (isHttpUrlLike(g5)) {
+      return classifyInlineLink(full, [void 0, g4, repairUrlWhitespace(g5), void 0, void 0, void 0], ctx);
+    }
+    var trimmedTarget = g5.trim();
+    if (/^[a-z][a-z0-9+.-]*:/i.test(trimmedTarget) || trimmedTarget.charAt(0) === "#") {
+      return {
+        part: { type: "link", label: truncateLabelForDisplay(g4), fullLabel: g4, href: trimmedTarget, expired: false }
+      };
+    }
+    var built = asStoredFile(normalizeAttachmentPathCandidate(g5), g4);
+    if (!built) return null;
+    built.part.label = truncateLabelForDisplay(g4);
+    built.part.fullLabel = g4;
+    return built;
+  }
+  var originalHref = g3 || g6 || "";
+  if (!originalHref) return null;
+  originalHref = repairUrlEntities(originalHref);
+  var urlTail;
+  if (!g3 && g6) {
+    var trimmedUrl = normalizeTrailingInlineToken(originalHref);
+    if (trimmedUrl !== originalHref) urlTail = originalHref.slice(trimmedUrl.length);
+    originalHref = trimmedUrl;
+  }
+  var withTail = function(r) {
+    return urlTail ? { part: r.part, tail: urlTail } : r;
+  };
+  var urlLabel = g2 || originalHref;
+  var carried = readExpiredAttachmentHref(originalHref);
+  if (carried) {
+    var carriedBuilt = asStoredFile(carried, g2 || carried);
+    if (carriedBuilt) {
+      if (g2) {
+        carriedBuilt.part.label = truncateLabelForDisplay(g2);
+        carriedBuilt.part.fullLabel = g2;
+      }
+      return withTail(carriedBuilt);
+    }
+  }
+  if (isServiceDbAttachmentHref(originalHref, ctx.projectId)) {
+    var remotePath = extractRemotePathFromAttachmentHref(originalHref, ctx.projectId);
+    if (remotePath) {
+      var dbBuilt = asStoredFile(remotePath, getExpiredAttachmentVisiblePath(remotePath, urlLabel));
+      if (dbBuilt) return withTail(dbBuilt);
+    }
+  }
+  return withTail({
+    part: { type: "link", label: truncateLabelForDisplay(urlLabel), fullLabel: urlLabel, href: originalHref, expired: false }
+  });
+}
+function canonicalizePathForm(value) {
+  if (!value) return value;
+  try {
+    return value.normalize("NFC");
+  } catch (e) {
+    return value;
+  }
+}
+function linkUnavailableKeyForPath(remotePath) {
+  return "path:" + canonicalizePathForm(remotePath || "");
+}
+function linkUnavailableKeyForHref(href) {
+  var carried = readExpiredAttachmentHref(href);
+  if (carried) return linkUnavailableKeyForPath(carried);
+  return "href:" + canonicalizePathForm(href || "");
+}
+function linkUnavailableKeysForPath(remotePath) {
+  if (!remotePath) return [];
+  var keys = [
+    linkUnavailableKeyForPath(remotePath),
+    linkUnavailableKeyForHref(buildDisplayExpiredAttachmentHref(remotePath))
+  ];
+  return keys.filter(function(k, i) {
+    return keys.indexOf(k) === i;
+  });
+}
+function isLinkUnavailable(link, map) {
+  if (!link || !map) return false;
+  if (link.remotePath && map[linkUnavailableKeyForPath(link.remotePath)]) return true;
+  if (link.expiredHref && map[linkUnavailableKeyForHref(link.expiredHref)]) return true;
+  if (link.href && map[linkUnavailableKeyForHref(link.href)]) return true;
+  return false;
+}
+function truncateLabelForDisplay(label) {
+  if (!label) return label;
+  if (label.length <= LINK_LABEL_MAX_DISPLAY_CHARS) return label;
+  return "\u2026" + label.slice(label.length - (LINK_LABEL_MAX_DISPLAY_CHARS - 1));
+}
+
+// src/engine/retrieval_memory.ts
+var RETRIEVAL_NOTES_MAX = 6;
+var RETRIEVAL_NOTES_TOKEN_BUDGET = 1200;
+var RETRIEVAL_NOTE_MAX_ITEMS = 8;
+var RETRIEVAL_NOTE_MAX_CHARS = 600;
+var RETRIEVAL_NOTE_PREFIX = "[Retrieval note, not shown to the user";
+var FILE_KEYS = ["path", "storage_path", "storagePath", "file", "file_path", "filePath"];
+var TABLE_KEYS = ["table_name", "tableName"];
+var GROUP_KEYS = ["access_group", "accessGroup"];
+var SRC_PREFIX = "src::";
+var RESULT_WALK_MAX_NODES = 400;
+var RESULT_WALK_MAX_DEPTH = 5;
+function isWebToolName(name) {
+  return typeof name === "string" && /^web_(search|fetch)/.test(name);
+}
+function pushUnique(list, value) {
+  if (typeof value !== "string") return;
+  var v = value.trim();
+  if (!v || list.indexOf(v) !== -1 || list.length >= RETRIEVAL_NOTE_MAX_ITEMS) return;
+  list.push(v);
+}
+function pushGroup(list, value) {
+  if (typeof value === "number" && isFinite(value)) pushUnique(list, String(value));
+  else pushUnique(list, value);
+}
+function pushHit(list, path, page, sheet) {
+  if (typeof path !== "string" || !path.trim()) return;
+  var n = typeof page === "number" ? page : Number(page);
+  if (!isFinite(n) || n <= 0) return;
+  n = Math.floor(n);
+  var sh = typeof sheet === "string" && sheet.trim() ? sheet.trim() : "";
+  for (var i = 0; i < list.length; i++) {
+    if (sh ? list[i].path === path && list[i].sheet === sh : list[i].path === path && list[i].page === n) return;
+  }
+  if (list.length >= RETRIEVAL_NOTE_MAX_ITEMS) return;
+  var hit = { path: path.trim(), page: n };
+  if (sh) hit.sheet = sh;
+  list.push(hit);
+}
+function pathFromSrcId(value) {
+  if (typeof value !== "string") return null;
+  if (value.indexOf(SRC_PREFIX) !== 0) return null;
+  var rest = value.slice(SRC_PREFIX.length).trim();
+  return rest ? rest : null;
+}
+function parseJsonLoose(value) {
+  if (typeof value !== "string") return value;
+  var t = value.trim();
+  if (!t || t[0] !== "{" && t[0] !== "[") return null;
+  try {
+    return JSON.parse(t);
+  } catch (e) {
+    return null;
+  }
+}
+function readArguments(note, args) {
+  if (!args || typeof args !== "object") return;
+  var i;
+  for (i = 0; i < FILE_KEYS.length; i++) pushUnique(note.files, args[FILE_KEYS[i]]);
+  for (i = 0; i < TABLE_KEYS.length; i++) pushUnique(note.tables, args[TABLE_KEYS[i]]);
+  for (i = 0; i < GROUP_KEYS.length; i++) pushGroup(note.accessGroups, args[GROUP_KEYS[i]]);
+  if (typeof args.table === "string") pushUnique(note.tables, args.table);
+  else if (args.table && typeof args.table === "object") {
+    pushUnique(note.tables, args.table.name);
+    pushGroup(note.accessGroups, args.table.access_group);
+  }
+  var ref = pathFromSrcId(args.reference);
+  if (ref) pushUnique(note.files, ref);
+  var uid = pathFromSrcId(args.unique_id);
+  if (uid && !args.condition) pushUnique(note.files, uid);
+}
+var RESULT_STRING_MAX_CHARS = 2 * 1024 * 1024;
+function readHits(note, result) {
+  var parsed = parseJsonLoose(result);
+  if (!parsed || typeof parsed !== "object") return;
+  var visited = 0;
+  var walk = function(node, depth) {
+    if (!node || typeof node !== "object" || depth > RESULT_WALK_MAX_DEPTH) return;
+    if (++visited > RESULT_WALK_MAX_NODES) return;
+    if (Array.isArray(node)) {
+      for (var i = 0; i < node.length && visited <= RESULT_WALK_MAX_NODES; i++) walk(node[i], depth + 1);
+      return;
+    }
+    if (typeof node.path === "string" && node.page !== void 0) {
+      pushHit(note.hits, node.path, node.page, node.sheet);
+    }
+    for (var k in node) {
+      if (!Object.prototype.hasOwnProperty.call(node, k)) continue;
+      var v = node[k];
+      if (v && typeof v === "object") walk(v, depth + 1);
+      else if (typeof v === "string" && v.length > 1 && v.length <= RESULT_STRING_MAX_CHARS && (v.charAt(0) === "{" || v.charAt(0) === "[")) {
+        var inner = parseJsonLoose(v);
+        if (inner && typeof inner === "object") walk(inner, depth + 1);
+      }
+    }
+  };
+  walk(parsed, 0);
+}
+function claudeResultText(block) {
+  var c = block && block.content;
+  if (typeof c === "string") return c;
+  if (Array.isArray(c)) {
+    return c.map(function(part) {
+      return part && typeof part.text === "string" ? part.text : "";
+    }).join("\n");
+  }
+  return "";
+}
+function emptyNote(source) {
+  return { files: [], tables: [], accessGroups: [], hits: [], tools: [], web: false, source };
+}
+function noteHasContent(note) {
+  return note.files.length > 0 || note.tables.length > 0 || note.accessGroups.length > 0 || note.hits.length > 0 || note.tools.length > 0 || note.web;
+}
+function noteFromToolBlocks(body) {
+  if (!body || typeof body !== "object") return null;
+  var note = emptyNote("tools");
+  var sawTool = false;
+  var i;
+  var content = body.content;
+  if (Array.isArray(content)) {
+    var callNames = {};
+    for (i = 0; i < content.length; i++) {
+      var block = content[i];
+      if (!block || typeof block !== "object") continue;
+      var type = block.type;
+      if (type === "mcp_tool_use" || type === "tool_use") {
+        sawTool = true;
+        pushUnique(note.tools, block.name);
+        if (typeof block.id === "string" && typeof block.name === "string") callNames[block.id] = block.name;
+        readArguments(note, block.input);
+      } else if (type === "server_tool_use" || type === "web_search_tool_use") {
+        sawTool = true;
+        if (isWebToolName(block.name) || type === "web_search_tool_use") note.web = true;
+        pushUnique(note.tools, block.name || type);
+      } else if (type === "mcp_tool_result" || type === "tool_result") {
+        sawTool = true;
+        var name = typeof block.tool_use_id === "string" ? callNames[block.tool_use_id] : void 0;
+        if (!block.is_error && (name === void 0 || name === "searchText")) readHits(note, claudeResultText(block));
+      } else if (type === "web_search_tool_result" || type === "web_fetch_tool_result") {
+        sawTool = true;
+        note.web = true;
+      }
+    }
+  }
+  var output = body.output;
+  if (Array.isArray(output)) {
+    for (i = 0; i < output.length; i++) {
+      var item = output[i];
+      if (!item || typeof item !== "object") continue;
+      var kind = typeof item.type === "string" ? item.type : "";
+      if (kind === "mcp_call" || kind === "function_call") {
+        sawTool = true;
+        pushUnique(note.tools, item.name);
+        readArguments(note, parseJsonLoose(item.arguments) || item.arguments);
+        if (!item.error && item.name === "searchText") readHits(note, item.output);
+      } else if (kind.indexOf("web_search") === 0 || kind.indexOf("web_fetch") === 0) {
+        sawTool = true;
+        note.web = true;
+        pushUnique(note.tools, kind);
+      }
+    }
+  }
+  return sawTool ? note : null;
+}
+function retrievalNoteFromText(text) {
+  if (typeof text !== "string" || !text) return null;
+  var note = emptyNote("answer");
+  var link = /\]\(db:((?:[^()\n"]|\([^()\n"]*\))+)(?:"[^"\n]*")?\)/g;
+  var m;
+  while ((m = link.exec(text)) !== null) pushUnique(note.files, normalizeStoredPathTarget(m[1]));
+  var src = /src::(\S+)/g;
+  while ((m = src.exec(text)) !== null) {
+    pushUnique(note.files, normalizeStoredPathTarget(normalizeTrailingInlineToken(m[1])));
+  }
+  return noteHasContent(note) ? note : null;
+}
+function extractRetrievalNote(body, answerText) {
+  var fromTools = noteFromToolBlocks(body);
+  var fromText = retrievalNoteFromText(answerText);
+  if (!fromTools) {
+    if (fromText) return fromText;
+    return providerBodyWasRead(body) ? emptyNote("body") : null;
+  }
+  if (fromText) {
+    for (var i = 0; i < fromText.files.length; i++) pushUnique(fromTools.files, fromText.files[i]);
+  }
+  return noteHasContent(fromTools) ? fromTools : emptyNote("body");
+}
+function providerBodyWasRead(body) {
+  if (!body || typeof body !== "object") return false;
+  return Array.isArray(body.content) || Array.isArray(body.output);
+}
+function withoutWrittenNote(text) {
+  var at = typeof text === "string" ? text.indexOf(RETRIEVAL_NOTE_PREFIX) : -1;
+  if (at === -1) return text;
+  return text.replace(/\s*\[Retrieval note, not shown to the user[^\n]*(?:\]|$)/g, "").trim();
+}
+function isRetrievalNote(value) {
+  return !!value && typeof value === "object" && Array.isArray(value.files) && Array.isArray(value.tables) && Array.isArray(value.accessGroups) && Array.isArray(value.hits) && Array.isArray(value.tools);
+}
+function formatRetrievalNote(note) {
+  if (!note || !noteHasContent(note)) return "";
+  var parts = [];
+  if (note.files.length) parts.push("files " + note.files.join(", "));
+  if (note.tables.length) parts.push("tables " + note.tables.join(", "));
+  if (note.accessGroups.length) parts.push("access_group " + note.accessGroups.join(", "));
+  if (note.hits.length) {
+    var byFile = {};
+    var order = [];
+    for (var i = 0; i < note.hits.length; i++) {
+      var h = note.hits[i];
+      if (!byFile[h.path]) {
+        byFile[h.path] = [];
+        order.push(h.path);
+      }
+      byFile[h.path].push(h.page);
+    }
+    var sheetsOf = {};
+    for (var s2 = 0; s2 < note.hits.length; s2++) {
+      var hs = note.hits[s2];
+      if (hs.sheet) {
+        if (!sheetsOf[hs.path]) sheetsOf[hs.path] = [];
+        if (sheetsOf[hs.path].indexOf(hs.sheet) === -1) sheetsOf[hs.path].push(hs.sheet);
+      }
+    }
+    parts.push("searchText hits " + order.map(function(p) {
+      return sheetsOf[p] ? p + " sheet " + sheetsOf[p].join(", sheet ") : p + " p" + byFile[p].join(", p");
+    }).join("; "));
+  }
+  if (note.tools.length) parts.push("tools " + note.tools.join(", "));
+  if (note.web) parts.push("web tool used");
+  var line = RETRIEVAL_NOTE_PREFIX + ": to answer this, the tools read " + parts.join(" | ") + "]";
+  if (line.length > RETRIEVAL_NOTE_MAX_CHARS) {
+    line = line.slice(0, RETRIEVAL_NOTE_MAX_CHARS - 4) + "...]";
+  }
+  return line;
+}
+
 // src/engine/platforms.ts
 var AI_PLATFORMS = ["claude", "openai", "gemini", "grok"];
 var GEMINI_INTERACTIONS_API_URL = "https://generativelanguage.googleapis.com/v1beta/interactions";
@@ -1248,111 +1974,6 @@ Project name: "${serviceName ?? ""}"
 Project description: """${serviceDescription}"""`;
   }
   return systemPrompt;
-}
-
-// src/engine/file_name.ts
-function plainFileName(name) {
-  return String(name || "").replace(/(\.[a-z0-9]+)[^a-z0-9./][^./]*$/i, "$1");
-}
-function fileExt(name) {
-  const m = /\.([a-z0-9]+)[^./]*$/i.exec(String(name || ""));
-  return m ? m[1].toLowerCase() : "";
-}
-var PROVIDER_IMAGES = /* @__PURE__ */ new Set(["jpg", "jpeg", "png", "gif", "webp"]);
-function imageUrlsIn(text) {
-  const out = [];
-  const found = String(text || "").match(/\bhttps?:\/\/[^\s<>"'()\[\]{}|\\^`]+/gi) || [];
-  for (const raw of found) {
-    const url = raw.split("#")[0].replace(/[.,;:!*_~]+$/, "");
-    let path = url.split("?")[0].replace(/^https?:\/\/[^/]*/i, "");
-    try {
-      path = decodeURIComponent(path);
-    } catch {
-    }
-    if (PROVIDER_IMAGES.has(fileExt(path))) out.push(url);
-  }
-  return out;
-}
-var MIME_BY_EXT = {
-  txt: "text/plain",
-  md: "text/markdown",
-  csv: "text/csv",
-  tsv: "text/tab-separated-values",
-  json: "application/json",
-  html: "text/html",
-  htm: "text/html",
-  js: "text/javascript",
-  ts: "text/plain",
-  css: "text/css",
-  xml: "application/xml",
-  yaml: "text/yaml",
-  yml: "text/yaml",
-  rtf: "application/rtf",
-  pdf: "application/pdf",
-  doc: "application/msword",
-  docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-  xls: "application/vnd.ms-excel",
-  xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-  ppt: "application/vnd.ms-powerpoint",
-  pptx: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
-  hwp: "application/x-hwp",
-  hwpx: "application/hwp+zip",
-  epub: "application/epub+zip",
-  eml: "message/rfc822",
-  zip: "application/zip",
-  png: "image/png",
-  jpg: "image/jpeg",
-  jpeg: "image/jpeg",
-  gif: "image/gif",
-  webp: "image/webp",
-  svg: "image/svg+xml",
-  bmp: "image/bmp",
-  tif: "image/tiff",
-  tiff: "image/tiff",
-  heic: "image/heic",
-  heif: "image/heif",
-  avif: "image/avif",
-  mp4: "video/mp4",
-  m4v: "video/x-m4v",
-  mov: "video/quicktime",
-  webm: "video/webm",
-  mkv: "video/x-matroska",
-  avi: "video/x-msvideo",
-  wmv: "video/x-ms-wmv",
-  flv: "video/x-flv",
-  mpg: "video/mpeg",
-  mpeg: "video/mpeg",
-  "3gp": "video/3gpp",
-  "3gpp": "video/3gpp",
-  "3g2": "video/3gpp2",
-  mts: "video/mp2t",
-  m2ts: "video/mp2t",
-  ogv: "video/ogg",
-  asf: "video/x-ms-asf",
-  mp3: "audio/mpeg",
-  m4a: "audio/mp4",
-  aac: "audio/aac",
-  wav: "audio/wav",
-  ogg: "audio/ogg",
-  oga: "audio/ogg",
-  opus: "audio/opus",
-  flac: "audio/flac",
-  wma: "audio/x-ms-wma",
-  amr: "audio/amr",
-  aiff: "audio/aiff",
-  aif: "audio/aiff",
-  caf: "audio/x-caf",
-  weba: "audio/webm",
-  mka: "audio/x-matroska"
-};
-function mimeTypeOfFile(file, byName = mimeTypeOfName) {
-  const type = String(file && file.type || "");
-  const generic = !type || /^(application|binary)\/octet-stream$/i.test(type);
-  return generic ? byName(String(file && file.name || "")) || type || null : type;
-}
-function mimeTypeOfName(name) {
-  const ext = fileExt(name);
-  return Object.prototype.hasOwnProperty.call(MIME_BY_EXT, ext) ? MIME_BY_EXT[ext] : null;
 }
 
 // src/engine/office.ts
@@ -2624,622 +3245,6 @@ function mergeInto(target, src) {
   return target;
 }
 
-// src/engine/links.ts
-var EXPIRED_ATTACHMENT_URL_HOST = "_expired_.url";
-var EXPIRED_ATTACHMENT_URL_ORIGIN = "https://" + EXPIRED_ATTACHMENT_URL_HOST;
-var LINK_LABEL_MAX_DISPLAY_CHARS = 32;
-var EXPIRED_LINK_REFRESH_EXPIRES_SECONDS = 20 * 60;
-var PREVIEW_URL_EXPIRES_SECONDS = 60 * 60;
-var PREVIEW_BROWSER_CACHE_SECONDS = 7 * 24 * 60 * 60;
-var LINK_REFRESH_WINDOW_MS = (EXPIRED_LINK_REFRESH_EXPIRES_SECONDS - 5 * 60) * 1e3;
-var MINT_CACHE_GENERATION = 2;
-function mintCacheBustStamp(now) {
-  return Math.floor((now == null ? Date.now() : now) / LINK_REFRESH_WINDOW_MS);
-}
-function previewMintCacheToken(refresh) {
-  if (!refresh) return String(MINT_CACHE_GENERATION);
-  return MINT_CACHE_GENERATION + "." + mintCacheBustStamp();
-}
-var PRESIGN_SAFETY_MARGIN_MS = 60 * 1e3;
-function presignExpiryEpochMs(url) {
-  if (!url) return null;
-  var q = url.indexOf("?");
-  if (q < 0) return null;
-  var params;
-  try {
-    params = new URLSearchParams(url.slice(q + 1));
-  } catch (e) {
-    return null;
-  }
-  var v2 = params.get("Expires");
-  if (v2 && /^\d+$/.test(v2)) return parseInt(v2, 10) * 1e3;
-  var signed = params.get("X-Amz-Date");
-  var lifetime = params.get("X-Amz-Expires");
-  if (signed && lifetime && /^\d+$/.test(lifetime)) {
-    var m = /^(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})Z$/.exec(signed);
-    if (m) {
-      var at = Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +m[6]);
-      return at + parseInt(lifetime, 10) * 1e3;
-    }
-  }
-  return null;
-}
-var LINK_LABEL = "(?:(?:[^\\[\\]\\n]|\\[(?:[^\\[\\]\\n]|\\[[^\\[\\]\\n]*\\])*\\])+|[^\\]\\n]+)";
-var LINK_PATH = "(?:[^()\\n]|\\([^()\\n]*\\))+";
-function createInlineLinkRegex() {
-  return new RegExp(
-    "src::(\\S+)|\\[(" + LINK_LABEL + ")\\]\\((https?:\\/\\/(?:[^\\s()]|\\([^\\s()]*\\))+)\\)|\\[(" + LINK_LABEL + ")\\]\\((" + LINK_PATH + `)\\)|(https?:\\/\\/[^\\s<>"']+)`,
-    "g"
-  );
-}
-function pendingLinkStart(line) {
-  var linkRe = createInlineLinkRegex(), from = 0, m;
-  while ((m = linkRe.exec(line)) !== null) if (m[0].charAt(0) === "[") from = m.index + m[0].length;
-  var rest = line.slice(from);
-  var target = new RegExp("\\[" + LINK_LABEL + "\\]\\((?:[^()\\n]|\\([^()\\n]*\\))*(?:\\([^()\\n]*)?$").exec(rest);
-  if (target) return from + target.index;
-  var level = 0, found = -1;
-  for (var i = rest.length - 1; i >= 0; i--) {
-    var c = rest.charAt(i);
-    if (c === "]") level++;
-    else if (c === "[") {
-      if (level > 0) level--;
-      else found = i;
-    }
-  }
-  return found === -1 ? -1 : from + found;
-}
-function leadingFileLink(text) {
-  var m = new RegExp("^\\[(" + LINK_LABEL + ")\\]\\((" + LINK_PATH + ")\\)").exec(text || "");
-  return m ? { label: m[1], path: m[2] } : null;
-}
-function balanced(value, open, close, depth) {
-  var level = 0;
-  for (var i = 0; i < value.length; i++) {
-    var c = value.charAt(i);
-    if (c === open) {
-      if (++level > depth) return false;
-    } else if (c === close) {
-      if (--level < 0) return false;
-    }
-  }
-  return level === 0;
-}
-function storedFileLink(name, path) {
-  var label = balanced(name, "[", "]", 2) ? name : name.replace(/\]/g, "\uFF3D");
-  var target = balanced(path, "(", ")", 1) ? path : encodePathSegments(path).replace(/\(/g, "%28").replace(/\)/g, "%29");
-  return "[" + label + "](" + target + ")";
-}
-function safeDecodeURIComponent(v) {
-  try {
-    return decodeURIComponent(v);
-  } catch (e) {
-    return v;
-  }
-}
-function encodePathSegments(path) {
-  return path.split("/").filter(Boolean).map(function(s) {
-    return encodeURIComponent(s);
-  }).join("/");
-}
-function normalizeStoredPathTarget(value) {
-  var p = String(value || "").trim().replace(/\\/g, "/").replace(/^\/+/, "").replace(/\/+/g, "/");
-  if (!/\s/.test(p) && /%[0-9A-Fa-f]{2}/.test(p)) p = safeDecodeURIComponent(p);
-  return p;
-}
-function normalizeAttachmentPathCandidate(value) {
-  return safeDecodeURIComponent((value || "").trim()).replace(/\\/g, "/").replace(/^\/+/, "").replace(/\/+/g, "/");
-}
-function extractRemotePathFromAttachmentHref(href, projectId) {
-  try {
-    var parsed = new URL(href);
-    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
-    var path = normalizeAttachmentPathCandidate(parsed.pathname || "");
-    var segs = path.split("/").filter(Boolean);
-    if (!segs.length) return null;
-    var HEX = /^[a-f0-9]{32,}$/i;
-    var sid = projectId || "";
-    var start = 0;
-    while (start < segs.length) {
-      var seg = segs[start];
-      if (seg === sid || HEX.test(seg)) {
-        start++;
-        continue;
-      }
-      break;
-    }
-    var real = segs.slice(start).join("/");
-    return real || null;
-  } catch (e) {
-    return null;
-  }
-}
-function getExpiredAttachmentVisiblePath(remotePath, fallback) {
-  var n = normalizeAttachmentPathCandidate(remotePath);
-  if (n) return n;
-  return normalizeAttachmentPathCandidate(fallback || "file") || "file";
-}
-function buildDisplayExpiredAttachmentHref(remotePath, fallback) {
-  return EXPIRED_ATTACHMENT_URL_ORIGIN + "/" + encodePathSegments(getExpiredAttachmentVisiblePath(remotePath, fallback));
-}
-function isServiceDbAttachmentHref(href, projectId) {
-  if (!projectId) return false;
-  try {
-    var parsed = new URL(href);
-    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return false;
-    var segs = normalizeAttachmentPathCandidate(parsed.pathname || "").split("/").filter(Boolean);
-    return segs.length > 0 && segs[0] === projectId;
-  } catch (e) {
-    return false;
-  }
-}
-function readExpiredAttachmentHref(href) {
-  if (!href) return null;
-  try {
-    var parsed = new URL(href);
-    if (parsed.hostname !== EXPIRED_ATTACHMENT_URL_HOST) return null;
-    return normalizeAttachmentPathCandidate(parsed.pathname || "") || null;
-  } catch (e) {
-    return null;
-  }
-}
-function sanitizeAttachmentLinksForHistory(content, projectId, forAssistant) {
-  if (!content) return content;
-  if (!forAssistant && content.indexOf("Attached files:") === -1) return content;
-  return content.replace(new RegExp("\\[(" + LINK_LABEL + ")\\]\\((https?:\\/\\/[^\\s)]+)\\)", "g"), function(_m, label, href) {
-    if (!isServiceDbAttachmentHref(href, projectId)) return _m;
-    var remotePath = extractRemotePathFromAttachmentHref(href, projectId);
-    var fullPath = remotePath || normalizeAttachmentPathCandidate(label);
-    if (!fullPath) return _m;
-    return "[" + label + "](" + buildDisplayExpiredAttachmentHref(fullPath, label) + ")";
-  });
-}
-function isHttpUrlLike(target) {
-  return /^https?:\/\//i.test((target || "").trim());
-}
-function repairUrlWhitespace(href) {
-  if (!href || !/\s/.test(href)) return href;
-  var stripped = href.replace(/\s+/g, "");
-  if (/^https?:\/\/[^/\s]+\/download\/[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)?$/i.test(stripped)) return stripped;
-  return href.trim().replace(/\s/g, "%20");
-}
-function repairUrlEntities(href) {
-  if (!href || href.indexOf("&") === -1) return href;
-  var out = href, prev = "";
-  while (out !== prev) {
-    prev = out;
-    out = out.replace(/&amp;/gi, "&").replace(/&#0*38;/g, "&").replace(/&#x0*26;/gi, "&");
-  }
-  return out;
-}
-function normalizeTrailingInlineToken(value) {
-  if (!value) return value;
-  var out = value.replace(/[.,;:!?]+$/, "");
-  var trimUnmatched = function(openCh, closeCh) {
-    while (out.charAt(out.length - 1) === closeCh) {
-      var openCount = (out.match(new RegExp("\\" + openCh, "g")) || []).length;
-      var closeCount = (out.match(new RegExp("\\" + closeCh, "g")) || []).length;
-      if (closeCount > openCount) out = out.slice(0, -1);
-      else break;
-    }
-  };
-  trimUnmatched("(", ")");
-  trimUnmatched("[", "]");
-  trimUnmatched("{", "}");
-  out = out.replace(/[`'"*>]+$/, "");
-  return out;
-}
-var PREVIEWABLE_IMAGE_CONTENT_TYPES = {
-  png: "image/png",
-  jpg: "image/jpeg",
-  jpeg: "image/jpeg",
-  gif: "image/gif",
-  webp: "image/webp",
-  avif: "image/avif",
-  bmp: "image/bmp"
-};
-function previewableExtOf(nameOrPath) {
-  var v = String(nameOrPath || "");
-  var cut = v.search(/[?#]/);
-  if (cut !== -1) v = v.slice(0, cut);
-  v = plainFileName(v.replace(/[\\/]+$/, ""));
-  var dot = v.lastIndexOf(".");
-  if (dot <= 0) return "";
-  var ext = v.slice(dot + 1).trim().toLowerCase();
-  return /^[a-z0-9]+$/.test(ext) ? ext : "";
-}
-function isPreviewableImagePath(nameOrPath) {
-  return !!PREVIEWABLE_IMAGE_CONTENT_TYPES[previewableExtOf(nameOrPath)];
-}
-function previewImageContentType(nameOrPath) {
-  return PREVIEWABLE_IMAGE_CONTENT_TYPES[previewableExtOf(nameOrPath)] || null;
-}
-function mediaTimeFragment(value) {
-  var m = /^#t=(\d{1,6}(?:\.\d{1,3})?)$/.exec(String(value || ""));
-  return m ? "#t=" + m[1] : void 0;
-}
-function classifyInlineLink(full, groups, ctx) {
-  var g1 = groups[0], g2 = groups[1], g3 = groups[2], g4 = groups[3], g5 = groups[4], g6 = groups[5];
-  var dbHostPrefix = (ctx.dbHostPrefix || "").toLowerCase();
-  var fresh = function(expiredHref) {
-    return ctx.resolveFreshHref ? ctx.resolveFreshHref(expiredHref) : void 0;
-  };
-  var isDbHost = function(url) {
-    return !!dbHostPrefix && url.toLowerCase().indexOf(dbHostPrefix) === 0;
-  };
-  var asStoredFile = function(remotePath2, label) {
-    if (!remotePath2) return null;
-    var expiredHref = buildDisplayExpiredAttachmentHref(remotePath2, label);
-    var cached = fresh(expiredHref);
-    var part = {
-      type: "link",
-      label: truncateLabelForDisplay(label),
-      fullLabel: label,
-      href: cached || expiredHref,
-      expired: !cached,
-      expiredHref,
-      remotePath: remotePath2
-    };
-    var ext = previewableExtOf(remotePath2);
-    var ct = PREVIEWABLE_IMAGE_CONTENT_TYPES[ext];
-    if (ct) part.image = { ext, contentType: ct };
-    return { part };
-  };
-  if (g1) {
-    var rawPath = normalizeTrailingInlineToken(g1);
-    var tail = full.slice(("src::" + rawPath).length);
-    var srcIsUrl = isHttpUrlLike(rawPath);
-    if (srcIsUrl && !isDbHost(rawPath) && !readExpiredAttachmentHref(rawPath)) {
-      var srcUrl = repairUrlEntities(rawPath);
-      return {
-        part: { type: "link", label: truncateLabelForDisplay(srcUrl), fullLabel: srcUrl, href: srcUrl, expired: false },
-        tail
-      };
-    }
-    var srcPath = readExpiredAttachmentHref(rawPath) || (srcIsUrl ? extractRemotePathFromAttachmentHref(rawPath, ctx.projectId) || normalizeAttachmentPathCandidate(rawPath) : normalizeStoredPathTarget(rawPath));
-    var srcBuilt = asStoredFile(srcPath, srcPath);
-    return srcBuilt ? { part: srcBuilt.part, tail } : null;
-  }
-  if (g4 && g5) {
-    var dbTarget = /^db:(.+)$/i.exec(g5.trim());
-    if (dbTarget) {
-      var rawDbPath = normalizeStoredPathTarget(dbTarget[1].replace(/\s+"[^"\n]*"\s*$/, ""));
-      var timeMatch = /^([\s\S]*\S)(#t=\d{1,6}(?:\.\d{1,3})?)$/.exec(rawDbPath);
-      var timeFragment = timeMatch ? mediaTimeFragment(timeMatch[2]) : void 0;
-      if (timeMatch && timeFragment) rawDbPath = timeMatch[1];
-      var declared = asStoredFile(rawDbPath, g4);
-      if (!declared) return null;
-      declared.part.label = truncateLabelForDisplay(g4);
-      declared.part.fullLabel = g4;
-      if (timeFragment) {
-        declared.part.fragment = timeFragment;
-        if (!declared.part.expired) declared.part.href = declared.part.href + timeFragment;
-      }
-      return declared;
-    }
-    if (isHttpUrlLike(g5)) {
-      return classifyInlineLink(full, [void 0, g4, repairUrlWhitespace(g5), void 0, void 0, void 0], ctx);
-    }
-    var trimmedTarget = g5.trim();
-    if (/^[a-z][a-z0-9+.-]*:/i.test(trimmedTarget) || trimmedTarget.charAt(0) === "#") {
-      return {
-        part: { type: "link", label: truncateLabelForDisplay(g4), fullLabel: g4, href: trimmedTarget, expired: false }
-      };
-    }
-    var built = asStoredFile(normalizeAttachmentPathCandidate(g5), g4);
-    if (!built) return null;
-    built.part.label = truncateLabelForDisplay(g4);
-    built.part.fullLabel = g4;
-    return built;
-  }
-  var originalHref = g3 || g6 || "";
-  if (!originalHref) return null;
-  originalHref = repairUrlEntities(originalHref);
-  var urlTail;
-  if (!g3 && g6) {
-    var trimmedUrl = normalizeTrailingInlineToken(originalHref);
-    if (trimmedUrl !== originalHref) urlTail = originalHref.slice(trimmedUrl.length);
-    originalHref = trimmedUrl;
-  }
-  var withTail = function(r) {
-    return urlTail ? { part: r.part, tail: urlTail } : r;
-  };
-  var urlLabel = g2 || originalHref;
-  var carried = readExpiredAttachmentHref(originalHref);
-  if (carried) {
-    var carriedBuilt = asStoredFile(carried, g2 || carried);
-    if (carriedBuilt) {
-      if (g2) {
-        carriedBuilt.part.label = truncateLabelForDisplay(g2);
-        carriedBuilt.part.fullLabel = g2;
-      }
-      return withTail(carriedBuilt);
-    }
-  }
-  if (isServiceDbAttachmentHref(originalHref, ctx.projectId)) {
-    var remotePath = extractRemotePathFromAttachmentHref(originalHref, ctx.projectId);
-    if (remotePath) {
-      var dbBuilt = asStoredFile(remotePath, getExpiredAttachmentVisiblePath(remotePath, urlLabel));
-      if (dbBuilt) return withTail(dbBuilt);
-    }
-  }
-  return withTail({
-    part: { type: "link", label: truncateLabelForDisplay(urlLabel), fullLabel: urlLabel, href: originalHref, expired: false }
-  });
-}
-function canonicalizePathForm(value) {
-  if (!value) return value;
-  try {
-    return value.normalize("NFC");
-  } catch (e) {
-    return value;
-  }
-}
-function linkUnavailableKeyForPath(remotePath) {
-  return "path:" + canonicalizePathForm(remotePath || "");
-}
-function linkUnavailableKeyForHref(href) {
-  var carried = readExpiredAttachmentHref(href);
-  if (carried) return linkUnavailableKeyForPath(carried);
-  return "href:" + canonicalizePathForm(href || "");
-}
-function linkUnavailableKeysForPath(remotePath) {
-  if (!remotePath) return [];
-  var keys = [
-    linkUnavailableKeyForPath(remotePath),
-    linkUnavailableKeyForHref(buildDisplayExpiredAttachmentHref(remotePath))
-  ];
-  return keys.filter(function(k, i) {
-    return keys.indexOf(k) === i;
-  });
-}
-function isLinkUnavailable(link, map) {
-  if (!link || !map) return false;
-  if (link.remotePath && map[linkUnavailableKeyForPath(link.remotePath)]) return true;
-  if (link.expiredHref && map[linkUnavailableKeyForHref(link.expiredHref)]) return true;
-  if (link.href && map[linkUnavailableKeyForHref(link.href)]) return true;
-  return false;
-}
-function truncateLabelForDisplay(label) {
-  if (!label) return label;
-  if (label.length <= LINK_LABEL_MAX_DISPLAY_CHARS) return label;
-  return "\u2026" + label.slice(label.length - (LINK_LABEL_MAX_DISPLAY_CHARS - 1));
-}
-
-// src/engine/retrieval_memory.ts
-var RETRIEVAL_NOTES_MAX = 6;
-var RETRIEVAL_NOTES_TOKEN_BUDGET = 1200;
-var RETRIEVAL_NOTE_MAX_ITEMS = 8;
-var RETRIEVAL_NOTE_MAX_CHARS = 600;
-var RETRIEVAL_NOTE_PREFIX = "[Retrieval note, not shown to the user";
-var FILE_KEYS = ["path", "storage_path", "storagePath", "file", "file_path", "filePath"];
-var TABLE_KEYS = ["table_name", "tableName"];
-var GROUP_KEYS = ["access_group", "accessGroup"];
-var SRC_PREFIX = "src::";
-var RESULT_WALK_MAX_NODES = 400;
-var RESULT_WALK_MAX_DEPTH = 5;
-function isWebToolName(name) {
-  return typeof name === "string" && /^web_(search|fetch)/.test(name);
-}
-function pushUnique(list, value) {
-  if (typeof value !== "string") return;
-  var v = value.trim();
-  if (!v || list.indexOf(v) !== -1 || list.length >= RETRIEVAL_NOTE_MAX_ITEMS) return;
-  list.push(v);
-}
-function pushGroup(list, value) {
-  if (typeof value === "number" && isFinite(value)) pushUnique(list, String(value));
-  else pushUnique(list, value);
-}
-function pushHit(list, path, page, sheet) {
-  if (typeof path !== "string" || !path.trim()) return;
-  var n = typeof page === "number" ? page : Number(page);
-  if (!isFinite(n) || n <= 0) return;
-  n = Math.floor(n);
-  var sh = typeof sheet === "string" && sheet.trim() ? sheet.trim() : "";
-  for (var i = 0; i < list.length; i++) {
-    if (sh ? list[i].path === path && list[i].sheet === sh : list[i].path === path && list[i].page === n) return;
-  }
-  if (list.length >= RETRIEVAL_NOTE_MAX_ITEMS) return;
-  var hit = { path: path.trim(), page: n };
-  if (sh) hit.sheet = sh;
-  list.push(hit);
-}
-function pathFromSrcId(value) {
-  if (typeof value !== "string") return null;
-  if (value.indexOf(SRC_PREFIX) !== 0) return null;
-  var rest = value.slice(SRC_PREFIX.length).trim();
-  return rest ? rest : null;
-}
-function parseJsonLoose(value) {
-  if (typeof value !== "string") return value;
-  var t = value.trim();
-  if (!t || t[0] !== "{" && t[0] !== "[") return null;
-  try {
-    return JSON.parse(t);
-  } catch (e) {
-    return null;
-  }
-}
-function readArguments(note, args) {
-  if (!args || typeof args !== "object") return;
-  var i;
-  for (i = 0; i < FILE_KEYS.length; i++) pushUnique(note.files, args[FILE_KEYS[i]]);
-  for (i = 0; i < TABLE_KEYS.length; i++) pushUnique(note.tables, args[TABLE_KEYS[i]]);
-  for (i = 0; i < GROUP_KEYS.length; i++) pushGroup(note.accessGroups, args[GROUP_KEYS[i]]);
-  if (typeof args.table === "string") pushUnique(note.tables, args.table);
-  else if (args.table && typeof args.table === "object") {
-    pushUnique(note.tables, args.table.name);
-    pushGroup(note.accessGroups, args.table.access_group);
-  }
-  var ref = pathFromSrcId(args.reference);
-  if (ref) pushUnique(note.files, ref);
-  var uid = pathFromSrcId(args.unique_id);
-  if (uid) pushUnique(note.files, uid);
-}
-var RESULT_STRING_MAX_CHARS = 2 * 1024 * 1024;
-function readHits(note, result) {
-  var parsed = parseJsonLoose(result);
-  if (!parsed || typeof parsed !== "object") return;
-  var visited = 0;
-  var walk = function(node, depth) {
-    if (!node || typeof node !== "object" || depth > RESULT_WALK_MAX_DEPTH) return;
-    if (++visited > RESULT_WALK_MAX_NODES) return;
-    if (Array.isArray(node)) {
-      for (var i = 0; i < node.length && visited <= RESULT_WALK_MAX_NODES; i++) walk(node[i], depth + 1);
-      return;
-    }
-    if (typeof node.path === "string" && node.page !== void 0) {
-      pushHit(note.hits, node.path, node.page, node.sheet);
-    }
-    for (var k in node) {
-      if (!Object.prototype.hasOwnProperty.call(node, k)) continue;
-      var v = node[k];
-      if (v && typeof v === "object") walk(v, depth + 1);
-      else if (typeof v === "string" && v.length > 1 && v.length <= RESULT_STRING_MAX_CHARS && (v.charAt(0) === "{" || v.charAt(0) === "[")) {
-        var inner = parseJsonLoose(v);
-        if (inner && typeof inner === "object") walk(inner, depth + 1);
-      }
-    }
-  };
-  walk(parsed, 0);
-}
-function claudeResultText(block) {
-  var c = block && block.content;
-  if (typeof c === "string") return c;
-  if (Array.isArray(c)) {
-    return c.map(function(part) {
-      return part && typeof part.text === "string" ? part.text : "";
-    }).join("\n");
-  }
-  return "";
-}
-function emptyNote(source) {
-  return { files: [], tables: [], accessGroups: [], hits: [], tools: [], web: false, source };
-}
-function noteHasContent(note) {
-  return note.files.length > 0 || note.tables.length > 0 || note.accessGroups.length > 0 || note.hits.length > 0 || note.tools.length > 0 || note.web;
-}
-function noteFromToolBlocks(body) {
-  if (!body || typeof body !== "object") return null;
-  var note = emptyNote("tools");
-  var sawTool = false;
-  var i;
-  var content = body.content;
-  if (Array.isArray(content)) {
-    var callNames = {};
-    for (i = 0; i < content.length; i++) {
-      var block = content[i];
-      if (!block || typeof block !== "object") continue;
-      var type = block.type;
-      if (type === "mcp_tool_use" || type === "tool_use") {
-        sawTool = true;
-        pushUnique(note.tools, block.name);
-        if (typeof block.id === "string" && typeof block.name === "string") callNames[block.id] = block.name;
-        readArguments(note, block.input);
-      } else if (type === "server_tool_use" || type === "web_search_tool_use") {
-        sawTool = true;
-        if (isWebToolName(block.name) || type === "web_search_tool_use") note.web = true;
-        pushUnique(note.tools, block.name || type);
-      } else if (type === "mcp_tool_result" || type === "tool_result") {
-        sawTool = true;
-        var name = typeof block.tool_use_id === "string" ? callNames[block.tool_use_id] : void 0;
-        if (!block.is_error && (name === void 0 || name === "searchText")) readHits(note, claudeResultText(block));
-      } else if (type === "web_search_tool_result" || type === "web_fetch_tool_result") {
-        sawTool = true;
-        note.web = true;
-      }
-    }
-  }
-  var output = body.output;
-  if (Array.isArray(output)) {
-    for (i = 0; i < output.length; i++) {
-      var item = output[i];
-      if (!item || typeof item !== "object") continue;
-      var kind = typeof item.type === "string" ? item.type : "";
-      if (kind === "mcp_call" || kind === "function_call") {
-        sawTool = true;
-        pushUnique(note.tools, item.name);
-        readArguments(note, parseJsonLoose(item.arguments) || item.arguments);
-        if (!item.error && item.name === "searchText") readHits(note, item.output);
-      } else if (kind.indexOf("web_search") === 0 || kind.indexOf("web_fetch") === 0) {
-        sawTool = true;
-        note.web = true;
-        pushUnique(note.tools, kind);
-      }
-    }
-  }
-  return sawTool ? note : null;
-}
-function retrievalNoteFromText(text) {
-  if (typeof text !== "string" || !text) return null;
-  var note = emptyNote("answer");
-  var link = /\]\(db:((?:[^()\n"]|\([^()\n"]*\))+)(?:"[^"\n]*")?\)/g;
-  var m;
-  while ((m = link.exec(text)) !== null) pushUnique(note.files, normalizeStoredPathTarget(m[1]));
-  var src = /src::(\S+)/g;
-  while ((m = src.exec(text)) !== null) {
-    pushUnique(note.files, normalizeStoredPathTarget(normalizeTrailingInlineToken(m[1])));
-  }
-  return noteHasContent(note) ? note : null;
-}
-function extractRetrievalNote(body, answerText) {
-  var fromTools = noteFromToolBlocks(body);
-  var fromText = retrievalNoteFromText(answerText);
-  if (!fromTools) {
-    if (fromText) return fromText;
-    return providerBodyWasRead(body) ? emptyNote("body") : null;
-  }
-  if (fromText) {
-    for (var i = 0; i < fromText.files.length; i++) pushUnique(fromTools.files, fromText.files[i]);
-  }
-  return noteHasContent(fromTools) ? fromTools : emptyNote("body");
-}
-function providerBodyWasRead(body) {
-  if (!body || typeof body !== "object") return false;
-  return Array.isArray(body.content) || Array.isArray(body.output);
-}
-function isRetrievalNote(value) {
-  return !!value && typeof value === "object" && Array.isArray(value.files) && Array.isArray(value.tables) && Array.isArray(value.accessGroups) && Array.isArray(value.hits) && Array.isArray(value.tools);
-}
-function formatRetrievalNote(note) {
-  if (!note || !noteHasContent(note)) return "";
-  var parts = [];
-  if (note.files.length) parts.push("files " + note.files.join(", "));
-  if (note.tables.length) parts.push("tables " + note.tables.join(", "));
-  if (note.accessGroups.length) parts.push("access_group " + note.accessGroups.join(", "));
-  if (note.hits.length) {
-    var byFile = {};
-    var order = [];
-    for (var i = 0; i < note.hits.length; i++) {
-      var h = note.hits[i];
-      if (!byFile[h.path]) {
-        byFile[h.path] = [];
-        order.push(h.path);
-      }
-      byFile[h.path].push(h.page);
-    }
-    var sheetsOf = {};
-    for (var s2 = 0; s2 < note.hits.length; s2++) {
-      var hs = note.hits[s2];
-      if (hs.sheet) {
-        if (!sheetsOf[hs.path]) sheetsOf[hs.path] = [];
-        if (sheetsOf[hs.path].indexOf(hs.sheet) === -1) sheetsOf[hs.path].push(hs.sheet);
-      }
-    }
-    parts.push("searchText hits " + order.map(function(p) {
-      return sheetsOf[p] ? p + " sheet " + sheetsOf[p].join(", sheet ") : p + " p" + byFile[p].join(", p");
-    }).join("; "));
-  }
-  if (note.tools.length) parts.push("tools " + note.tools.join(", "));
-  if (note.web) parts.push("web tool used");
-  var line = RETRIEVAL_NOTE_PREFIX + ": this turn used " + parts.join(" | ") + "]";
-  if (line.length > RETRIEVAL_NOTE_MAX_CHARS) {
-    line = line.slice(0, RETRIEVAL_NOTE_MAX_CHARS - 4) + "...]";
-  }
-  return line;
-}
-
 // src/engine/budget.ts
 var CONTEXT_WINDOW_DEFAULT = { claude: 2e5, openai: 128e3, gemini: 1e6, grok: 5e5 };
 var CONTEXT_WINDOW_BY_MODEL = {
@@ -3444,9 +3449,12 @@ function applyRetrievalNotes(messages, latestIndex) {
     if (!line) continue;
     var cost = estimateTextTokens(line) + 2;
     if (tokens + cost > RETRIEVAL_NOTES_TOKEN_BUDGET) break;
+    var q = i - 1;
+    while (q >= 0 && messages[q] && messages[q].role === "assistant") q--;
+    if (q < 0 || q === latestIndex || !messages[q]) continue;
     tokens += cost;
     used++;
-    out[i] = Object.assign({}, m, { content: (m.content || "") + "\n\n" + line });
+    out[q] = Object.assign({}, out[q], { content: (out[q].content || "") + "\n\n" + line });
   }
   return { messages: out, notesUsed: used, noteTokens: tokens };
 }
@@ -3564,7 +3572,7 @@ function withMcpParams(base, params) {
 var mcpContextParam = (platform, model) => getModelContextWindow(platform, model);
 var mcpSlowCallWait = (platform) => platform === "gemini" ? 6 : void 0;
 var mcpIndexingUrl = (platform = "openai", model) => withMcpParams(mcpUrl(), { profile: "index", ctx: mcpContextParam(platform, model), wait: mcpSlowCallWait(platform) });
-var mcpChatUrl = (endpointUrl, platform, model) => withMcpParams(endpointUrl, { profile: "chat", ctx: mcpContextParam(platform, model), wait: mcpSlowCallWait(platform) });
+var mcpChatUrl = (endpointUrl, platform, model, turn) => withMcpParams(endpointUrl, { profile: "chat", ctx: mcpContextParam(platform, model), wait: mcpSlowCallWait(platform), turn: turn?.message });
 function mcpEndpointFor(anonymous, publicProjectId, service) {
   if (!anonymous) return { url: mcpUrl(), token: "$ACCESS_TOKEN" };
   const project = publicProjectId || service;
@@ -4001,7 +4009,7 @@ async function callClaudeWithPublicMcp(prompt, service, owner, messages, system,
     fileUrls,
     mcpServer: {
       name: MCP_NAME,
-      url: mcpChatUrl(endpoint.url, "claude", model || DEFAULT_CLAUDE_MODEL),
+      url: mcpChatUrl(endpoint.url, "claude", model || DEFAULT_CLAUDE_MODEL, turn),
       // Omitted entirely for an anonymous turn; the `if (mcpServer.authorizationToken)`
       // guard below drops the key rather than sending an empty one.
       authorizationToken: endpoint.token
@@ -4011,7 +4019,7 @@ async function callOpenAIWithPublicMcp(prompt, service, owner, messages, system,
   const endpoint = mcpEndpointFor(mcpScope?.anonymous, mcpScope?.publicProjectId, service);
   const resolvedModel = model || DEFAULT_OPENAI_MODEL;
   const imageDetail = getOpenAIImageDetail(resolvedModel);
-  const serverUrl = mcpChatUrl(endpoint.url, "openai", resolvedModel);
+  const serverUrl = mcpChatUrl(endpoint.url, "openai", resolvedModel, turn);
   const web = await resolveWebAccess(service);
   const effortFields = chatEffortFields("openai", resolvedModel, await resolveAnswerMode(service));
   let listedTools;
@@ -4021,7 +4029,7 @@ async function callOpenAIWithPublicMcp(prompt, service, owner, messages, system,
     turn.mcpToolsService = void 0;
     turn.mcpToolsItemId = void 0;
     if (turn.reuseMcpToolList && !mcpListToolsReuseOff && !mcpListToolsOffStored(service)) {
-      turn.mcpToolsKey = mcpListToolsKey(serverUrl, mcpScope?.anonymous, service, mcpScope?.publicProjectId, turn.userId);
+      turn.mcpToolsKey = mcpListToolsKey(mcpChatUrl(endpoint.url, "openai", resolvedModel), mcpScope?.anonymous, service, mcpScope?.publicProjectId, turn.userId);
       turn.mcpToolsService = service;
       listedTools = mcpListToolsCache.get(turn.mcpToolsKey);
       turn.mcpToolsInjected = !!listedTools;
@@ -4154,7 +4162,7 @@ async function callWirePlatformWithPublicMcp(platform, prompt, service, owner, m
         }))
       ],
       tools: [
-        wireMcpTool(mcpChatUrl(endpoint.url, platform, resolvedModel), endpoint.token),
+        wireMcpTool(mcpChatUrl(endpoint.url, platform, resolvedModel, turn), endpoint.token),
         ...webToolsForChat(platform, web, service)
       ]
     }
@@ -4447,9 +4455,12 @@ function extractClaudeText(response) {
   response.content.forEach((block, at) => {
     if (block?.type === "text") parts.push({ at, text: block.text || "" });
   });
-  return joinClaudeText(parts);
+  return withoutWrittenNote(joinClaudeText(parts));
 }
 function extractOpenAIText(response) {
+  return withoutWrittenNote(readOpenAIText(response));
+}
+function readOpenAIText(response) {
   response = providerDocument(response);
   if (typeof response?.output_text === "string" && response.output_text.length) {
     return response.output_text;
@@ -6653,7 +6664,10 @@ var DATA_TOOL_NAMES = [
   "getUniqueId",
   "getTables",
   "getTags",
-  "getIndexes"
+  "getIndexes",
+  // the file list they answer with is what such an answer is about
+  "deleteFiles",
+  "restoreFiles"
 ];
 var NO_DATA_TOOL_MARK = "No bucket data was read for this answer";
 function citationFileName(path) {
@@ -7592,6 +7606,10 @@ function toolLines(tool, i, lang) {
       return ko ? ["\uAE30\uB85D\uC744 \uC218\uC815\uD558\uB294 \uC911", T.ko.still] : ["Updating records", T.en.still];
     case "deleteRecords":
       return ko ? ["\uAE30\uB85D\uC744 \uC0AD\uC81C\uD558\uB294 \uC911", T.ko.still] : ["Deleting records", T.en.still];
+    case "deleteFiles":
+      return ko ? ["\uC0AD\uC81C\uD560 \uD30C\uC77C\uC744 \uD655\uC778\uD558\uB294 \uC911", T.ko.still] : ["Checking the files to delete", T.en.still];
+    case "restoreFiles":
+      return ko ? ["\uC0AD\uC81C\uB41C \uD30C\uC77C\uC744 \uD655\uC778\uD558\uB294 \uC911", T.ko.still] : ["Checking deleted files", T.en.still];
     case "getTemporaryUrl":
       return ko ? [f ? f + " \uB9C1\uD06C\uB97C \uB9CC\uB4DC\uB294 \uC911" : "\uB9C1\uD06C\uB97C \uB9CC\uB4DC\uB294 \uC911", T.ko.still] : [f ? "Getting a link to " + f : "Getting a link", T.en.still];
     case "getToolResponsePage":
@@ -10896,8 +10914,10 @@ var _ChatSession = class _ChatSession {
       ownerKey: params.key
     };
     var watermark = self._recNewestKnownId(params.key);
+    var message = newClientRef();
     var post = function() {
       turn = self._newChatTurn(params.aiPlatform);
+      if (!self.host.getIdentity().anonymous) turn.message = message;
       if (crefSupported()) {
         turn.cref = newClientRef();
         self._stampCref(params.key, params.userLid, params.placeholderLid, turn.cref);
@@ -16668,6 +16688,6 @@ function chatRows(messages, uploads, o) {
   return rows;
 }
 
-export { AI_PLATFORMS, ANSWER_MODES, ANSWER_MODE_HINTS, ANSWER_MODE_LABELS, ANSWER_MODE_OPTIONS, ANSWER_MODE_SETTING_LABEL, BG_INDEXING_QUEUE_SUFFIX, BOM, BOM_EXTS, CHAT_ACTIVITY_ROTATE_MS, CHAT_ACTIVITY_TEXT_QUIET_MS, CHAT_GREETING_MAX_LENGTH, CLAUDE_INPUT_CAP_RATIO, CLAUDE_PER_REQUEST_INPUT_CAP, CONTENT_CLAIM_PREFIX, CONTEXT_WINDOW_BY_MODEL, CONTEXT_WINDOW_DEFAULT, ChatSession, DATA_TOOL_NAMES, DEFAULT_ANSWER_MODE, DEFAULT_CLAUDE_MODEL, DEFAULT_CONTEXT_WINDOW, DEFAULT_GEMINI_MODEL, DEFAULT_GROK_MODEL, DEFAULT_MODEL_BY_PLATFORM, DEFAULT_OPENAI_MODEL, DEFAULT_SHARE_IDENTICAL_FILES, DEFAULT_SKIP_DUPLICATE_FILES, DEFAULT_UPLOAD_ACCESS_GROUP, DEFAULT_WEB_ACCESS, DUPLICATE_LOOKUP_LIMIT, DUPLICATE_LOOKUP_MAX_CANDIDATES, DUPLICATE_LOOKUP_TIMEOUT_MS, EMPTY_INDEXING_REPLY, EXPIRED_ATTACHMENT_URL_HOST, EXPIRED_ATTACHMENT_URL_ORIGIN, EXPIRED_LINK_REFRESH_EXPIRES_SECONDS, EXT_CONTENT_TYPES, FILE_GROUP_HEADER, FILE_INDEX_LABELS, FOLDER_ACCESS_GROUPS_KEY, GEMINI_INTERACTIONS_API_URL, GROK_RESPONSES_API_URL, HISTORY_BUDGET_RATIO, HISTORY_FILL_SLACK_PX, HISTORY_TOKEN_BUDGET, HTML_EXTS, HTML_HEAD_WINDOW, IMAGE_PREVIEWS_PER_MESSAGE, INDEXING_COMPLETE_MARKER, INDEXING_MAX_OUTPUT_TOKENS, INDEX_PAGES_PER_PULL, INDEX_ROWS_STEP, INDEX_RUN_PAGE_LIMIT, INDEX_RUN_RECHECK_MAX, INDEX_STOPPED_REASON, INLINE_LINK_GLYPH, INLINE_LINK_UNAVAILABLE_GLYPH, INLINE_LINK_UNAVAILABLE_SUFFIX, INPUT_CAP_RATIO, LINKED_COPY_TAG, LINK_LABEL_MAX_DISPLAY_CHARS, LINK_REFRESH_WINDOW_MS, LOOK_DEADLINE_MS, LOOK_FAST_MS, LOOK_SLOW_MS, LOOK_STALE_MS, LookScheduler, MAX_CONCURRENT_BG_POLLS, MAX_HISTORY_FILL_PAGES, MAX_HISTORY_MESSAGES, MAX_OUTPUT_BY_MODEL, MAX_OUTPUT_TOKENS, MAX_PARSED_CONTENT_CHARS, MAX_UPLOAD_ACCESS_LEVEL, MCP_NAME, MINT_CACHE_GENERATION, MIN_INPUT_TOKEN_BUDGET, MIN_PER_REQUEST_INPUT_CAP, MIN_UPLOAD_ACCESS_LEVEL, NOT_SENT_TEXT, NO_DATA_TOOL_MARK, OUTPUT_TOKEN_RESERVE, OVERWRITE_QUESTION, PAGE_TEXT_TABLE, POLL_INTERVAL, PRESIGN_SAFETY_MARGIN_MS, PREVIEWABLE_IMAGE_CONTENT_TYPES, PREVIEW_BROWSER_CACHE_SECONDS, PREVIEW_LAYOUT_BOX_SELECTOR, PREVIEW_URL_EXPIRES_SECONDS, PROJECT_SETTINGS_ACCESS_GROUP, PROJECT_SETTINGS_TABLE, PROJECT_SETTINGS_UNIQUE_ID, RENDER_FROM_TOKEN, REQUEST_GONE_TEXT, REQUEST_UNREACHABLE_TEXT, RETRIEVAL_NOTES_MAX, RETRIEVAL_NOTES_TOKEN_BUDGET, RETRIEVAL_NOTE_MAX_CHARS, RETRIEVAL_NOTE_MAX_ITEMS, RETRIEVAL_NOTE_PREFIX, RTF_EXTS, RUN_RECORD_WORKING_STALE_MS, SHARE_IDENTICAL_FILES_KEY, STREAM_POLL_INTERVAL, TOOL_AND_RESPONSE_BUFFER, UNANSWERED_TURN_NOTE, UPLOAD_ACCESS_GROUPS, UPLOAD_ACCESS_HINTS, UPLOAD_ACCESS_LABELS, UPLOAD_ACCESS_OPTIONS, UPLOAD_CANCELLED_MESSAGE, XML_EXTS, __resetSplitHistoryState, accessSettingForPathFrom, accessSettingFrom, adoptLiveTextIntoRunningRow, adoptLocalAnswerIntoPage, answerModeFrom, answerUsedNoDataTool, applyEncodingDeclaration, applyRetrievalNotes, asAiPlatform, asksUploadAccessForPathFrom, asksUploadAccessFrom, bgIndexingQueueName, buildAiAgentValue, buildBoundedChatMessages, buildChatDisplayList, buildChatGreeting, buildChatSystemPrompt, buildDisplayExpiredAttachmentHref, buildHistoryItemFullId, buildIndexingContinueMessage, buildIndexingMediaContinueTemplate, buildIndexingMediaMessage, buildIndexingRenderContinueTemplate, buildIndexingRenderMessage, buildIndexingSystemPrompt, buildIndexingUserMessage, buildIndexingWindowMessage, cachedProjectSettings, callClaudeWithMcp, callClaudeWithPublicMcp, callOpenAIWithPublicMcp, callWirePlatformWithPublicMcp, canUploadAtAccessGroup, canonicalizePathForm, chatActivityLine, chatActivityOf, chatCacheKey, chatEffortFields, chatEngineConfig, chatGreetingFrom, chatRows, chatStarterQuestions, chatStreamWiring, chatUploadLabel, chatUploadQuery, chatUploadRecords, chatUploadTime, chatUploadsOf, chatWindowCut, citationFileName, citationLinkPart, citationsFor, classifyInlineLink, clearAttachmentParsers, clearImagePreviewCache, clearProjectSettings, closeUnansweredTurns, composeUserMessage, configureChatEngine, configureProjectSettings, contentTypeForExt, copiesByOriginal, copiesToPromote, copyCountLabel, copyCountTitle, copyStatusOf, createHistoryFiller, createIndexRunReader, createInlineLinkRegex, createScrollAnchor, createSseParser, createTopPull, crefSupported, csrEnvelopeError, describeStoredCopy, encodePathSegments, encodingClassForExt, ensureHtmlCharset, ensureXmlEncoding, escapeInlineHtml, escapeRtfNonAscii, estimateMessageTokens, estimateTextTokens, extOf, extractClaudeText, extractLastUserTextFromRequest, extractOpenAIText, extractRemotePathFromAttachmentHref, extractRetrievalNote, fetchLiveIndexingKeys, fileExt, fileGroupHeader, fileIndexStatus, fileNameOf, fillHistoryViewport, filterListByClearHorizon, findAttachmentParser, findDuplicateUpload, findIdenticalFiles, folderAccessGroupForPathFrom, folderAccessGroupsFrom, formatChatTimestamp, formatDuration, formatIndexDuration, formatLinkDuration, formatRetrievalNote, getAttachmentParsers, getChatHistory, getContextWindow, getErrorMessage, getExpiredAttachmentVisiblePath, getInputTokenBudget, getMaxOutputTokens, getModelContextWindow, getProjectContextWindow, getSplitChatHistory, getVisionProfile, groupAttachmentFailures, hasBom, hydrateImagePreviews, identicalLinkReasonText, imageUrlsIn, indexDoneUniqueId, indexGroupDurationLabel, indexGroupLinkedLabel, indexGroupMissingText, indexRunOf, indexRunStopped, indexScopeKey, indexingAccessGroup, indexingAccessGroupLiteral, isAiPlatform, isAuthExpiredError, isBgIndexingQueue, isCsrStatusEnvelope, isDataToolName, isDuplicateCandidateId, isErrorResponseBody, isFileQueued, isHttpUrlLike, isImageVisionFile, isIndexingRequestText, isLinkUnavailable, isMediaFile, isNonRetryableRequestError, isNotExistsError, isOfficeFile, isPagedReadFile, isPreviewableImagePath, isProviderApiKeyError, isResponsesPlatform, isRetriedFailure, isRetrievalNote, isReturnTrigger, isServerExtractable, isServiceDbAttachmentHref, isTransportFailure, isTurnSubmitting, isUploadAccessLevel, isUploadCancelledError, isWindowedReadFile, joinClaudeText, leadingFileLink, linkIdenticalFile, linkTitle, linkUnavailableKeyForHref, linkUnavailableKeyForPath, linkUnavailableKeysForPath, linkedMarkerOf, linkedRowLabel, listClaudeModels, listContentClaims, listIndexSteps, listLinkedCopies, listOpenAIModels, listQueuedIndexPasses, listedRequestText, liveSafePrefix, loadProjectSettings, looksLikeRtf, makeExtractPlaceholder, mapHistoryListToMessages, markImagePreviewStale, mayKeepStreamedAnswer, md5OfFile, mediaFileKind, mediaTimeFragment, messageTimeMs, mimeTypeOfFile, mimeTypeOfName, mintCacheBustStamp, missingContentOf, missingContentText, needsBomForExt, newChatUpload, newClientRef, nextPlace, normalizeAnswerMode, normalizeAttachmentPathCandidate, normalizeChatGreeting, normalizeExt, normalizeFolderPath, normalizeProjectAccessSetting, normalizeShareIdenticalFiles, normalizeSkipDuplicateFiles, normalizeStoredPathTarget, normalizeTextContent, normalizeTrailingInlineToken, normalizeUploadAccessGroup, normalizeWebAccess, noteChatActivity, notifyAgentSaveAttachment, olderChatWindow, olderHistorySource, oldestChatTime, pageOptions, parseAiAgentValue, parseAttachmentContent, parseIndexingLabel, parseIndexingRequestText, parseLinkedReply, patchProjectSettings, peekImagePreviewUrl, pendingLinkStart, plainFileName, platformApiUrl, prepareDownloadText, presignExpiryEpochMs, previewImageContentType, previewLayoutBox, previewMintCacheToken, previewableExtOf, primeProjectSettings, projectAccessSetting, projectAccessSettingForPath, projectAnswerMode, projectAsksUploadAccess, projectAsksUploadAccessForPath, projectChatGreeting, projectFolderAccessGroups, projectSettingsSettled, projectShareIdenticalFiles, projectSkipDuplicateFiles, projectUploadAccessGroup, projectUploadAccessGroupForPath, projectWebAccess, promotableCopies, providerBodyWasRead, providerDocument, queueFileIndexReset, readExpiredAttachmentHref, readIndexSteps, readPages, readStoredFileMeta, readyProjectSettings, reconcilerReadsEnabled, recordAccessGroupOf, registerAttachmentParser, registerModelContextWindows, releaseServerRunMint, renderInlineLinkHtml, repairUrlEntities, repairUrlWhitespace, requestIdTimeMs, resetFileIndexOnServer, resolveAnswerMode, resolveImagePreviewUrl, resolveSkipDuplicateFiles, resolveWebAccess, retrievalNoteFromText, retrievalNoteOfAnswer, runIndexUniqueId, runRecordDurationMs, runSettleSideEffect, safeDecodeURIComponent, sameAsStored, sanitizeAttachmentLinksForHistory, setProjectContextWindow, setProjectSettings, sha1Hex, shareIdenticalFilesFrom, shouldRescueInFlightMessage, sideEffectDone, skapiSupportsStreaming, skipDuplicateFilesEnabled, skipDuplicateFilesFrom, splitLabelForFit, statusPushEnabled, statusPushLive, storedFileInfo, storedFileLink, storedFileLinkPart, streamRecoveryEnabled, streamRecoveryLabels, streamRecoveryPhase, stripFileBlocksFromHistory, transformContentWithImages, transformContentWithOpenAIImages, truncateLabelForDisplay, typewriterResumeIndex, uploadAccessGroupForPathFrom, uploadAccessGroupFrom, uploadAccessGroupOfRecord, uploadAccessHint, uploadAccessLabel, uploadAccessLevelOf, upsertIndexRunRecordSafe, wallClockNow, warmQueuedReset, webAccessEnabled, webAccessFrom };
+export { AI_PLATFORMS, ANSWER_MODES, ANSWER_MODE_HINTS, ANSWER_MODE_LABELS, ANSWER_MODE_OPTIONS, ANSWER_MODE_SETTING_LABEL, BG_INDEXING_QUEUE_SUFFIX, BOM, BOM_EXTS, CHAT_ACTIVITY_ROTATE_MS, CHAT_ACTIVITY_TEXT_QUIET_MS, CHAT_GREETING_MAX_LENGTH, CLAUDE_INPUT_CAP_RATIO, CLAUDE_PER_REQUEST_INPUT_CAP, CONTENT_CLAIM_PREFIX, CONTEXT_WINDOW_BY_MODEL, CONTEXT_WINDOW_DEFAULT, ChatSession, DATA_TOOL_NAMES, DEFAULT_ANSWER_MODE, DEFAULT_CLAUDE_MODEL, DEFAULT_CONTEXT_WINDOW, DEFAULT_GEMINI_MODEL, DEFAULT_GROK_MODEL, DEFAULT_MODEL_BY_PLATFORM, DEFAULT_OPENAI_MODEL, DEFAULT_SHARE_IDENTICAL_FILES, DEFAULT_SKIP_DUPLICATE_FILES, DEFAULT_UPLOAD_ACCESS_GROUP, DEFAULT_WEB_ACCESS, DUPLICATE_LOOKUP_LIMIT, DUPLICATE_LOOKUP_MAX_CANDIDATES, DUPLICATE_LOOKUP_TIMEOUT_MS, EMPTY_INDEXING_REPLY, EXPIRED_ATTACHMENT_URL_HOST, EXPIRED_ATTACHMENT_URL_ORIGIN, EXPIRED_LINK_REFRESH_EXPIRES_SECONDS, EXT_CONTENT_TYPES, FILE_GROUP_HEADER, FILE_INDEX_LABELS, FOLDER_ACCESS_GROUPS_KEY, GEMINI_INTERACTIONS_API_URL, GROK_RESPONSES_API_URL, HISTORY_BUDGET_RATIO, HISTORY_FILL_SLACK_PX, HISTORY_TOKEN_BUDGET, HTML_EXTS, HTML_HEAD_WINDOW, IMAGE_PREVIEWS_PER_MESSAGE, INDEXING_COMPLETE_MARKER, INDEXING_MAX_OUTPUT_TOKENS, INDEX_PAGES_PER_PULL, INDEX_ROWS_STEP, INDEX_RUN_PAGE_LIMIT, INDEX_RUN_RECHECK_MAX, INDEX_STOPPED_REASON, INLINE_LINK_GLYPH, INLINE_LINK_UNAVAILABLE_GLYPH, INLINE_LINK_UNAVAILABLE_SUFFIX, INPUT_CAP_RATIO, LINKED_COPY_TAG, LINK_LABEL_MAX_DISPLAY_CHARS, LINK_REFRESH_WINDOW_MS, LOOK_DEADLINE_MS, LOOK_FAST_MS, LOOK_SLOW_MS, LOOK_STALE_MS, LookScheduler, MAX_CONCURRENT_BG_POLLS, MAX_HISTORY_FILL_PAGES, MAX_HISTORY_MESSAGES, MAX_OUTPUT_BY_MODEL, MAX_OUTPUT_TOKENS, MAX_PARSED_CONTENT_CHARS, MAX_UPLOAD_ACCESS_LEVEL, MCP_NAME, MINT_CACHE_GENERATION, MIN_INPUT_TOKEN_BUDGET, MIN_PER_REQUEST_INPUT_CAP, MIN_UPLOAD_ACCESS_LEVEL, NOT_SENT_TEXT, NO_DATA_TOOL_MARK, OUTPUT_TOKEN_RESERVE, OVERWRITE_QUESTION, PAGE_TEXT_TABLE, POLL_INTERVAL, PRESIGN_SAFETY_MARGIN_MS, PREVIEWABLE_IMAGE_CONTENT_TYPES, PREVIEW_BROWSER_CACHE_SECONDS, PREVIEW_LAYOUT_BOX_SELECTOR, PREVIEW_URL_EXPIRES_SECONDS, PROJECT_SETTINGS_ACCESS_GROUP, PROJECT_SETTINGS_TABLE, PROJECT_SETTINGS_UNIQUE_ID, RENDER_FROM_TOKEN, REQUEST_GONE_TEXT, REQUEST_UNREACHABLE_TEXT, RETRIEVAL_NOTES_MAX, RETRIEVAL_NOTES_TOKEN_BUDGET, RETRIEVAL_NOTE_MAX_CHARS, RETRIEVAL_NOTE_MAX_ITEMS, RETRIEVAL_NOTE_PREFIX, RTF_EXTS, RUN_RECORD_WORKING_STALE_MS, SHARE_IDENTICAL_FILES_KEY, STREAM_POLL_INTERVAL, TOOL_AND_RESPONSE_BUFFER, UNANSWERED_TURN_NOTE, UPLOAD_ACCESS_GROUPS, UPLOAD_ACCESS_HINTS, UPLOAD_ACCESS_LABELS, UPLOAD_ACCESS_OPTIONS, UPLOAD_CANCELLED_MESSAGE, XML_EXTS, __resetSplitHistoryState, accessSettingForPathFrom, accessSettingFrom, adoptLiveTextIntoRunningRow, adoptLocalAnswerIntoPage, answerModeFrom, answerUsedNoDataTool, applyEncodingDeclaration, applyRetrievalNotes, asAiPlatform, asksUploadAccessForPathFrom, asksUploadAccessFrom, bgIndexingQueueName, buildAiAgentValue, buildBoundedChatMessages, buildChatDisplayList, buildChatGreeting, buildChatSystemPrompt, buildDisplayExpiredAttachmentHref, buildHistoryItemFullId, buildIndexingContinueMessage, buildIndexingMediaContinueTemplate, buildIndexingMediaMessage, buildIndexingRenderContinueTemplate, buildIndexingRenderMessage, buildIndexingSystemPrompt, buildIndexingUserMessage, buildIndexingWindowMessage, cachedProjectSettings, callClaudeWithMcp, callClaudeWithPublicMcp, callOpenAIWithPublicMcp, callWirePlatformWithPublicMcp, canUploadAtAccessGroup, canonicalizePathForm, chatActivityLine, chatActivityOf, chatCacheKey, chatEffortFields, chatEngineConfig, chatGreetingFrom, chatRows, chatStarterQuestions, chatStreamWiring, chatUploadLabel, chatUploadQuery, chatUploadRecords, chatUploadTime, chatUploadsOf, chatWindowCut, citationFileName, citationLinkPart, citationsFor, classifyInlineLink, clearAttachmentParsers, clearImagePreviewCache, clearProjectSettings, closeUnansweredTurns, composeUserMessage, configureChatEngine, configureProjectSettings, contentTypeForExt, copiesByOriginal, copiesToPromote, copyCountLabel, copyCountTitle, copyStatusOf, createHistoryFiller, createIndexRunReader, createInlineLinkRegex, createScrollAnchor, createSseParser, createTopPull, crefSupported, csrEnvelopeError, describeStoredCopy, encodePathSegments, encodingClassForExt, ensureHtmlCharset, ensureXmlEncoding, escapeInlineHtml, escapeRtfNonAscii, estimateMessageTokens, estimateTextTokens, extOf, extractClaudeText, extractLastUserTextFromRequest, extractOpenAIText, extractRemotePathFromAttachmentHref, extractRetrievalNote, fetchLiveIndexingKeys, fileExt, fileGroupHeader, fileIndexStatus, fileNameOf, fillHistoryViewport, filterListByClearHorizon, findAttachmentParser, findDuplicateUpload, findIdenticalFiles, folderAccessGroupForPathFrom, folderAccessGroupsFrom, formatChatTimestamp, formatDuration, formatIndexDuration, formatLinkDuration, formatRetrievalNote, getAttachmentParsers, getChatHistory, getContextWindow, getErrorMessage, getExpiredAttachmentVisiblePath, getInputTokenBudget, getMaxOutputTokens, getModelContextWindow, getProjectContextWindow, getSplitChatHistory, getVisionProfile, groupAttachmentFailures, hasBom, hydrateImagePreviews, identicalLinkReasonText, imageUrlsIn, indexDoneUniqueId, indexGroupDurationLabel, indexGroupLinkedLabel, indexGroupMissingText, indexRunOf, indexRunStopped, indexScopeKey, indexingAccessGroup, indexingAccessGroupLiteral, isAiPlatform, isAuthExpiredError, isBgIndexingQueue, isCsrStatusEnvelope, isDataToolName, isDuplicateCandidateId, isErrorResponseBody, isFileQueued, isHttpUrlLike, isImageVisionFile, isIndexingRequestText, isLinkUnavailable, isMediaFile, isNonRetryableRequestError, isNotExistsError, isOfficeFile, isPagedReadFile, isPreviewableImagePath, isProviderApiKeyError, isResponsesPlatform, isRetriedFailure, isRetrievalNote, isReturnTrigger, isServerExtractable, isServiceDbAttachmentHref, isTransportFailure, isTurnSubmitting, isUploadAccessLevel, isUploadCancelledError, isWindowedReadFile, joinClaudeText, leadingFileLink, linkIdenticalFile, linkTitle, linkUnavailableKeyForHref, linkUnavailableKeyForPath, linkUnavailableKeysForPath, linkedMarkerOf, linkedRowLabel, listClaudeModels, listContentClaims, listIndexSteps, listLinkedCopies, listOpenAIModels, listQueuedIndexPasses, listedRequestText, liveSafePrefix, loadProjectSettings, looksLikeRtf, makeExtractPlaceholder, mapHistoryListToMessages, markImagePreviewStale, mayKeepStreamedAnswer, md5OfFile, mediaFileKind, mediaTimeFragment, messageTimeMs, mimeTypeOfFile, mimeTypeOfName, mintCacheBustStamp, missingContentOf, missingContentText, needsBomForExt, newChatUpload, newClientRef, nextPlace, normalizeAnswerMode, normalizeAttachmentPathCandidate, normalizeChatGreeting, normalizeExt, normalizeFolderPath, normalizeProjectAccessSetting, normalizeShareIdenticalFiles, normalizeSkipDuplicateFiles, normalizeStoredPathTarget, normalizeTextContent, normalizeTrailingInlineToken, normalizeUploadAccessGroup, normalizeWebAccess, noteChatActivity, notifyAgentSaveAttachment, olderChatWindow, olderHistorySource, oldestChatTime, pageOptions, parseAiAgentValue, parseAttachmentContent, parseIndexingLabel, parseIndexingRequestText, parseLinkedReply, patchProjectSettings, peekImagePreviewUrl, pendingLinkStart, plainFileName, platformApiUrl, prepareDownloadText, presignExpiryEpochMs, previewImageContentType, previewLayoutBox, previewMintCacheToken, previewableExtOf, primeProjectSettings, projectAccessSetting, projectAccessSettingForPath, projectAnswerMode, projectAsksUploadAccess, projectAsksUploadAccessForPath, projectChatGreeting, projectFolderAccessGroups, projectSettingsSettled, projectShareIdenticalFiles, projectSkipDuplicateFiles, projectUploadAccessGroup, projectUploadAccessGroupForPath, projectWebAccess, promotableCopies, providerBodyWasRead, providerDocument, queueFileIndexReset, readExpiredAttachmentHref, readIndexSteps, readPages, readStoredFileMeta, readyProjectSettings, reconcilerReadsEnabled, recordAccessGroupOf, registerAttachmentParser, registerModelContextWindows, releaseServerRunMint, renderInlineLinkHtml, repairUrlEntities, repairUrlWhitespace, requestIdTimeMs, resetFileIndexOnServer, resolveAnswerMode, resolveImagePreviewUrl, resolveSkipDuplicateFiles, resolveWebAccess, retrievalNoteFromText, retrievalNoteOfAnswer, runIndexUniqueId, runRecordDurationMs, runSettleSideEffect, safeDecodeURIComponent, sameAsStored, sanitizeAttachmentLinksForHistory, setProjectContextWindow, setProjectSettings, sha1Hex, shareIdenticalFilesFrom, shouldRescueInFlightMessage, sideEffectDone, skapiSupportsStreaming, skipDuplicateFilesEnabled, skipDuplicateFilesFrom, splitLabelForFit, statusPushEnabled, statusPushLive, storedFileInfo, storedFileLink, storedFileLinkPart, streamRecoveryEnabled, streamRecoveryLabels, streamRecoveryPhase, stripFileBlocksFromHistory, transformContentWithImages, transformContentWithOpenAIImages, truncateLabelForDisplay, typewriterResumeIndex, uploadAccessGroupForPathFrom, uploadAccessGroupFrom, uploadAccessGroupOfRecord, uploadAccessHint, uploadAccessLabel, uploadAccessLevelOf, upsertIndexRunRecordSafe, wallClockNow, warmQueuedReset, webAccessEnabled, webAccessFrom, withoutWrittenNote };
 //# sourceMappingURL=engine.mjs.map
 //# sourceMappingURL=engine.mjs.map

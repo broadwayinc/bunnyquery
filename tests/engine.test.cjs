@@ -46,6 +46,9 @@ test('what an answer used is never told in its own words, so a model does not wr
         const m = E.buildBoundedChatMessages({ platform, systemPrompt: 's', projectId: 'p', history: [{ role: 'user', content: 'q1\n\nAttached files:\n- [a.pdf](db:a.pdf)' }, { role: 'assistant', content: 'a1', _retrieval }, { role: 'user', content: 'q2' }] }).messages;
         eq(m.map((x) => x.role), ['user', 'assistant', 'user']); assert.match(m[0].content, /q1[^]*lease\.pdf[^]*searchText/); eq(m[1].content, 'a1'); eq(m[2].content, 'q2');
     }
+    // names STARTING with a text are no file: that text was shown as a link to one
+    const ids = (input) => E.extractRetrievalNote({ content: [{ type: 'mcp_tool_use', id: '1', name: 'getUniqueId', input }] }).files;
+    eq(ids({ unique_id: 'src::2층', condition: 'gte' }), []); eq(ids({ unique_id: 'src::2층 a.pdf' }), ['2층 a.pdf']);
     eq(E.extractClaudeText({ content: [{ type: 'text', text: 'The rent.\n\n' + fake }] }), 'The rent.');
     eq(E.extractOpenAIText({ output: [{ type: 'message', content: [{ type: 'output_text', text: 'The rent.\n\n' + fake + '\n' }] }] }).trim(), 'The rent.');
 });

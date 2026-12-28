@@ -148,7 +148,8 @@ function readArguments(note: RetrievalNote, args: any): void {
 	var ref = pathFromSrcId(args.reference);
 	if (ref) pushUnique(note.files, ref);
 	var uid = pathFromSrcId(args.unique_id);
-	if (uid) pushUnique(note.files, uid);
+	// with a condition it is the start of names being looked for, not a file
+	if (uid && !args.condition) pushUnique(note.files, uid);
 }
 
 /** Collect { path, page } pairs out of a tool RESULT, bounded. */
