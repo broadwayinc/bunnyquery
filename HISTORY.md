@@ -32,7 +32,8 @@ A few notes on how to read this:
   then from the latest uploaded, names the file and its date, and says when files are still being read. The order of the
   search hits, their `uploaded` date and `still_being_read` come from the MCP server.
 - **An edited file of the same name and size is no longer skipped as a duplicate.** The content is compared too, with the md5
-  storage keeps; when it cannot be compared, the user is asked. `findDuplicateUpload` takes the file (`blob`) and
+  storage keeps; when it cannot be compared, the file is sent, and the user is asked if the name is taken. Big files are
+  read in a worker, so the page does not stand still. `findDuplicateUpload` takes the file (`blob`) and
   `opts.linkOf`; without them it works as before.
 - **"File already exists" says when the stored file came and whether it is indexed**, has **Show file**, and its answers say
   what they do: "Keep the old file", "Read the old file again", "Replace with the new version". Engine: `storedFileInfo`,

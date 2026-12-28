@@ -6361,7 +6361,19 @@ function fileIndexStatus(p) {
 }
 
 // src/engine/stored_copy.ts
+var STORED_INFO_TIMEOUT_MS = 15e3;
 async function storedFileInfo(linkOf, storagePath) {
+  let timer;
+  const late = new Promise((resolve) => {
+    timer = setTimeout(() => resolve(null), STORED_INFO_TIMEOUT_MS);
+  });
+  try {
+    return await Promise.race([askStorage(linkOf, storagePath), late]);
+  } finally {
+    if (timer !== void 0) clearTimeout(timer);
+  }
+}
+async function askStorage(linkOf, storagePath) {
   try {
     const url = await linkOf(storagePath);
     if (!url) return null;
@@ -6378,39 +6390,34 @@ async function storedFileInfo(linkOf, storagePath) {
     return null;
   }
 }
-var K = new Int32Array(64);
-var S = [7, 12, 17, 22, 5, 9, 14, 20, 4, 11, 16, 23, 6, 10, 15, 21];
-for (let i = 0; i < 64; i++) K[i] = Math.floor(Math.abs(Math.sin(i + 1)) * 4294967296) | 0;
-function md5Block(h, w) {
-  let a = h[0], b = h[1], c = h[2], d = h[3];
-  for (let i = 0; i < 64; i++) {
-    const r = i >> 4;
-    const f = r === 0 ? b & c | ~b & d : r === 1 ? d & b | ~d & c : r === 2 ? b ^ c ^ d : c ^ (b | ~d);
-    const g = r === 0 ? i : r === 1 ? 5 * i + 1 & 15 : r === 2 ? 3 * i + 5 & 15 : 7 * i & 15;
-    const x = a + f + K[i] + w[g] | 0, s = S[r << 2 | i & 3];
-    a = d;
-    d = c;
-    c = b;
-    b = b + (x << s | x >>> 32 - s) | 0;
-  }
-  h[0] = h[0] + a | 0;
-  h[1] = h[1] + b | 0;
-  h[2] = h[2] + c | 0;
-  h[3] = h[3] + d | 0;
-}
-async function md5OfFile(file, stop) {
+async function md5Here(file) {
+  const K = new Int32Array(64), S = [7, 12, 17, 22, 5, 9, 14, 20, 4, 11, 16, 23, 6, 10, 15, 21];
+  for (let i = 0; i < 64; i++) K[i] = Math.floor(Math.abs(Math.sin(i + 1)) * 4294967296) | 0;
   const h = new Int32Array([1732584193, 4023233417 | 0, 2562383102 | 0, 271733878]), w = new Int32Array(16);
   const PART = 4 * 1024 * 1024, size = file.size;
-  const load = (v, at) => {
+  const block = (v, at) => {
     for (let i = 0; i < 16; i++) w[i] = v.getInt32(at + i * 4, true);
-    md5Block(h, w);
+    let a = h[0], b = h[1], c = h[2], d = h[3];
+    for (let i = 0; i < 64; i++) {
+      const r = i >> 4;
+      const f = r === 0 ? b & c | ~b & d : r === 1 ? d & b | ~d & c : r === 2 ? b ^ c ^ d : c ^ (b | ~d);
+      const g = r === 0 ? i : r === 1 ? 5 * i + 1 & 15 : r === 2 ? 3 * i + 5 & 15 : 7 * i & 15;
+      const x = a + f + K[i] + w[g] | 0, s = S[r << 2 | i & 3];
+      a = d;
+      d = c;
+      c = b;
+      b = b + (x << s | x >>> 32 - s) | 0;
+    }
+    h[0] = h[0] + a | 0;
+    h[1] = h[1] + b | 0;
+    h[2] = h[2] + c | 0;
+    h[3] = h[3] + d | 0;
   };
   let tail = new Uint8Array(0);
   for (let from = 0; from < size; from += PART) {
-    if (stop && stop()) return null;
     const buf = await file.slice(from, Math.min(size, from + PART)).arrayBuffer();
     const v = new DataView(buf), whole = buf.byteLength & -64;
-    for (let at = 0; at < whole; at += 64) load(v, at);
+    for (let at = 0; at < whole; at += 64) block(v, at);
     tail = new Uint8Array(buf, whole);
   }
   const end = new Uint8Array(tail.length < 56 ? 64 : 128), ev = new DataView(end.buffer);
@@ -6418,31 +6425,63 @@ async function md5OfFile(file, stop) {
   end[tail.length] = 128;
   ev.setUint32(end.length - 8, size * 8 >>> 0, true);
   ev.setUint32(end.length - 4, Math.floor(size / 536870912), true);
-  for (let at = 0; at < end.length; at += 64) load(ev, at);
+  for (let at = 0; at < end.length; at += 64) block(ev, at);
   let out = "";
   for (let i = 0; i < 4; i++) for (let j = 0; j < 4; j++) out += (h[i] >>> j * 8 & 255).toString(16).padStart(2, "0");
   return out;
 }
-async function sameAsStored(file, linkOf, storagePath, stop) {
+var MD5_WORKER_FROM = 8 * 1024 * 1024;
+async function md5OfFile(file) {
+  if (file.size >= MD5_WORKER_FROM && typeof Worker !== "undefined" && typeof URL !== "undefined" && typeof URL.createObjectURL === "function") {
+    let url = "", worker = null;
+    try {
+      url = URL.createObjectURL(new Blob(["const md5=" + md5Here.toString() + ';onmessage=e=>md5(e.data).then(m=>postMessage(m),()=>postMessage(""))'], { type: "text/javascript" }));
+      const w = worker = new Worker(url);
+      const got = await new Promise((resolve) => {
+        w.onmessage = (e) => resolve(String(e.data || ""));
+        w.onerror = (e) => {
+          if (e && e.preventDefault) e.preventDefault();
+          resolve("");
+        };
+        w.postMessage(file);
+      });
+      if (got) return got;
+    } catch {
+    } finally {
+      if (worker) worker.terminate();
+      if (url) URL.revokeObjectURL(url);
+    }
+  }
+  return md5Here(file);
+}
+async function sameAsStored(file, linkOf, storagePath) {
   const info = await storedFileInfo(linkOf, storagePath);
-  if (!info || !info.md5 || stop && stop()) return null;
+  if (!info || !info.md5) return null;
   try {
-    const own = await md5OfFile(file, stop);
-    return own ? own === info.md5 : null;
+    return await md5OfFile(file) === info.md5;
   } catch {
     return null;
   }
 }
 async function describeStoredCopy(skapi, service, storagePath, linkOf) {
+  const doneMarker = async () => {
+    try {
+      const id = "done::" + storagePath;
+      const res = await skapi.getUniqueId({ service, unique_id: id }, { fetchMore: false, limit: 1 });
+      return (res && res.list || []).some((r) => (r && typeof r === "object" ? r.unique_id : r) === id) ? "indexed" : null;
+    } catch {
+      return null;
+    }
+  };
   const run = (async () => {
     try {
       const res = await skapi.getRecords({ service, unique_id: "run::" + storagePath });
       const d = res && res.list && res.list[0] && res.list[0].data;
-      if (!d || typeof d !== "object") return null;
+      if (!d || typeof d !== "object") return await doneMarker();
       if (d.status === "working") return Date.now() - Number(d.started) < RUN_RECORD_WORKING_STALE_MS ? "indexing" : null;
       return d.status === "done" ? "indexed" : d.status === "error" ? "failed" : d.status === "cancelled" ? "stopped" : null;
     } catch {
-      return null;
+      return doneMarker();
     }
   })();
   const [info, state] = await Promise.all([storedFileInfo(linkOf, storagePath), run]);
@@ -6503,30 +6542,41 @@ async function storedCopyIndexing(skapi, storagePath, service) {
   return "other";
 }
 async function findDuplicateUpload(skapi, file, userId, opts) {
-  let over = false;
   const timeoutMs = opts && typeof opts.timeoutMs === "number" && opts.timeoutMs >= 0 ? opts.timeoutMs : DUPLICATE_LOOKUP_TIMEOUT_MS;
-  let timer;
-  const deadline = new Promise(function(resolve) {
-    timer = setTimeout(function() {
-      over = true;
-      resolve(null);
-    }, timeoutMs);
-  });
+  const left = { ms: timeoutMs };
+  const within = async function(step) {
+    const from = Date.now();
+    let timer;
+    try {
+      return await Promise.race([step, new Promise(function(resolve) {
+        timer = setTimeout(function() {
+          resolve(null);
+        }, Math.max(0, left.ms));
+      })]);
+    } finally {
+      left.ms -= Date.now() - from;
+      if (timer !== void 0) clearTimeout(timer);
+    }
+  };
   try {
-    return await Promise.race([lookupDuplicate(skapi, file, userId, opts, function() {
-      return over;
-    }), deadline]);
+    const copies = storedCopies(skapi, file, userId, opts);
+    const compare = !!(file.blob && opts && opts.linkOf && file.size > 0);
+    for (; ; ) {
+      const next = await within(copies.next());
+      if (!next || next.done) return null;
+      const copy = next.value;
+      if (compare && await sameAsStored(file.blob, opts.linkOf, copy.storagePath) !== true) continue;
+      return copy;
+    }
   } catch {
     return null;
-  } finally {
-    if (timer !== void 0) clearTimeout(timer);
   }
 }
-async function lookupDuplicate(skapi, file, userId, opts, stop) {
-  if (!skapi || typeof skapi.getUniqueId !== "function" || typeof skapi.getRecords !== "function") return null;
+async function* storedCopies(skapi, file, userId, opts) {
+  if (!skapi || typeof skapi.getUniqueId !== "function" || typeof skapi.getRecords !== "function") return;
   const name = nfc(file && typeof file.name === "string" ? file.name.split("/").pop() || "" : "");
   const size = file && typeof file.size === "number" ? file.size : NaN;
-  if (!name || !(size >= 0) || !userId) return null;
+  if (!name || !(size >= 0) || !userId) return;
   const service = opts && opts.service ? { service: opts.service } : {};
   const found = listOf2(await skapi.getUniqueId(
     Object.assign({ unique_id: name, condition: "<=" }, service),
@@ -6552,10 +6602,8 @@ async function lookupDuplicate(skapi, file, userId, opts, stop) {
     const storagePath = uniqueId.slice(SRC_PREFIX2.length);
     const indexing = await storedCopyIndexing(skapi, storagePath, service);
     if (indexing === "other") continue;
-    if (file.blob && opts && opts.linkOf && size > 0 && await sameAsStored(file.blob, opts.linkOf, storagePath, stop) !== true) continue;
-    return { storagePath, uniqueId, record, indexing };
+    yield { storagePath, uniqueId, record, indexing };
   }
-  return null;
 }
 
 // src/engine/attachments.ts

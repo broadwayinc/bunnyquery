@@ -5258,7 +5258,19 @@ Extracted content of attached office files (read inline below; do NOT fetch thei
   };
 
   // src/engine/stored_copy.ts
+  var STORED_INFO_TIMEOUT_MS = 15e3;
   async function storedFileInfo(linkOf, storagePath) {
+    let timer;
+    const late = new Promise((resolve) => {
+      timer = setTimeout(() => resolve(null), STORED_INFO_TIMEOUT_MS);
+    });
+    try {
+      return await Promise.race([askStorage(linkOf, storagePath), late]);
+    } finally {
+      if (timer !== void 0) clearTimeout(timer);
+    }
+  }
+  async function askStorage(linkOf, storagePath) {
     try {
       const url = await linkOf(storagePath);
       if (!url) return null;
@@ -5275,39 +5287,34 @@ Extracted content of attached office files (read inline below; do NOT fetch thei
       return null;
     }
   }
-  var K = new Int32Array(64);
-  var S = [7, 12, 17, 22, 5, 9, 14, 20, 4, 11, 16, 23, 6, 10, 15, 21];
-  for (let i = 0; i < 64; i++) K[i] = Math.floor(Math.abs(Math.sin(i + 1)) * 4294967296) | 0;
-  function md5Block(h, w) {
-    let a = h[0], b = h[1], c = h[2], d = h[3];
-    for (let i = 0; i < 64; i++) {
-      const r = i >> 4;
-      const f = r === 0 ? b & c | ~b & d : r === 1 ? d & b | ~d & c : r === 2 ? b ^ c ^ d : c ^ (b | ~d);
-      const g = r === 0 ? i : r === 1 ? 5 * i + 1 & 15 : r === 2 ? 3 * i + 5 & 15 : 7 * i & 15;
-      const x = a + f + K[i] + w[g] | 0, s = S[r << 2 | i & 3];
-      a = d;
-      d = c;
-      c = b;
-      b = b + (x << s | x >>> 32 - s) | 0;
-    }
-    h[0] = h[0] + a | 0;
-    h[1] = h[1] + b | 0;
-    h[2] = h[2] + c | 0;
-    h[3] = h[3] + d | 0;
-  }
-  async function md5OfFile(file, stop) {
+  async function md5Here(file) {
+    const K = new Int32Array(64), S = [7, 12, 17, 22, 5, 9, 14, 20, 4, 11, 16, 23, 6, 10, 15, 21];
+    for (let i = 0; i < 64; i++) K[i] = Math.floor(Math.abs(Math.sin(i + 1)) * 4294967296) | 0;
     const h = new Int32Array([1732584193, 4023233417 | 0, 2562383102 | 0, 271733878]), w = new Int32Array(16);
     const PART = 4 * 1024 * 1024, size = file.size;
-    const load = (v, at) => {
+    const block = (v, at) => {
       for (let i = 0; i < 16; i++) w[i] = v.getInt32(at + i * 4, true);
-      md5Block(h, w);
+      let a = h[0], b = h[1], c = h[2], d = h[3];
+      for (let i = 0; i < 64; i++) {
+        const r = i >> 4;
+        const f = r === 0 ? b & c | ~b & d : r === 1 ? d & b | ~d & c : r === 2 ? b ^ c ^ d : c ^ (b | ~d);
+        const g = r === 0 ? i : r === 1 ? 5 * i + 1 & 15 : r === 2 ? 3 * i + 5 & 15 : 7 * i & 15;
+        const x = a + f + K[i] + w[g] | 0, s = S[r << 2 | i & 3];
+        a = d;
+        d = c;
+        c = b;
+        b = b + (x << s | x >>> 32 - s) | 0;
+      }
+      h[0] = h[0] + a | 0;
+      h[1] = h[1] + b | 0;
+      h[2] = h[2] + c | 0;
+      h[3] = h[3] + d | 0;
     };
     let tail = new Uint8Array(0);
     for (let from = 0; from < size; from += PART) {
-      if (stop && stop()) return null;
       const buf = await file.slice(from, Math.min(size, from + PART)).arrayBuffer();
       const v = new DataView(buf), whole = buf.byteLength & -64;
-      for (let at = 0; at < whole; at += 64) load(v, at);
+      for (let at = 0; at < whole; at += 64) block(v, at);
       tail = new Uint8Array(buf, whole);
     }
     const end = new Uint8Array(tail.length < 56 ? 64 : 128), ev = new DataView(end.buffer);
@@ -5315,31 +5322,63 @@ Extracted content of attached office files (read inline below; do NOT fetch thei
     end[tail.length] = 128;
     ev.setUint32(end.length - 8, size * 8 >>> 0, true);
     ev.setUint32(end.length - 4, Math.floor(size / 536870912), true);
-    for (let at = 0; at < end.length; at += 64) load(ev, at);
+    for (let at = 0; at < end.length; at += 64) block(ev, at);
     let out = "";
     for (let i = 0; i < 4; i++) for (let j = 0; j < 4; j++) out += (h[i] >>> j * 8 & 255).toString(16).padStart(2, "0");
     return out;
   }
-  async function sameAsStored(file, linkOf, storagePath, stop) {
+  var MD5_WORKER_FROM = 8 * 1024 * 1024;
+  async function md5OfFile(file) {
+    if (file.size >= MD5_WORKER_FROM && typeof Worker !== "undefined" && typeof URL !== "undefined" && typeof URL.createObjectURL === "function") {
+      let url = "", worker = null;
+      try {
+        url = URL.createObjectURL(new Blob(["const md5=" + md5Here.toString() + ';onmessage=e=>md5(e.data).then(m=>postMessage(m),()=>postMessage(""))'], { type: "text/javascript" }));
+        const w = worker = new Worker(url);
+        const got = await new Promise((resolve) => {
+          w.onmessage = (e) => resolve(String(e.data || ""));
+          w.onerror = (e) => {
+            if (e && e.preventDefault) e.preventDefault();
+            resolve("");
+          };
+          w.postMessage(file);
+        });
+        if (got) return got;
+      } catch {
+      } finally {
+        if (worker) worker.terminate();
+        if (url) URL.revokeObjectURL(url);
+      }
+    }
+    return md5Here(file);
+  }
+  async function sameAsStored(file, linkOf, storagePath) {
     const info = await storedFileInfo(linkOf, storagePath);
-    if (!info || !info.md5 || stop && stop()) return null;
+    if (!info || !info.md5) return null;
     try {
-      const own = await md5OfFile(file, stop);
-      return own ? own === info.md5 : null;
+      return await md5OfFile(file) === info.md5;
     } catch {
       return null;
     }
   }
   async function describeStoredCopy(skapi, service, storagePath, linkOf) {
+    const doneMarker = async () => {
+      try {
+        const id = "done::" + storagePath;
+        const res = await skapi.getUniqueId({ service, unique_id: id }, { fetchMore: false, limit: 1 });
+        return (res && res.list || []).some((r) => (r && typeof r === "object" ? r.unique_id : r) === id) ? "indexed" : null;
+      } catch {
+        return null;
+      }
+    };
     const run = (async () => {
       try {
         const res = await skapi.getRecords({ service, unique_id: "run::" + storagePath });
         const d = res && res.list && res.list[0] && res.list[0].data;
-        if (!d || typeof d !== "object") return null;
+        if (!d || typeof d !== "object") return await doneMarker();
         if (d.status === "working") return Date.now() - Number(d.started) < RUN_RECORD_WORKING_STALE_MS ? "indexing" : null;
         return d.status === "done" ? "indexed" : d.status === "error" ? "failed" : d.status === "cancelled" ? "stopped" : null;
       } catch {
-        return null;
+        return doneMarker();
       }
     })();
     const [info, state] = await Promise.all([storedFileInfo(linkOf, storagePath), run]);
@@ -5398,30 +5437,41 @@ Extracted content of attached office files (read inline below; do NOT fetch thei
     return "other";
   }
   async function findDuplicateUpload(skapi, file, userId, opts) {
-    let over = false;
     const timeoutMs = opts && typeof opts.timeoutMs === "number" && opts.timeoutMs >= 0 ? opts.timeoutMs : DUPLICATE_LOOKUP_TIMEOUT_MS;
-    let timer;
-    const deadline = new Promise(function(resolve) {
-      timer = setTimeout(function() {
-        over = true;
-        resolve(null);
-      }, timeoutMs);
-    });
+    const left = { ms: timeoutMs };
+    const within = async function(step) {
+      const from = Date.now();
+      let timer;
+      try {
+        return await Promise.race([step, new Promise(function(resolve) {
+          timer = setTimeout(function() {
+            resolve(null);
+          }, Math.max(0, left.ms));
+        })]);
+      } finally {
+        left.ms -= Date.now() - from;
+        if (timer !== void 0) clearTimeout(timer);
+      }
+    };
     try {
-      return await Promise.race([lookupDuplicate(skapi, file, userId, opts, function() {
-        return over;
-      }), deadline]);
+      const copies = storedCopies(skapi, file, userId, opts);
+      const compare = !!(file.blob && opts && opts.linkOf && file.size > 0);
+      for (; ; ) {
+        const next = await within(copies.next());
+        if (!next || next.done) return null;
+        const copy = next.value;
+        if (compare && await sameAsStored(file.blob, opts.linkOf, copy.storagePath) !== true) continue;
+        return copy;
+      }
     } catch {
       return null;
-    } finally {
-      if (timer !== void 0) clearTimeout(timer);
     }
   }
-  async function lookupDuplicate(skapi, file, userId, opts, stop) {
-    if (!skapi || typeof skapi.getUniqueId !== "function" || typeof skapi.getRecords !== "function") return null;
+  async function* storedCopies(skapi, file, userId, opts) {
+    if (!skapi || typeof skapi.getUniqueId !== "function" || typeof skapi.getRecords !== "function") return;
     const name = nfc(file && typeof file.name === "string" ? file.name.split("/").pop() || "" : "");
     const size = file && typeof file.size === "number" ? file.size : NaN;
-    if (!name || !(size >= 0) || !userId) return null;
+    if (!name || !(size >= 0) || !userId) return;
     const service = opts && opts.service ? { service: opts.service } : {};
     const found = listOf2(await skapi.getUniqueId(
       Object.assign({ unique_id: name, condition: "<=" }, service),
@@ -5447,10 +5497,8 @@ Extracted content of attached office files (read inline below; do NOT fetch thei
       const storagePath = uniqueId.slice(SRC_PREFIX2.length);
       const indexing = await storedCopyIndexing(skapi, storagePath, service);
       if (indexing === "other") continue;
-      if (file.blob && opts && opts.linkOf && size > 0 && await sameAsStored(file.blob, opts.linkOf, storagePath, stop) !== true) continue;
-      return { storagePath, uniqueId, record, indexing };
+      yield { storagePath, uniqueId, record, indexing };
     }
-    return null;
   }
 
   // src/engine/attachments.ts
@@ -15427,7 +15475,7 @@ Extracted content of attached office files (read inline below; do NOT fetch thei
         return null;
       }
     }
-    var S2 = {
+    var S = {
       skapi: null,
       opts: {},
       mountEl: null,
@@ -15453,16 +15501,16 @@ Extracted content of attached office files (read inline below; do NOT fetch thei
       // current view name
     };
     function skey(base) {
-      return base + ":" + (S2.projectId || "default");
+      return base + ":" + (S.projectId || "default");
     }
     function anonymousAllowed() {
-      if (S2.opts && typeof S2.opts.allowAnonymous === "boolean") return S2.opts.allowAnonymous;
-      var conf = S2.service && S2.service.conf || null;
+      if (S.opts && typeof S.opts.allowAnonymous === "boolean") return S.opts.allowAnonymous;
+      var conf = S.service && S.service.conf || null;
       if (!conf) return false;
       return conf.require_login === false;
     }
     function isAnonymousSession() {
-      return !S2.user && anonymousAllowed();
+      return !S.user && anonymousAllowed();
     }
     function randomId() {
       try {
@@ -15503,7 +15551,7 @@ Extracted content of attached office files (read inline below; do NOT fetch thei
     function loadTheme() {
       var stored = storedTheme();
       if (stored) return stored;
-      if (S2.opts.theme === "dark" || S2.opts.theme === "light") return S2.opts.theme;
+      if (S.opts.theme === "dark" || S.opts.theme === "light") return S.opts.theme;
       var mq = prefersDarkQuery();
       return mq && mq.matches ? "dark" : "light";
     }
@@ -15515,35 +15563,35 @@ Extracted content of attached office files (read inline below; do NOT fetch thei
       followingOsTheme = true;
       var onChange = function(e) {
         if (storedTheme()) return;
-        if (S2.opts.theme === "dark" || S2.opts.theme === "light") return;
+        if (S.opts.theme === "dark" || S.opts.theme === "light") return;
         applyTheme(e.matches ? "dark" : "light");
       };
       if (mq.addEventListener) mq.addEventListener("change", onChange);
       else if (mq.addListener) mq.addListener(onChange);
     }
     function applyTheme(theme, save) {
-      S2.theme = theme === "dark" ? "dark" : "light";
-      if (S2.root) S2.root.setAttribute("data-bq-theme", S2.theme);
+      S.theme = theme === "dark" ? "dark" : "light";
+      if (S.root) S.root.setAttribute("data-bq-theme", S.theme);
       var modals = document.querySelectorAll(".bq-modal-root");
       for (var i = 0; i < modals.length; i++) {
-        modals[i].setAttribute("data-bq-theme", S2.theme);
+        modals[i].setAttribute("data-bq-theme", S.theme);
       }
-      if (save) lsSet(SK.theme, S2.theme);
+      if (save) lsSet(SK.theme, S.theme);
       var toggles = document.querySelectorAll("[data-bq-theme-toggle]");
       for (var j = 0; j < toggles.length; j++) {
-        toggles[j].innerHTML = S2.theme === "dark" ? THEME_ICON_SUN : THEME_ICON_MOON;
+        toggles[j].innerHTML = S.theme === "dark" ? THEME_ICON_SUN : THEME_ICON_MOON;
       }
       var radios = document.querySelectorAll('.bq-theme-radios input[name="bq-theme"]');
       for (var k = 0; k < radios.length; k++) {
-        radios[k].checked = radios[k].value === S2.theme;
+        radios[k].checked = radios[k].value === S.theme;
       }
     }
     function toggleTheme() {
-      applyTheme(S2.theme === "dark" ? "light" : "dark", true);
+      applyTheme(S.theme === "dark" ? "light" : "dark", true);
     }
     function getProfile(refresh) {
       try {
-        return S2.skapi.getProfile(refresh ? { refreshToken: true } : void 0).then(function(u) {
+        return S.skapi.getProfile(refresh ? { refreshToken: true } : void 0).then(function(u) {
           return u || null;
         }).catch(function() {
           return null;
@@ -15558,16 +15606,16 @@ Extracted content of attached office files (read inline below; do NOT fetch thei
       });
     }
     function loadServiceInfo() {
-      S2.projectId = S2.skapi && (S2.skapi.service || S2.skapi.connection && S2.skapi.connection.service) || S2.projectId;
-      S2.owner = S2.skapi && (S2.skapi.owner || S2.skapi.connection && S2.skapi.connection.owner) || S2.owner;
+      S.projectId = S.skapi && (S.skapi.service || S.skapi.connection && S.skapi.connection.service) || S.projectId;
+      S.owner = S.skapi && (S.skapi.owner || S.skapi.connection && S.skapi.connection.owner) || S.owner;
       return Promise.resolve().then(function() {
-        if (typeof S2.skapi.getConnectionInfo === "function") return S2.skapi.getConnectionInfo();
-        return S2.skapi.connection || null;
+        if (typeof S.skapi.getConnectionInfo === "function") return S.skapi.getConnectionInfo();
+        return S.skapi.connection || null;
       }).then(function(conn) {
-        if (S2.opts && S2.opts.dev) console.log("[bunnyquery] loadServiceInfo", conn);
+        if (S.opts && S.opts.dev) console.log("[bunnyquery] loadServiceInfo", conn);
         if (conn) {
-          S2.projectId = conn.service || S2.projectId;
-          S2.owner = conn.owner || S2.owner;
+          S.projectId = conn.service || S.projectId;
+          S.owner = conn.owner || S.owner;
         }
         return conn;
       }).catch(function() {
@@ -15578,55 +15626,55 @@ Extracted content of attached office files (read inline below; do NOT fetch thei
       return !!sk && typeof sk.forwardRequestHistory === "function" && typeof sk.forwardRequest === "function";
     }
     function skapiForwardWithSecret(secretName, request) {
-      return S2.skapi.forwardRequest(null, Object.assign({ secretName }, request));
+      return S.skapi.forwardRequest(null, Object.assign({ secretName }, request));
     }
     function skapiCancelRequest(opts) {
-      return S2.skapi.cancelForwardRequest(opts);
+      return S.skapi.cancelForwardRequest(opts);
     }
     function skapiEngineTransport(canStream) {
       return {
         forwardRequest: function(form, o) {
-          return S2.skapi.forwardRequest(form, o);
+          return S.skapi.forwardRequest(form, o);
         },
         forwardRequestHistory: function(p, f) {
-          return S2.skapi.forwardRequestHistory(p, f);
+          return S.skapi.forwardRequestHistory(p, f);
         },
         forwardRequestFinalize: canStream ? function(requestId, data, options) {
-          return S2.skapi.forwardRequestFinalize(requestId, data, options);
+          return S.skapi.forwardRequestFinalize(requestId, data, options);
         } : void 0,
         forwardRequestStream: canStream ? function(requestId, options) {
-          return S2.skapi.forwardRequestStream(requestId, options);
+          return S.skapi.forwardRequestStream(requestId, options);
         } : void 0,
         // The reconciler's reads (skapi-js 2.7.0; agent.vue's ai_agent.ts same). With
         // the first two the engine follows every waiting request with one batch read
         // per look instead of a poll each; an embedder's older skapi-js hands over
         // none of them and the widget keeps today's polls.
-        forwardRequestStatus: typeof S2.skapi.forwardRequestStatus === "function" ? function(requests, opts) {
-          return S2.skapi.forwardRequestStatus(requests, opts);
+        forwardRequestStatus: typeof S.skapi.forwardRequestStatus === "function" ? function(requests, opts) {
+          return S.skapi.forwardRequestStatus(requests, opts);
         } : void 0,
-        forwardRequestRead: typeof S2.skapi.forwardRequestRead === "function" ? function(params) {
-          return S2.skapi.forwardRequestRead(params);
+        forwardRequestRead: typeof S.skapi.forwardRequestRead === "function" ? function(params) {
+          return S.skapi.forwardRequestRead(params);
         } : void 0,
-        forwardRequestQueueCounters: typeof S2.skapi.forwardRequestQueueCounters === "function" ? function(queues, opts) {
-          return S2.skapi.forwardRequestQueueCounters(queues, opts);
+        forwardRequestQueueCounters: typeof S.skapi.forwardRequestQueueCounters === "function" ? function(queues, opts) {
+          return S.skapi.forwardRequestQueueCounters(queues, opts);
         } : void 0
       };
     }
     function render(viewName, builder) {
-      if (!S2.root) return;
-      S2.view = viewName;
-      clear(S2.root);
-      honourPageFonts(S2.root);
+      if (!S.root) return;
+      S.view = viewName;
+      clear(S.root);
+      honourPageFonts(S.root);
       var node = builder();
-      if (node) S2.root.appendChild(node);
+      if (node) S.root.appendChild(node);
     }
     function composerPlaceholder() {
-      if (typeof S2.opts.inputPlaceholder === "string") return S2.opts.inputPlaceholder;
-      return "Ask anything about: " + (S2.serviceName || "your bucket");
+      if (typeof S.opts.inputPlaceholder === "string") return S.opts.inputPlaceholder;
+      return "Ask anything about: " + (S.serviceName || "your bucket");
     }
     function brandTitleText() {
-      if (typeof S2.opts.title === "string") return S2.opts.title;
-      return "BunnyQuery" + (S2.serviceName ? " \xB7 " + S2.serviceName : "");
+      if (typeof S.opts.title === "string") return S.opts.title;
+      return "BunnyQuery" + (S.serviceName ? " \xB7 " + S.serviceName : "");
     }
     function brandTitleEl() {
       var text = brandTitleText();
@@ -15709,7 +15757,7 @@ Extracted content of attached office files (read inline below; do NOT fetch thei
       });
     }
     function mcpBaseUrl() {
-      return String(S2.opts.mcpBaseUrl || (S2.opts.dev ? MCP_DEV : MCP_PROD)).replace(/\/+$/, "");
+      return String(S.opts.mcpBaseUrl || (S.opts.dev ? MCP_DEV : MCP_PROD)).replace(/\/+$/, "");
     }
     function mcpRedirectUri() {
       return window.location.origin + window.location.pathname;
@@ -15882,22 +15930,22 @@ Extracted content of attached office files (read inline below; do NOT fetch thei
       });
     }
     function ensureMcpGrantFresh() {
-      if (!S2.user) return Promise.resolve(true);
-      if (!mcpGrantNeedsRefresh(S2.user)) {
+      if (!S.user) return Promise.resolve(true);
+      if (!mcpGrantNeedsRefresh(S.user)) {
         return syncMcpSession().then(function() {
           return true;
         });
       }
       return refreshMcpToken().then(function(tok) {
-        if (tok && !mcpGrantNeedsRefresh(S2.user)) return true;
+        if (tok && !mcpGrantNeedsRefresh(S.user)) return true;
         return syncMcpSession().then(function(t) {
-          return !!(t && !mcpGrantNeedsRefresh(S2.user));
+          return !!(t && !mcpGrantNeedsRefresh(S.user));
         });
       });
     }
     var mcpSyncInFlight = null;
     function currentSkapiTokens() {
-      var s = S2.skapi && S2.skapi.session;
+      var s = S.skapi && S.skapi.session;
       var id = s && s.idToken && s.idToken.jwtToken;
       var acc = s && s.accessToken && s.accessToken.jwtToken;
       if (!id || !acc) return null;
@@ -15962,7 +16010,7 @@ Extracted content of attached office files (read inline below; do NOT fetch thei
       return mcpSyncInFlight;
     }
     function googleEnabled() {
-      return !!S2.opts.googleClientId;
+      return !!S.opts.googleClientId;
     }
     function googleLogin() {
       if (!googleEnabled()) return;
@@ -15970,7 +16018,7 @@ Extracted content of attached office files (read inline below; do NOT fetch thei
       var rnd = isInboundPlatformOAuth() ? getQueryParam("state") : Math.random().toString(36).substring(2);
       ssSet(skey(SK.googleInProgress), "1");
       ssSet(skey(SK.googleRedirect), redirectUrl);
-      var url = GOOGLE_AUTH_URL + "?client_id=" + encodeURIComponent(S2.opts.googleClientId) + "&redirect_uri=" + encodeURIComponent(redirectUrl) + "&response_type=code&scope=" + encodeURIComponent(GOOGLE_SCOPE) + "&prompt=consent&state=" + encodeURIComponent(rnd) + "&access_type=offline";
+      var url = GOOGLE_AUTH_URL + "?client_id=" + encodeURIComponent(S.opts.googleClientId) + "&redirect_uri=" + encodeURIComponent(redirectUrl) + "&response_type=code&scope=" + encodeURIComponent(GOOGLE_SCOPE) + "&prompt=consent&state=" + encodeURIComponent(rnd) + "&access_type=offline";
       window.location.replace(url);
     }
     function isGoogleOAuthReturn() {
@@ -15979,14 +16027,14 @@ Extracted content of attached office files (read inline below; do NOT fetch thei
     function completeGoogleOAuthReturn() {
       var code = getQueryParam("code");
       var redirectUrl = ssGet(skey(SK.googleRedirect)) || window.location.origin + window.location.pathname;
-      var secretName = S2.opts.googleClientSecretName || "ggl";
+      var secretName = S.opts.googleClientSecretName || "ggl";
       return skapiForwardWithSecret(secretName, {
         url: GOOGLE_TOKEN_URL,
         method: "POST",
         headers: { "Content-Type": "application/x-www-form-urlencoded" },
         data: {
           code,
-          client_id: S2.opts.googleClientId,
+          client_id: S.opts.googleClientId,
           client_secret: "$CLIENT_SECRET",
           redirect_uri: redirectUrl,
           grant_type: "authorization_code"
@@ -15997,12 +16045,12 @@ Extracted content of attached office files (read inline below; do NOT fetch thei
         if (!data || data.error || !data.access_token) {
           throw new Error(data && data.error || "Google login failed.");
         }
-        return S2.skapi.openIdLogin({ id: "by_skapi", token: data.access_token }).catch(function(err) {
+        return S.skapi.openIdLogin({ id: "by_skapi", token: data.access_token }).catch(function(err) {
           if (err && err.code === "ACCOUNT_EXISTS") {
             if (window.confirm(
               "An account with this Google account already exists.\nMerge accounts? Once merged you cannot login with the previous method."
             )) {
-              return S2.skapi.openIdLogin({ id: "by_skapi", token: data.access_token, merge: ["name"] });
+              return S.skapi.openIdLogin({ id: "by_skapi", token: data.access_token, merge: ["name"] });
             }
           }
           throw err;
@@ -16036,7 +16084,7 @@ Extracted content of attached office files (read inline below; do NOT fetch thei
       };
       var waited = 0;
       (function attempt() {
-        var session2 = S2.skapi.session;
+        var session2 = S.skapi.session;
         if (session2 && session2.accessToken && session2.accessToken.jwtToken) {
           ssDel("oauth:" + state);
           window.location.replace(genOAuthCallbackUrl(state, session2, params));
@@ -16086,7 +16134,7 @@ Extracted content of attached office files (read inline below; do NOT fetch thei
       lockOtherButtons(btn, busy);
     }
     function lockOtherButtons(btn, busy) {
-      var scope = btn.closest && btn.closest(".bq-modal") || S2.root;
+      var scope = btn.closest && btn.closest(".bq-modal") || S.root;
       if (!scope) return;
       var others = scope.querySelectorAll("button");
       for (var i = 0; i < others.length; i++) {
@@ -16150,7 +16198,7 @@ Extracted content of attached office files (read inline below; do NOT fetch thei
           if (busy) return;
           setError("");
           setBusy(true);
-          S2.skapi.login({ email: emailInput.value, password: pwInput.value }).then(function() {
+          S.skapi.login({ email: emailInput.value, password: pwInput.value }).then(function() {
             if (isInboundPlatformOAuth()) {
               return returnOAuthToMCP();
             }
@@ -16163,7 +16211,7 @@ Extracted content of attached office files (read inline below; do NOT fetch thei
             setError(loginErrorMessage(err));
             if (err && err.code === "SIGNUP_CONFIRMATION_NEEDED") {
               renderSignupConfirmation(emailInput.value);
-            } else if (err && err.code === "USER_IS_DISABLED" && S2.opts.signup) {
+            } else if (err && err.code === "USER_IS_DISABLED" && S.opts.signup) {
               renderEnableAccount(emailInput.value);
             }
           });
@@ -16177,7 +16225,7 @@ Extracted content of attached office files (read inline below; do NOT fetch thei
           },
           text: "Forgot password?"
         }));
-        if (S2.opts.signup) {
+        if (S.opts.signup) {
           actions.appendChild(h("button", {
             class: "bq-link",
             type: "button",
@@ -16187,7 +16235,7 @@ Extracted content of attached office files (read inline below; do NOT fetch thei
             text: "Sign up \u2192"
           }));
         }
-        var canReturnToChat = !S2.user && anonymousAllowed();
+        var canReturnToChat = !S.user && anonymousAllowed();
         var form = h(
           "form",
           { class: "bq-form", onsubmit: submit },
@@ -16333,8 +16381,8 @@ Extracted content of attached office files (read inline below; do NOT fetch thei
             return;
           }
           setBusy(true);
-          var confirmUrl = S2.opts.signupConfirmationUrl || window.location.origin + window.location.pathname;
-          S2.skapi.signup(
+          var confirmUrl = S.opts.signupConfirmationUrl || window.location.origin + window.location.pathname;
+          S.skapi.signup(
             { email: email.value, name: name.value, password: pw.value },
             { signup_confirmation: confirmUrl, email_subscription: !!subscribe.checked }
           ).then(function() {
@@ -16377,7 +16425,7 @@ Extracted content of attached office files (read inline below; do NOT fetch thei
         btn.addEventListener("click", function() {
           if (busy) return;
           setBusy(true);
-          S2.skapi.resendSignupConfirmation().then(function() {
+          S.skapi.resendSignupConfirmation().then(function() {
             setBusy(false);
             setNote("Confirmation email sent. Check your inbox.", true);
           }).catch(function(err) {
@@ -16436,7 +16484,7 @@ Extracted content of attached office files (read inline below; do NOT fetch thei
           errBox.style.display = "none";
           setBusy(true);
           ctx.email = email.value;
-          S2.skapi.forgotPassword({ email: ctx.email }).then(function() {
+          S.skapi.forgotPassword({ email: ctx.email }).then(function() {
             ctx.step = 2;
             go();
           }).catch(function(err) {
@@ -16465,7 +16513,7 @@ Extracted content of attached office files (read inline below; do NOT fetch thei
           if (resendBusy) return;
           resendBusy = true;
           resendBtn.textContent = "Resending\u2026";
-          S2.skapi.forgotPassword({ email: ctx.email }).then(function() {
+          S.skapi.forgotPassword({ email: ctx.email }).then(function() {
             resendBusy = false;
             resendBtn.textContent = "Resend code";
             note.style.display = "";
@@ -16536,7 +16584,7 @@ Extracted content of attached office files (read inline below; do NOT fetch thei
             return;
           }
           setBusy(true);
-          S2.skapi.resetPassword({ email: ctx.email, code: ctx.code, new_password: pw.value }).then(function() {
+          S.skapi.resetPassword({ email: ctx.email, code: ctx.code, new_password: pw.value }).then(function() {
             ctx.step = 4;
             go();
           }).catch(function(err) {
@@ -16582,7 +16630,7 @@ Extracted content of attached office files (read inline below; do NOT fetch thei
       function sendCode(noteEl) {
         if (ctx.sending) return Promise.resolve();
         ctx.sending = true;
-        return S2.skapi.verifyEmail().then(function() {
+        return S.skapi.verifyEmail().then(function() {
           ctx.sending = false;
           if (noteEl) {
             noteEl.style.display = "";
@@ -16620,7 +16668,7 @@ Extracted content of attached office files (read inline below; do NOT fetch thei
           e.preventDefault();
           if (busy || !code.value.trim()) return;
           setBusy(true);
-          S2.skapi.verifyEmail({ code: code.value.trim() }).then(function() {
+          S.skapi.verifyEmail({ code: code.value.trim() }).then(function() {
             ctx.step = 2;
             go();
           }).catch(function(err) {
@@ -16630,7 +16678,7 @@ Extracted content of attached office files (read inline below; do NOT fetch thei
             note.textContent = err && err.message || "Invalid code.";
           });
         }
-        var emailTxt = S2.user && S2.user.email || "your email";
+        var emailTxt = S.user && S.user.email || "your email";
         var shell = authShell("Verify your email", [
           h("p", { class: "bq-step-note" }, "We sent a code to ", h("strong", { text: emailTxt }), "."),
           h(
@@ -16653,7 +16701,7 @@ Extracted content of attached office files (read inline below; do NOT fetch thei
       }
       function stepDone() {
         return authShell("Email verified", [
-          h("div", { class: "bq-success-box", text: (S2.user && S2.user.email || "Your email") + " has been verified." }),
+          h("div", { class: "bq-success-box", text: (S.user && S.user.email || "Your email") + " has been verified." }),
           h(
             "div",
             { class: "bq-form-bottom", style: { marginTop: "1.5rem" } },
@@ -16686,7 +16734,7 @@ Extracted content of attached office files (read inline below; do NOT fetch thei
       var userId = user && typeof user.user_id === "string" ? user.user_id : null;
       if (!userId) return Promise.resolve(false);
       try {
-        return Promise.resolve(S2.skapi.getNewsletterSubscription({ group: "authorized", user_id: userId })).then(function(res) {
+        return Promise.resolve(S.skapi.getNewsletterSubscription({ group: "authorized", user_id: userId })).then(function(res) {
           var list = res && res.list ? res.list : res;
           if (!Array.isArray(list)) return false;
           return list.some(function(s) {
@@ -16730,25 +16778,25 @@ Extracted content of attached office files (read inline below; do NOT fetch thei
         h("div", { class: "bq-chat-settings-loading" }, bunnyLoader("Loading..."))
       ));
       getProfile().then(function(user) {
-        if (user) S2.user = user;
-        return getNewsletterStatus(S2.user);
+        if (user) S.user = user;
+        return getNewsletterStatus(S.user);
       }).then(function(subscribed) {
-        S2.newsletterSubscribed = subscribed;
+        S.newsletterSubscribed = subscribed;
         renderSettingsIntoBox();
       }).catch(function() {
         renderSettingsIntoBox();
       });
     }
     function newsletterRow() {
-      var checkbox = h("input", { type: "checkbox", checked: !!S2.newsletterSubscribed });
+      var checkbox = h("input", { type: "checkbox", checked: !!S.newsletterSubscribed });
       var busy = false;
       checkbox.addEventListener("change", function() {
         if (busy) return;
         busy = true;
         var want = checkbox.checked;
-        var op = want ? S2.skapi.subscribeNewsletter({ group: "authorized" }) : S2.skapi.unsubscribeNewsletter({ group: "authorized" });
+        var op = want ? S.skapi.subscribeNewsletter({ group: "authorized" }) : S.skapi.unsubscribeNewsletter({ group: "authorized" });
         Promise.resolve(op).then(function() {
-          S2.newsletterSubscribed = want;
+          S.newsletterSubscribed = want;
           busy = false;
         }).catch(function(err) {
           checkbox.checked = !want;
@@ -16768,7 +16816,7 @@ Extracted content of attached office files (read inline below; do NOT fetch thei
       );
     }
     function themeRow() {
-      var current = S2.theme === "dark" ? "dark" : "light";
+      var current = S.theme === "dark" ? "dark" : "light";
       function themeRadio(value, label) {
         var input = h("input", { type: "radio", name: "bq-theme", value });
         input.checked = value === current;
@@ -16801,7 +16849,7 @@ Extracted content of attached office files (read inline below; do NOT fetch thei
     }
     function renderSettingsIntoBox() {
       if (!CS.messagesBox) return;
-      var u = S2.user || {};
+      var u = S.user || {};
       var children = [];
       children.push(h(
         "div",
@@ -16864,7 +16912,7 @@ Extracted content of attached office files (read inline below; do NOT fetch thei
           openClearHistoryModal();
         }
       ));
-      if (S2.opts.signup) {
+      if (S.opts.signup) {
         danger.push(dangerItem(
           "Remove account",
           "Remove your account and delete all your data. You can re-enable within 30 days by logging in.",
@@ -16936,27 +16984,27 @@ Extracted content of attached office files (read inline below; do NOT fetch thei
       });
     }
     function openChangeNameModal() {
-      var input = h("input", { class: "bq-input-text", type: "text", value: S2.user && S2.user.name || "", placeholder: "Your name", required: true });
+      var input = h("input", { class: "bq-input-text", type: "text", value: S.user && S.user.name || "", placeholder: "Your name", required: true });
       modalForm("Change name", null, [{ label: "Name", input }], "Save", function(close) {
-        return S2.skapi.updateProfile({ name: input.value }).then(function() {
-          if (S2.user) S2.user.name = input.value;
+        return S.skapi.updateProfile({ name: input.value }).then(function() {
+          if (S.user) S.user.name = input.value;
           close();
           renderAccount();
         });
       });
     }
     function openChangeEmailModal() {
-      var input = h("input", { class: "bq-input-text", type: "email", value: S2.user && S2.user.email || "", placeholder: "your@email.com", required: true });
+      var input = h("input", { class: "bq-input-text", type: "email", value: S.user && S.user.email || "", placeholder: "your@email.com", required: true });
       modalForm(
         "Change email",
         "After changing your email you'll need to verify it. A verified email is required to recover your account.",
         [{ label: "New email", input }],
         "Save",
         function(close) {
-          return S2.skapi.updateProfile({ email: input.value }).then(function() {
-            if (S2.user) {
-              S2.user.email = input.value;
-              S2.user.email_verified = false;
+          return S.skapi.updateProfile({ email: input.value }).then(function() {
+            if (S.user) {
+              S.user.email = input.value;
+              S.user.email_verified = false;
             }
             close();
             renderEmailVerification(renderChat);
@@ -16975,7 +17023,7 @@ Extracted content of attached office files (read inline below; do NOT fetch thei
         "Change password",
         function(close) {
           if (pw.value !== pw2.value) return { error: "New passwords do not match." };
-          return S2.skapi.changePassword({ current_password: cur.value, new_password: pw.value }).then(function() {
+          return S.skapi.changePassword({ current_password: cur.value, new_password: pw.value }).then(function() {
             close();
           });
         }
@@ -16997,9 +17045,9 @@ Extracted content of attached office files (read inline below; do NOT fetch thei
           err.style.display = "none";
           busy = true;
           setBtnBusy(btn, true);
-          Promise.resolve(S2.skapi.disableAccount()).then(function() {
+          Promise.resolve(S.skapi.disableAccount()).then(function() {
             clearStoredMcpToken();
-            S2.user = null;
+            S.user = null;
             close();
             renderBye();
           }).catch(function(e2) {
@@ -17050,7 +17098,7 @@ Extracted content of attached office files (read inline below; do NOT fetch thei
           if (busy) return;
           busy = true;
           setBtnBusy(btn, true);
-          Promise.resolve(S2.skapi.recoverAccount(window.location.origin + window.location.pathname)).then(function() {
+          Promise.resolve(S.skapi.recoverAccount(window.location.origin + window.location.pathname)).then(function() {
             busy = false;
             setBtnBusy(btn, false);
             note.style.display = "";
@@ -17149,36 +17197,36 @@ Extracted content of attached office files (read inline below; do NOT fetch thei
     var markedReady = null;
     function currentIdentity() {
       return {
-        projectId: S2.projectId,
+        projectId: S.projectId,
         // Prefer the SDK's formatted token. The widget takes the page's own
         // skapi-js <script> pin, and builds older than 1.8.4 have no .project_id;
         // compose the formatted token exactly as buildSystemPrompt does, because
         // the raw regional id must never reach the indexing prompt - the model
         // copies it verbatim into project_id tool calls, which the MCP schema
         // pattern rejects.
-        publicProjectId: S2.skapi && S2.skapi.project_id || (function() {
-          if (S2.projectId && S2.owner && S2.skapi && S2.skapi.util && typeof S2.skapi.util.formatServiceId === "function") {
+        publicProjectId: S.skapi && S.skapi.project_id || (function() {
+          if (S.projectId && S.owner && S.skapi && S.skapi.util && typeof S.skapi.util.formatServiceId === "function") {
             try {
-              return S2.skapi.util.formatServiceId(S2.projectId, S2.owner);
+              return S.skapi.util.formatServiceId(S.projectId, S.owner);
             } catch (e) {
             }
           }
           return void 0;
         })(),
-        owner: S2.owner,
+        owner: S.owner,
         // The chat identity, which the engine turns into the request queue
         // name. An anonymous visitor gets their DEVICE id rather than the
         // project id: the old fallback gave every anonymous visitor of a
         // project the same queue, so they would have shared one transcript
         // and head-of-line-blocked each other's turns on a single FIFO.
-        userId: S2.user && S2.user.user_id || (isAnonymousSession() ? anonDeviceId() : S2.projectId),
+        userId: S.user && S.user.user_id || (isAnonymousSession() ? anonDeviceId() : S.projectId),
         // Sends the turn's MCP tools to the project-scoped, credential-free
         // endpoint instead of the root one with an empty bearer.
         anonymous: isAnonymousSession(),
-        platform: S2.aiPlatform,
-        model: S2.aiModel || void 0,
-        serviceName: S2.serviceName,
-        serviceDescription: S2.serviceDescription
+        platform: S.aiPlatform,
+        model: S.aiModel || void 0,
+        serviceName: S.serviceName,
+        serviceDescription: S.serviceDescription
       };
     }
     var session = new ChatSession({
@@ -17227,7 +17275,7 @@ Extracted content of attached office files (read inline below; do NOT fetch thei
       },
       // The reconciler asks again which runs are still open.
       recheckFileRuns: function(projectId) {
-        if (projectId !== S2.projectId) return;
+        if (projectId !== S.projectId) return;
         void followOwnRuns();
       },
       getClearedAt: function() {
@@ -17235,7 +17283,7 @@ Extracted content of attached office files (read inline below; do NOT fetch thei
       },
       // attachment upload I/O (bunnyquery: get-signed-url + db CDN)
       uploadFile: function(a) {
-        return readyProjectSettings(S2.projectId).then(function() {
+        return readyProjectSettings(S.projectId).then(function() {
           if (uploadsBelowLevelForUser()) {
             applyUploadLevelGate();
             var err = new Error("Your access level is below the level this bucket records files at, so you cannot upload files here.");
@@ -17272,15 +17320,15 @@ Extracted content of attached office files (read inline below; do NOT fetch thei
       // "Already uploaded by this user?" from the src:: file records. The engine
       // asks only while the skip-duplicates switch is on; null means upload.
       findDuplicateUpload: function(file) {
-        var uid = S2.user && S2.user.user_id;
+        var uid = S.user && S.user.user_id;
         if (!uid) return Promise.resolve(null);
-        return findDuplicateUpload(S2.skapi, file, uid, { service: S2.projectId, linkOf: storedFileLink2 });
+        return findDuplicateUpload(S.skapi, file, uid, { service: S.projectId, linkOf: storedFileLink2 });
       },
       // Every linked copy of the project (one shared index for identical files): an
       // Overwrite of an original sends its copies again (engine collectLinkedCopies).
       findLinkedCopies: function() {
-        if (!S2.skapi || !S2.projectId || isAnonymousSession()) return Promise.resolve(null);
-        return listLinkedCopies(S2.skapi, S2.projectId);
+        if (!S.skapi || !S.projectId || isAnonymousSession()) return Promise.resolve(null);
+        return listLinkedCopies(S.skapi, S.projectId);
       },
       storagePathFor: function(relPath) {
         return attachmentStoragePath(relPath);
@@ -17333,7 +17381,7 @@ Extracted content of attached office files (read inline below; do NOT fetch thei
       });
     });
     function hostDomain() {
-      return S2.opts.hostDomain || (S2.opts.dev ? "skapi.app" : "skapi.com");
+      return S.opts.hostDomain || (S.opts.dev ? "skapi.app" : "skapi.com");
     }
     function raf2() {
       return new Promise(function(res) {
@@ -17367,17 +17415,17 @@ Extracted content of attached office files (read inline below; do NOT fetch thei
       return markedReady;
     }
     function buildSystemPrompt() {
-      var promptProjectId = S2.projectId || "";
-      if (S2.projectId && S2.owner && S2.skapi && S2.skapi.util && typeof S2.skapi.util.formatServiceId === "function") {
+      var promptProjectId = S.projectId || "";
+      if (S.projectId && S.owner && S.skapi && S.skapi.util && typeof S.skapi.util.formatServiceId === "function") {
         try {
-          promptProjectId = S2.skapi.util.formatServiceId(S2.projectId, S2.owner);
+          promptProjectId = S.skapi.util.formatServiceId(S.projectId, S.owner);
         } catch (e) {
         }
       }
       return buildChatSystemPrompt({
         projectId: promptProjectId,
-        serviceName: S2.serviceName,
-        serviceDescription: S2.serviceDescription,
+        serviceName: S.serviceName,
+        serviceDescription: S.serviceDescription,
         // The opening bubble never enters the history (it is DOM the client
         // paints), so the model is told what it opened with. Same call as
         // buildGreetingEl, so the two can never disagree.
@@ -17391,15 +17439,15 @@ Extracted content of attached office files (read inline below; do NOT fetch thei
         // reaches it has settled the fetch first: sendMessage awaits
         // readyProjectSettings on the text-only branch, and the attachment
         // branch resolves the upload group before it dispatches.
-        indexAccessGroup: projectUploadAccessGroup(S2.projectId),
+        indexAccessGroup: projectUploadAccessGroup(S.projectId),
         // Whether this chat may reach the open web. The request builders
         // attach web_fetch / web_search on the same switch, so the prompt
         // follows the tool list. Same sync cache read as the group above,
         // settled by the same readyProjectSettings before a send.
-        webAccess: webAccessEnabled(S2.projectId)});
+        webAccess: webAccessEnabled(S.projectId)});
     }
     function refreshSkapiSession() {
-      return S2.skapi.getProfile({ refreshToken: true }).then(function() {
+      return S.skapi.getProfile({ refreshToken: true }).then(function() {
         return ensureMcpGrantFresh();
       }).then(function() {
         return true;
@@ -17466,7 +17514,7 @@ Extracted content of attached office files (read inline below; do NOT fetch thei
       var batchAttachments = composerAttachments();
       var hasAttachments = batchAttachments.length > 0;
       if (!text && !hasAttachments) return;
-      if (!chatEnabled() || S2.aiPlatform === "none") return;
+      if (!chatEnabled() || S.aiPlatform === "none") return;
       recomputeAttachmentWarning();
       if (CS.attachmentWarning) {
         renderAttachmentChips();
@@ -17483,7 +17531,7 @@ Extracted content of attached office files (read inline below; do NOT fetch thei
       }
       updateComposerControls();
       if (!hasAttachments) {
-        readyProjectSettings(S2.projectId).then(function() {
+        readyProjectSettings(S.projectId).then(function() {
           session.dispatchComposedMessage(text, false);
         });
         return;
@@ -17635,7 +17683,7 @@ Extracted content of attached office files (read inline below; do NOT fetch thei
     }
     function buildLinkPartFromGroups(full, g1, g2, g3, g4, g5, g6) {
       return classifyInlineLink(full, [g1, g2, g3, g4, g5, g6], {
-        projectId: S2.projectId,
+        projectId: S.projectId,
         dbHostPrefix: "https://db." + hostDomain(),
         resolveFreshHref: function(expiredHref) {
           return refreshedExpiredLinkMap[expiredHref];
@@ -17740,7 +17788,7 @@ Extracted content of attached office files (read inline below; do NOT fetch thei
       return n || "file";
     }
     function attachmentStoragePath(relPath) {
-      var uid = S2.user && S2.user.user_id ? S2.user.user_id : "anon";
+      var uid = S.user && S.user.user_id ? S.user.user_id : "anon";
       var sanitized = String(relPath == null ? "file" : relPath).split("/").map(sanitizeStorageSegment).filter(Boolean).join("/");
       return uid + "/" + (sanitized || "file");
     }
@@ -17828,15 +17876,15 @@ Extracted content of attached office files (read inline below; do NOT fetch thei
       if (checkExistence === void 0) checkExistence = true;
       var params = {
         reserved_key: uploadReservedKey(),
-        service: S2.projectId,
-        owner: S2.owner,
+        service: S.projectId,
+        owner: S.owner,
         request: "db",
         key: storagePath,
         size: file.size || 0,
         contentType: mimeTypeOfFile(file)
       };
       if (checkExistence) params.check_existence = true;
-      return S2.skapi.util.request("get-signed-url", params, { auth: true }).then(function(signed) {
+      return S.skapi.util.request("get-signed-url", params, { auth: true }).then(function(signed) {
         var form = new FormData();
         var fields = signed && signed.fields ? signed.fields : {};
         for (var name in fields) form.append(name, fields[name]);
@@ -17869,10 +17917,10 @@ Extracted content of attached office files (read inline below; do NOT fetch thei
     }
     var DECORATION_START = /^[<>:"\\|?*]/;
     function deleteFileIndexDecorations(storagePath) {
-      if (!S2.skapi || typeof S2.skapi.getUniqueId !== "function") return Promise.resolve();
+      if (!S.skapi || typeof S.skapi.getUniqueId !== "function") return Promise.resolve();
       var prefix = "src::" + storagePath;
-      return Promise.resolve(S2.skapi.getUniqueId(
-        { service: S2.projectId, unique_id: prefix, condition: ">=" },
+      return Promise.resolve(S.skapi.getUniqueId(
+        { service: S.projectId, unique_id: prefix, condition: ">=" },
         { fetchMore: false, limit: 1e3 }
       )).then(function(found) {
         var list = found && found.list || [];
@@ -17883,7 +17931,7 @@ Extracted content of attached office files (read inline below; do NOT fetch thei
         }
         return ids.reduce(function(p, uid) {
           return p.then(function() {
-            return S2.skapi.deleteRecords({ service: S2.projectId, unique_id: uid }).catch(function() {
+            return S.skapi.deleteRecords({ service: S.projectId, unique_id: uid }).catch(function() {
             });
           });
         }, Promise.resolve());
@@ -17895,19 +17943,19 @@ Extracted content of attached office files (read inline below; do NOT fetch thei
       });
     }
     function deleteFileIndexRecordDb(storagePath) {
-      if (!storagePath || !S2.skapi || typeof S2.skapi.deleteRecords !== "function") return Promise.resolve();
-      return resetFileIndexOnServer({ service: S2.projectId, owner: S2.owner || void 0, storagePath }).then(function(done) {
+      if (!storagePath || !S.skapi || typeof S.skapi.deleteRecords !== "function") return Promise.resolve();
+      return resetFileIndexOnServer({ service: S.projectId, owner: S.owner || void 0, storagePath }).then(function(done) {
         if (done) return;
         return deleteFileIndexRecordInPage(storagePath);
       });
     }
     function deleteFileIndexRecordInPage(storagePath) {
-      var doneDelete = S2.skapi.deleteRecords({ service: S2.projectId, unique_id: indexDoneUniqueId(storagePath) }).catch(function() {
+      var doneDelete = S.skapi.deleteRecords({ service: S.projectId, unique_id: indexDoneUniqueId(storagePath) }).catch(function() {
       });
-      var runDelete = S2.skapi.deleteRecords({ service: S2.projectId, unique_id: runIndexUniqueId(storagePath) }).catch(function() {
+      var runDelete = S.skapi.deleteRecords({ service: S.projectId, unique_id: runIndexUniqueId(storagePath) }).catch(function() {
       });
       return deleteFileIndexDecorations(storagePath).then(function() {
-        return S2.skapi.deleteRecords({ service: S2.projectId, unique_id: "src::" + storagePath }).catch(function() {
+        return S.skapi.deleteRecords({ service: S.projectId, unique_id: "src::" + storagePath }).catch(function() {
         });
       }).then(function() {
         return doneDelete;
@@ -17916,8 +17964,8 @@ Extracted content of attached office files (read inline below; do NOT fetch thei
       });
     }
     function mintIndexDoneMarkerDb(service, storagePath) {
-      if (!service || !storagePath || !S2.skapi || typeof S2.skapi.postRecord !== "function") return Promise.resolve();
-      return Promise.resolve(S2.skapi.postRecord(null, {
+      if (!service || !storagePath || !S.skapi || typeof S.skapi.postRecord !== "function") return Promise.resolve();
+      return Promise.resolve(S.skapi.postRecord(null, {
         service,
         unique_id: indexDoneUniqueId(storagePath),
         table: { name: "__INDEXING__", access_group: "authorized" },
@@ -17946,7 +17994,7 @@ Extracted content of attached office files (read inline below; do NOT fetch thei
     }
     function upsertIndexRunRecordDb(service, storagePath, patch) {
       if (!service || !storagePath || !patch || !patch.status) return Promise.resolve();
-      if (!S2.skapi || typeof S2.skapi.postRecord !== "function") return Promise.resolve();
+      if (!S.skapi || typeof S.skapi.postRecord !== "function") return Promise.resolve();
       var uid = runIndexUniqueId(storagePath);
       var TERMINAL = { done: true, error: true, cancelled: true };
       function patchData(base) {
@@ -17973,10 +18021,10 @@ Extracted content of attached office files (read inline below; do NOT fetch thei
         var tags = runStatusTags(patch.status);
         if (tags.length) cfg.tags = tags;
         if (reference) cfg.reference = "src::" + storagePath;
-        return S2.skapi.postRecord(null, cfg);
+        return S.skapi.postRecord(null, cfg);
       }
       function lookup() {
-        return Promise.resolve(S2.skapi.getRecords({ service, unique_id: uid })).then(function(found) {
+        return Promise.resolve(S.skapi.getRecords({ service, unique_id: uid })).then(function(found) {
           return found && found.list && found.list[0] || null;
         }).catch(function() {
           return null;
@@ -17997,7 +18045,7 @@ Extracted content of attached office files (read inline below; do NOT fetch thei
         };
         var tags = runStatusTags(patch.status);
         if (tags.length || rec.tags && rec.tags.length) update.tags = tags;
-        return Promise.resolve(S2.skapi.postRecord(null, update));
+        return Promise.resolve(S.skapi.postRecord(null, update));
       }
       function settleAsUpdate() {
         return lookup().then(function(rec) {
@@ -18039,8 +18087,8 @@ Extracted content of attached office files (read inline below; do NOT fetch thei
       return createChain();
     }
     function readFileIndexAccessGroupDb(storagePath) {
-      if (!storagePath || !S2.skapi || typeof S2.skapi.getRecords !== "function") return Promise.resolve(null);
-      return Promise.resolve(S2.skapi.getRecords({ service: S2.projectId, unique_id: "src::" + storagePath })).then(function(found) {
+      if (!storagePath || !S.skapi || typeof S.skapi.getRecords !== "function") return Promise.resolve(null);
+      return Promise.resolve(S.skapi.getRecords({ service: S.projectId, unique_id: "src::" + storagePath })).then(function(found) {
         var rec = found && found.list && found.list[0];
         return uploadAccessGroupOfRecord(rec && rec.table ? rec.table.access_group : void 0);
       }, function(err) {
@@ -18051,8 +18099,8 @@ Extracted content of attached office files (read inline below; do NOT fetch thei
       });
     }
     function readIndexRunRecordDb(storagePath) {
-      if (!storagePath || !S2.skapi || typeof S2.skapi.getRecords !== "function") return Promise.resolve(null);
-      return Promise.resolve(S2.skapi.getRecords({ service: S2.projectId, unique_id: runIndexUniqueId(storagePath) })).then(function(found) {
+      if (!storagePath || !S.skapi || typeof S.skapi.getRecords !== "function") return Promise.resolve(null);
+      return Promise.resolve(S.skapi.getRecords({ service: S.projectId, unique_id: runIndexUniqueId(storagePath) })).then(function(found) {
         var rec = found && found.list && found.list[0];
         return rec && rec.data || null;
       }, function(err) {
@@ -18062,9 +18110,9 @@ Extracted content of attached office files (read inline below; do NOT fetch thei
       });
     }
     function ensureFileIndexRecordDb(storagePath, meta, accessGroup) {
-      if (!storagePath || !S2.skapi || typeof S2.skapi.postRecord !== "function") return Promise.resolve();
-      return Promise.resolve(S2.skapi.postRecord(null, {
-        service: S2.projectId,
+      if (!storagePath || !S.skapi || typeof S.skapi.postRecord !== "function") return Promise.resolve();
+      return Promise.resolve(S.skapi.postRecord(null, {
+        service: S.projectId,
         unique_id: "src::" + storagePath,
         table: { name: "file_summaries", access_group: normalizeUploadAccessGroup(accessGroup) },
         // Deleting the file record must cascade to every record referencing it.
@@ -18083,8 +18131,8 @@ Extracted content of attached office files (read inline below; do NOT fetch thei
     function getTemporaryUrlDb(path, expires, cdn, contentType, opts) {
       opts = opts || {};
       var body = {
-        service: S2.projectId,
-        owner: S2.owner,
+        service: S.projectId,
+        owner: S.owner,
         request: "get-db",
         key: path,
         expires: expires || ATTACHMENT_URL_EXPIRES_SECONDS,
@@ -18097,7 +18145,7 @@ Extracted content of attached office files (read inline below; do NOT fetch thei
         reqOpts.stableGateway = true;
         body.nocache = previewMintCacheToken(opts.refresh);
         body.browser_cache = opts.browserCache;
-        var uid = S2.user && S2.user.user_id;
+        var uid = S.user && S.user.user_id;
         if (uid) body.uid = uid;
       }
       function unwrap(res) {
@@ -18106,7 +18154,7 @@ Extracted content of attached office files (read inline below; do NOT fetch thei
         if (/^https?:\/\//i.test(u)) return u;
         return "https://db." + hostDomain() + "/" + u;
       }
-      return S2.skapi.util.request("get-signed-url", body, reqOpts).then(unwrap);
+      return S.skapi.util.request("get-signed-url", body, reqOpts).then(unwrap);
     }
     var ATTACH_ICON_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" width="18" height="18"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>';
     var FILE_ICON_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>';
@@ -18153,9 +18201,9 @@ Extracted content of attached office files (read inline below; do NOT fetch thei
       return n;
     }
     function currentInputTokenBudget() {
-      var platform = S2.aiPlatform;
+      var platform = S.aiPlatform;
       if (!isAiPlatform(platform)) return 0;
-      return getInputTokenBudget(platform, S2.aiModel, S2.projectId);
+      return getInputTokenBudget(platform, S.aiModel, S.projectId);
     }
     function formatTokenCount(tokens) {
       if (tokens >= 1e3) {
@@ -18484,18 +18532,18 @@ Extracted content of attached office files (read inline below; do NOT fetch thei
       });
     }
     function discardUploadedFile(storagePath) {
-      if (!S2.skapi || typeof S2.skapi.forwardRequest !== "function" || !S2.projectId) {
+      if (!S.skapi || typeof S.skapi.forwardRequest !== "function" || !S.projectId) {
         return Promise.resolve({ removed: false, message: "This page cannot reach the BunnyQuery server." });
       }
-      return Promise.resolve(S2.skapi.forwardRequest(null, {
-        service: S2.projectId,
-        owner: S2.owner || void 0,
+      return Promise.resolve(S.skapi.forwardRequest(null, {
+        service: S.projectId,
+        owner: S.owner || void 0,
         url: mcpBaseUrl() + "/internal/upload-discard",
         method: "POST",
         // "$ACCESS_TOKEN" is filled in by skapi with this user's own token: the
         // server acts for the user it names and nobody else.
         headers: { "content-type": "application/json", Authorization: "Bearer $ACCESS_TOKEN" },
-        data: { project_id: S2.projectId, path: storagePath }
+        data: { project_id: S.projectId, path: storagePath }
       })).then(function(res) {
         var body = res;
         if (typeof body === "string") {
@@ -18703,17 +18751,17 @@ Extracted content of attached office files (read inline below; do NOT fetch thei
       }
     }
     function uploadsFrozenForUser() {
-      if (!S2.user) return true;
-      var ag = S2.user && typeof S2.user.access_group === "number" ? S2.user.access_group : 0;
+      if (!S.user) return true;
+      var ag = S.user && typeof S.user.access_group === "number" ? S.user.access_group : 0;
       if (uploadsBelowLevelForUser()) return true;
-      var conf = S2.service && S2.service.conf || {};
+      var conf = S.service && S.service.conf || {};
       if (!conf.freeze_database) return false;
       return ag < 99;
     }
     function uploadsBelowLevelForUser() {
-      if (!S2.user || !S2.projectId) return false;
-      var ag = typeof S2.user.access_group === "number" ? S2.user.access_group : 0;
-      var setting = projectAccessSettingForPath(S2.projectId, attachmentStoragePath("file"));
+      if (!S.user || !S.projectId) return false;
+      var ag = typeof S.user.access_group === "number" ? S.user.access_group : 0;
+      var setting = projectAccessSettingForPath(S.projectId, attachmentStoragePath("file"));
       return !canUploadAtAccessGroup(setting, ag);
     }
     function applyUploadLevelGate() {
@@ -18746,7 +18794,7 @@ Extracted content of attached office files (read inline below; do NOT fetch thei
     function setupDragAndDrop(chatEl) {
       var depth = 0, overlay = null, preparing = null;
       function showOverlay() {
-        if (overlay || S2.aiPlatform === "none") return;
+        if (overlay || S.aiPlatform === "none") return;
         overlay = h(
           "div",
           { class: "bq-drop-overlay" },
@@ -18773,13 +18821,13 @@ Extracted content of attached office files (read inline below; do NOT fetch thei
         return true;
       }
       chatEl.addEventListener("dragenter", function(e) {
-        if (!hasFiles(e) || S2.aiPlatform === "none" || CS.chatSettingsOpen || uploadsFrozenForUser()) return;
+        if (!hasFiles(e) || S.aiPlatform === "none" || CS.chatSettingsOpen || uploadsFrozenForUser()) return;
         e.preventDefault();
         depth++;
         showOverlay();
       });
       chatEl.addEventListener("dragover", function(e) {
-        if (!hasFiles(e) || S2.aiPlatform === "none" || CS.chatSettingsOpen || uploadsFrozenForUser()) return;
+        if (!hasFiles(e) || S.aiPlatform === "none" || CS.chatSettingsOpen || uploadsFrozenForUser()) return;
         e.preventDefault();
         if (e.dataTransfer) e.dataTransfer.dropEffect = "copy";
       });
@@ -18792,7 +18840,7 @@ Extracted content of attached office files (read inline below; do NOT fetch thei
         }
       });
       chatEl.addEventListener("drop", function(e) {
-        if (!hasFiles(e) || S2.aiPlatform === "none" || CS.chatSettingsOpen || uploadsFrozenForUser()) return;
+        if (!hasFiles(e) || S.aiPlatform === "none" || CS.chatSettingsOpen || uploadsFrozenForUser()) return;
         e.preventDefault();
         depth = 0;
         hideOverlay();
@@ -18875,7 +18923,7 @@ Extracted content of attached office files (read inline below; do NOT fetch thei
     }
     function imagePreviewCtx() {
       return {
-        scope: S2.projectId || "default",
+        scope: S.projectId || "default",
         mint: function(remotePath, contentType, refresh) {
           return getTemporaryUrlDb(remotePath, PREVIEW_URL_EXPIRES_SECONDS, false, contentType, {
             browserCache: PREVIEW_BROWSER_CACHE_SECONDS,
@@ -18942,7 +18990,7 @@ Extracted content of attached office files (read inline below; do NOT fetch thei
       if (inFlight) return inFlight;
       var run = (function() {
         refreshingLinkMap[expiredHref] = true;
-        var resolved = remotePath || extractRemotePathFromAttachmentHref(expiredHref, S2.projectId);
+        var resolved = remotePath || extractRemotePathFromAttachmentHref(expiredHref, S.projectId);
         if (!resolved) return Promise.reject(new Error("Unable to refresh this expired attachment link."));
         return getPublicTemporaryUrl(resolved).then(function(fresh) {
           refreshedExpiredLinkMap[expiredHref] = fresh;
@@ -19007,8 +19055,8 @@ Extracted content of attached office files (read inline below; do NOT fetch thei
       });
     }
     function getClearHistoryStorageKey() {
-      if (!S2.projectId || S2.aiPlatform === "none") return "";
-      var key = SK.clearHorizon + ":" + S2.projectId + "#" + S2.aiPlatform;
+      if (!S.projectId || S.aiPlatform === "none") return "";
+      var key = SK.clearHorizon + ":" + S.projectId + "#" + S.aiPlatform;
       if (isAnonymousSession()) key += "#" + anonDeviceId();
       return key;
     }
@@ -19139,7 +19187,7 @@ Extracted content of attached office files (read inline below; do NOT fetch thei
       return modal;
     }
     function chatEnabled() {
-      return S2.aiPlatform !== "none";
+      return S.aiPlatform !== "none";
     }
     function honourPageFonts(el) {
       try {
@@ -19342,7 +19390,7 @@ Extracted content of attached office files (read inline below; do NOT fetch thei
             else wrongBtn.addEventListener("click", function(e) {
               e.stopPropagation();
               wrongBtn.disabled = true;
-              readyProjectSettings(S2.projectId).then(function() {
+              readyProjectSettings(S.projectId).then(function() {
                 session.reportWrongAnswer(msg);
               });
             });
@@ -19378,7 +19426,7 @@ Extracted content of attached office files (read inline below; do NOT fetch thei
       return service + "|" + user;
     }
     function myUserId() {
-      return S2.user && S2.user.user_id || "";
+      return S.user && S.user.user_id || "";
     }
     function byTime(a, b) {
       return a.at - b.at;
@@ -19387,11 +19435,11 @@ Extracted content of attached office files (read inline below; do NOT fetch thei
       return /NOT_EXISTS|not exist/i.test(String(err && (err.code || err.message) || err));
     }
     function loadChatUploads() {
-      var svc = S2.projectId, user = myUserId(), key = uploadsKey(svc, user);
-      if (!svc || !user || isAnonymousSession() || !S2.skapi || typeof S2.skapi.getRecords !== "function") return Promise.resolve();
+      var svc = S.projectId, user = myUserId(), key = uploadsKey(svc, user);
+      if (!svc || !user || isAnonymousSession() || !S.skapi || typeof S.skapi.getRecords !== "function") return Promise.resolve();
       var records = [];
       return readPages(function(o) {
-        return Promise.resolve(S2.skapi.getRecords(Object.assign({ service: svc }, chatUploadQuery(user)), o)).catch(function(err) {
+        return Promise.resolve(S.skapi.getRecords(Object.assign({ service: svc }, chatUploadQuery(user)), o)).catch(function(err) {
           if (noRecords(err)) return null;
           throw err;
         });
@@ -19405,7 +19453,7 @@ Extracted content of attached office files (read inline below; do NOT fetch thei
         chatUploads[key] = read.concat((chatUploads[key] || []).filter(function(u) {
           return !known[u.id];
         })).sort(byTime);
-        if (S2.projectId === svc) {
+        if (S.projectId === svc) {
           if (read.length) renderMessages();
           void followOwnRuns();
         }
@@ -19428,7 +19476,7 @@ Extracted content of attached office files (read inline below; do NOT fetch thei
       });
       function write(record, attempt) {
         record.data.written = Date.now();
-        return Promise.resolve(S2.skapi.postRecord(null, Object.assign({ service }, record))).then(function(saved) {
+        return Promise.resolve(S.skapi.postRecord(null, Object.assign({ service }, record))).then(function(saved) {
           if (/::0$/.test(record.unique_id)) upload.at = chatUploadTime(upload.at, record, saved);
         }).catch(function(err) {
           if (/already taken/i.test(String(err && err.message || err))) return;
@@ -19448,8 +19496,8 @@ Extracted content of attached office files (read inline below; do NOT fetch thei
     function conversationRows() {
       return chatRows(
         CS.messages,
-        chatUploads[uploadsKey(S2.projectId, myUserId())] || [],
-        { platform: S2.aiPlatform, clearedAt: getClearedAt(), whole: !!CS.historyEndOfList }
+        chatUploads[uploadsKey(S.projectId, myUserId())] || [],
+        { platform: S.aiPlatform, clearedAt: getClearedAt(), whole: !!CS.historyEndOfList }
       );
     }
     function buildUploadEl(upload) {
@@ -19493,14 +19541,14 @@ Extracted content of attached office files (read inline below; do NOT fetch thei
     }
     var OWN_RUNS_MS = 6 * 60 * 60 * 1e3;
     function followOwnRuns() {
-      var svc = S2.projectId, me = myUserId();
+      var svc = S.projectId, me = myUserId();
       var recent = (chatUploads[uploadsKey(svc, me)] || []).some(function(u) {
         return Date.now() - u.at < OWN_RUNS_MS;
       });
       if (!svc || !me || !recent) return Promise.resolve();
       var paths = [], info = {}, queue = me + BG_INDEXING_QUEUE_SUFFIX2;
       return readPages(function(o) {
-        return Promise.resolve(S2.skapi.getRecords({ service: svc, table: { name: "__INDEXING__", access_group: "authorized" }, tag: "bq_index_working" }, o)).catch(function(err) {
+        return Promise.resolve(S.skapi.getRecords({ service: svc, table: { name: "__INDEXING__", access_group: "authorized" }, tag: "bq_index_working" }, o)).catch(function(err) {
           if (noRecords(err)) return null;
           throw err;
         });
@@ -19512,18 +19560,18 @@ Extracted content of attached office files (read inline below; do NOT fetch thei
           info[run.path] = { owner: me, filename: run.info.filename };
         });
       }).then(function() {
-        if (S2.projectId === svc) session.syncFileRuns(svc, paths, info);
+        if (S.projectId === svc) session.syncFileRuns(svc, paths, info);
       }).catch(function(err) {
         console.warn("[bunnyquery] open indexing runs could not be read", err);
       });
     }
     function greetingParts() {
       return buildChatGreeting({
-        projectName: S2.serviceName,
+        projectName: S.serviceName,
         // A project can replace the sentence entirely from its settings page.
         // A SYNC cache read, so it is '' until the settings fetch settles --
         // refreshGreetingEl below is what picks it up when it lands.
-        custom: projectChatGreeting(S2.projectId)
+        custom: projectChatGreeting(S.projectId)
       });
     }
     function refreshGreetingEl() {
@@ -19535,8 +19583,8 @@ Extracted content of attached office files (read inline below; do NOT fetch thei
       cur.parentNode.replaceChild(next, cur);
     }
     function buildStartersEl() {
-      if (CS.messages.length || CS.loadingHistory || !chatEnabled() || S2.aiPlatform === "none") return null;
-      var own = S2.opts.starterQuestions;
+      if (CS.messages.length || CS.loadingHistory || !chatEnabled() || S.aiPlatform === "none") return null;
+      var own = S.opts.starterQuestions;
       var list = own === false ? [] : Array.isArray(own) ? own : chatStarterQuestions();
       list = list.filter(function(q) {
         return typeof q === "string" && q.trim();
@@ -19677,16 +19725,16 @@ Extracted content of attached office files (read inline below; do NOT fetch thei
       });
     }
     function renderChat() {
-      primeProjectSettings(S2.projectId);
+      primeProjectSettings(S.projectId);
       (function(openedFor2) {
         readyProjectSettings(openedFor2).then(function() {
-          if (S2.projectId === openedFor2) {
+          if (S.projectId === openedFor2) {
             refreshGreetingEl();
             applyUploadLevelGate();
           }
         });
-      })(S2.projectId);
-      clearImagePreviewCache(S2.projectId || "default");
+      })(S.projectId);
+      clearImagePreviewCache(S.projectId || "default");
       chatScrollAnchor.forget();
       for (var uk in unavailableLinkMap) delete unavailableLinkMap[uk];
       var prevMessages = CS.messages || [];
@@ -19739,7 +19787,7 @@ Extracted content of attached office files (read inline below; do NOT fetch thei
           }
         });
         CS.settingsBtnEl = settingsBtn;
-        var headerRight = isAnonymousSession() ? S2.opts.showLogin === false ? null : h("button", {
+        var headerRight = isAnonymousSession() ? S.opts.showLogin === false ? null : h("button", {
           class: "bq-link",
           type: "button",
           title: "Login",
@@ -19760,7 +19808,7 @@ Extracted content of attached office files (read inline below; do NOT fetch thei
           )
         );
         var chatArea;
-        if (S2.aiPlatform === "none") {
+        if (S.aiPlatform === "none") {
           chatArea = h(
             "div",
             { class: "bq-chat" },
@@ -19869,7 +19917,7 @@ Extracted content of attached office files (read inline below; do NOT fetch thei
         if (!attachDisabled) setupDragAndDrop(chatArea);
         return h("div", { class: "bq-meta" }, header, chatArea);
       });
-      if (S2.aiPlatform === "none") return;
+      if (S.aiPlatform === "none") return;
       void loadChatUploads();
       loadMarked().then(function() {
         renderMessages();
@@ -19902,7 +19950,7 @@ Extracted content of attached office files (read inline below; do NOT fetch thei
     }
     function openModal(builder, opts) {
       var dismissible = !(opts && opts.dismissible === false);
-      var root = h("div", { class: "bq-modal-root", "data-bq-theme": S2.theme });
+      var root = h("div", { class: "bq-modal-root", "data-bq-theme": S.theme });
       var backdrop = h("div", { class: "bq-modal-backdrop" });
       var close = function() {
         if (root.parentNode) root.parentNode.removeChild(root);
@@ -19951,12 +19999,12 @@ Extracted content of attached office files (read inline below; do NOT fetch thei
     }
     var accessGroupChain = Promise.resolve();
     function resolveUploadAccessGroup(storagePath) {
-      return readyProjectSettings(S2.projectId).then(function() {
+      return readyProjectSettings(S.projectId).then(function() {
         return decideUploadAccessGroup(storagePath);
       });
     }
     function decideUploadAccessGroup(storagePath) {
-      var svc = S2.projectId;
+      var svc = S.projectId;
       if (!projectAsksUploadAccessForPath(svc, storagePath)) return Promise.resolve(projectUploadAccessGroupForPath(svc, storagePath));
       var fallback = projectUploadAccessGroup(svc);
       if (accessGroupState.sticky) return Promise.resolve(accessGroupState.sticky);
@@ -20074,7 +20122,7 @@ Extracted content of attached office files (read inline below; do NOT fetch thei
                 showStoredFile(storagePath);
               } }, OVERWRITE_QUESTION.show)
             );
-            describeStoredCopy(S2.skapi, S2.projectId, storagePath, storedFileLink2).then(function(d) {
+            describeStoredCopy(S.skapi, S.projectId, storagePath, storedFileLink2).then(function(d) {
               when.textContent = d.text;
             });
           }
@@ -20191,23 +20239,23 @@ Extracted content of attached office files (read inline below; do NOT fetch thei
       return { raw, platform: normalized, model, hasPlatform: normalized !== "none" };
     }
     function applyAgentConfig() {
-      var conn = S2.service || {};
+      var conn = S.service || {};
       var raw = conn.ai_agent || "";
       var parsed = parseAiAgentValue2(raw);
-      S2.aiPlatform = parsed.platform;
-      S2.aiModel = parsed.model;
-      setProjectContextWindow(S2.projectId, parseAiAgentValue(raw).contextWindow);
-      S2.serviceName = conn.service_name || "";
-      S2.serviceDescription = conn.service_description || "";
+      S.aiPlatform = parsed.platform;
+      S.aiModel = parsed.model;
+      setProjectContextWindow(S.projectId, parseAiAgentValue(raw).contextWindow);
+      S.serviceName = conn.service_name || "";
+      S.serviceDescription = conn.service_description || "";
     }
     function logout() {
       showLoading();
       clearStoredMcpToken();
       Promise.resolve().then(function() {
-        return S2.skapi.logout();
+        return S.skapi.logout();
       }).catch(function() {
       }).then(function() {
-        S2.user = null;
+        S.user = null;
         if (anonymousAllowed()) return enterAfterLogin();
         renderLogin();
       });
@@ -20215,8 +20263,8 @@ Extracted content of attached office files (read inline below; do NOT fetch thei
     function enterAfterLogin() {
       showLoading();
       return Promise.resolve().then(function() {
-        return S2.user ? S2.user : getProfile().then(function(u) {
-          S2.user = u;
+        return S.user ? S.user : getProfile().then(function(u) {
+          S.user = u;
           return u;
         });
       }).then(function(u) {
@@ -20224,7 +20272,7 @@ Extracted content of attached office files (read inline below; do NOT fetch thei
       }).then(function() {
         return loadServiceInfo();
       }).then(function(conn) {
-        if (conn) S2.service = conn;
+        if (conn) S.service = conn;
         applyAgentConfig();
       }).then(function() {
         renderChat();
@@ -20237,7 +20285,7 @@ Extracted content of attached office files (read inline below; do NOT fetch thei
       showLoading();
       return loadServiceInfo().then(function(conn) {
         if (conn) {
-          S2.service = conn;
+          S.service = conn;
           applyAgentConfig();
         }
       }).catch(function() {
@@ -20247,7 +20295,7 @@ Extracted content of attached office files (read inline below; do NOT fetch thei
       if (isInboundPlatformOAuth()) {
         stashInboundPlatformOAuth();
         return getProfile().then(function(user) {
-          S2.user = user;
+          S.user = user;
           if (user) {
             returnOAuthToMCP();
             return;
@@ -20282,7 +20330,7 @@ Extracted content of attached office files (read inline below; do NOT fetch thei
       }
       if (getQueryParam("code") || getQueryParam("oauth")) cleanUrl();
       return getProfile().then(function(user) {
-        S2.user = user;
+        S.user = user;
         if (!user) {
           if (anonymousAllowed()) return enterAfterLogin();
           renderLogin();
@@ -20305,7 +20353,7 @@ Extracted content of attached office files (read inline below; do NOT fetch thei
       });
     }
     function init(skapi, target, opts) {
-      if (S2.booted) {
+      if (S.booted) {
         console.warn("[bunnyquery] already initialised");
         return PUBLIC;
       }
@@ -20315,8 +20363,8 @@ Extracted content of attached office files (read inline below; do NOT fetch thei
       }
       var mountEl = typeof target === "string" ? document.getElementById(target) : target;
       if (!mountEl) throw new Error("BunnyQuery.init: mount element not found: " + target);
-      S2.skapi = skapi;
-      S2.opts = Object.assign({
+      S.skapi = skapi;
+      S.opts = Object.assign({
         // null follows the visitor's OS colour mode; "light" / "dark" fixes
         // the starting mode. Either way a mode the visitor picks in the
         // widget is saved and wins on later visits.
@@ -20408,26 +20456,26 @@ Extracted content of attached office files (read inline below; do NOT fetch thei
         // Needs skapi-js 2.5.0 or newer on the page; an older one leaves it off.
         statusPush: false
       }, opts || {});
-      S2.mountEl = mountEl;
+      S.mountEl = mountEl;
       clear(mountEl);
-      S2.root = h("div", { class: "bq-agent" });
-      mountEl.appendChild(S2.root);
-      if (typeof S2.opts.bubbleFace === "string" && S2.opts.bubbleFace) {
-        S2.root.style.setProperty("--bq-bubble-face", 'url("' + S2.opts.bubbleFace.replace(/"/g, '\\"') + '")');
+      S.root = h("div", { class: "bq-agent" });
+      mountEl.appendChild(S.root);
+      if (typeof S.opts.bubbleFace === "string" && S.opts.bubbleFace) {
+        S.root.style.setProperty("--bq-bubble-face", 'url("' + S.opts.bubbleFace.replace(/"/g, '\\"') + '")');
       }
       applyTheme(loadTheme());
       followOsTheme();
-      S2.booted = true;
+      S.booted = true;
       console.log("[bunnyquery] v" + BQ_VERSION);
-      var canStream = skapiSupportsStreaming(S2.skapi);
+      var canStream = skapiSupportsStreaming(S.skapi);
       if (!canStream) {
         console.warn(
           "[bunnyquery] this page's skapi-js has no forwardRequestStream/forwardRequestFinalize, so skapi's half of the stream flag would be dropped and every reply would read back empty. Replies are buffered - update skapi-js to stream them."
         );
       }
       configureProjectSettings(function(service) {
-        if (!S2.skapi || typeof S2.skapi.getRecords !== "function") return Promise.resolve(null);
-        return Promise.resolve(S2.skapi.getRecords({ service, unique_id: PROJECT_SETTINGS_UNIQUE_ID })).then(function(res) {
+        if (!S.skapi || typeof S.skapi.getRecords !== "function") return Promise.resolve(null);
+        return Promise.resolve(S.skapi.getRecords({ service, unique_id: PROJECT_SETTINGS_UNIQUE_ID })).then(function(res) {
           var rec = res && res.list && res.list[0] || null;
           return rec && rec.data || null;
         });
@@ -20442,7 +20490,7 @@ Extracted content of attached office files (read inline below; do NOT fetch thei
           var prefix = "pass::" + storagePath + "#";
           var ids = [], seen = {};
           return readPages(function(opts2) {
-            return S2.skapi.getUniqueId({ service, unique_id: prefix, condition: ">=" }, opts2);
+            return S.skapi.getUniqueId({ service, unique_id: prefix, condition: ">=" }, opts2);
           }, function(found) {
             var list = found && found.list || [];
             for (var i = 0; i < list.length; i++) {
@@ -20459,13 +20507,13 @@ Extracted content of attached office files (read inline below; do NOT fetch thei
           });
         },
         readIndexProgress: function(service, storagePath) {
-          return S2.skapi.getRecords({ service, unique_id: "prog::" + storagePath }).then(function(found) {
+          return S.skapi.getRecords({ service, unique_id: "prog::" + storagePath }).then(function(found) {
             return found && found.list && found.list[0] && found.list[0].data || null;
           });
         },
         csrHistoryItemLookup: function(fullId, service, owner) {
-          var signedIn = !!(S2.skapi && S2.skapi.session);
-          return S2.skapi.util.request("csr-poll", { id: fullId, service, owner }, { auth: signedIn });
+          var signedIn = !!(S.skapi && S.skapi.session);
+          return S.skapi.util.request("csr-poll", { id: fullId, service, owner }, { auth: signedIn });
         },
         // Durable index markers. Both read S lazily at call time — S.skapi /
         // S.projectId are not set yet when init() runs.
@@ -20487,51 +20535,51 @@ Extracted content of attached office files (read inline below; do NOT fetch thei
         // widget fell back to the client-driven CONTINUE loop capped at
         // MAX_INDEXING_RESUME_PASSES, which needs the tab kept open and stops early
         // on a big file. Pass windowedIndexing: false in init opts to opt back out.
-        windowedIndexing: S2.opts.windowedIndexing !== false,
+        windowedIndexing: S.opts.windowedIndexing !== false,
         // single-pass files: the worker writes their done:: / run:: (opt-in, see defaults)
-        workerIndexEndings: S2.opts.workerIndexEndings === true,
+        workerIndexEndings: S.opts.workerIndexEndings === true,
         // Client-side attachment parsers (e.g. an .hwp parser) passed via init opts.
-        attachmentParsers: S2.opts.attachmentParsers || void 0,
+        attachmentParsers: S.opts.attachmentParsers || void 0,
         // Web access for chat answers. Handed over ONLY when the embedder
         // pinned it: an undefined here means "ask the project", and the engine
         // then reads the project's `web_access` setting when it builds each
         // chat request (off unless the owner turned it on). Passing the null
         // default through would read as a decision.
-        webAccess: typeof S2.opts.webAccess === "boolean" ? S2.opts.webAccess : void 0,
+        webAccess: typeof S.opts.webAccess === "boolean" ? S.opts.webAccess : void 0,
         // Skip duplicate uploads. Same hand-over rule: only a pinned boolean is
         // passed, and the project's setting is the ceiling the engine applies.
-        skipDuplicateFiles: typeof S2.opts.skipDuplicateFiles === "boolean" ? S2.opts.skipDuplicateFiles : void 0,
+        skipDuplicateFiles: typeof S.opts.skipDuplicateFiles === "boolean" ? S.opts.skipDuplicateFiles : void 0,
         // OpenAI MCP tool-list reuse across chat turns: on unless an explicit false.
-        reuseMcpToolList: S2.opts.reuseMcpToolList !== false,
+        reuseMcpToolList: S.opts.reuseMcpToolList !== false,
         // ---- live streaming (mirrored in agent.vue's ai_agent.ts) --------
         // Streaming itself is not passed: the engine streams whenever the two
         // hooks below are handed over, which skapiEngineTransport does only when
         // canStream. What the embedder chooses is the socket: `liveStreaming` here
         // is the engine's socket-delivery key. ANDed with canStream so a page whose
         // SDK cannot stream never asks for a socket on a buffered reply.
-        liveStreaming: canStream && S2.opts.liveStreaming === true,
+        liveStreaming: canStream && S.opts.liveStreaming === true,
         // ---- request status push (mirrored in agent.vue's ai_agent.ts) ----
         // Only an explicit true, and only when the page's skapi-js has the hooks
         // (2.5.0 or newer); the engine then does nothing different without them.
-        statusPush: S2.opts.statusPush === true && !!S2.skapi && typeof S2.skapi.onRequestStatus === "function",
-        onRequestStatus: S2.skapi && typeof S2.skapi.onRequestStatus === "function" ? S2.skapi.onRequestStatus.bind(S2.skapi) : void 0,
-        isRequestStatusLive: S2.skapi && typeof S2.skapi.isRequestStatusLive === "function" ? S2.skapi.isRequestStatusLive.bind(S2.skapi) : void 0
+        statusPush: S.opts.statusPush === true && !!S.skapi && typeof S.skapi.onRequestStatus === "function",
+        onRequestStatus: S.skapi && typeof S.skapi.onRequestStatus === "function" ? S.skapi.onRequestStatus.bind(S.skapi) : void 0,
+        isRequestStatusLive: S.skapi && typeof S.skapi.isRequestStatusLive === "function" ? S.skapi.isRequestStatusLive.bind(S.skapi) : void 0
         // The transport: dispatch and history, plus the finalize hook that stores
         // a streamed turn's kept version and the chunk reader that is the second
         // half of the durability guarantee. The two optional hooks are handed
         // over only when canStream says the SDK has them. skapiEngineTransport
         // says what each one is for, and picks the family.
       }, skapiEngineTransport(canStream)));
-      if (!S2._resizeBound && typeof window !== "undefined" && window.addEventListener) {
-        S2._resizeBound = true;
+      if (!S._resizeBound && typeof window !== "undefined" && window.addEventListener) {
+        S._resizeBound = true;
         window.addEventListener("resize", function() {
           scheduleAttachmentOverflowRecompute();
           scrollToBottomIfSticky();
           ensureHistoryFillsViewport();
         });
       }
-      if (!S2._visBound && typeof document !== "undefined" && document.addEventListener) {
-        S2._visBound = true;
+      if (!S._visBound && typeof document !== "undefined" && document.addEventListener) {
+        S._visBound = true;
         document.addEventListener("visibilitychange", function() {
           if (document.visibilityState === "hidden") {
             if (session && session.pausePolling) session.pausePolling("hidden");
@@ -20540,24 +20588,24 @@ Extracted content of attached office files (read inline below; do NOT fetch thei
           if (document.visibilityState === "visible") {
             if (session && session.reconcileNow) void session.reconcileNow("visible");
             if (session && session.resumePolling) void session.resumePolling("hidden");
-            if (S2.user && mcpGrantNeedsRefresh(S2.user)) {
+            if (S.user && mcpGrantNeedsRefresh(S.user)) {
               Promise.resolve().then(ensureMcpGrantFresh).catch(function() {
               });
             }
           }
         });
       }
-      if (!S2._loginBound && S2.skapi) {
+      if (!S._loginBound && S.skapi) {
         var loginListeners = null;
         try {
-          loginListeners = S2.skapi.onLogin;
+          loginListeners = S.skapi.onLogin;
         } catch (e) {
           loginListeners = null;
         }
         if (Array.isArray(loginListeners)) {
-          S2._loginBound = true;
+          S._loginBound = true;
           try {
-            S2.skapi.onLogin = function(u) {
+            S.skapi.onLogin = function(u) {
               if (u && session && session.noteSignedIn) session.noteSignedIn();
             };
           } catch (e) {
@@ -20579,7 +20627,7 @@ Extracted content of attached office files (read inline below; do NOT fetch thei
       toggleTheme,
       logout,
       version: BQ_VERSION,
-      _state: S2
+      _state: S
       // exposed for later-phase modules / debugging
     };
     if (typeof window !== "undefined") {

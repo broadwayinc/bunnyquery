@@ -140,32 +140,47 @@ export async function findDuplicateUpload(
 	userId: string,
 	opts?: { service?: string; timeoutMs?: number; /** A plain get-db link of a stored file. */ linkOf?: StoredFileLink },
 ): Promise<DuplicateUploadMatch | null> {
-	let over = false;
 	const timeoutMs = opts && typeof opts.timeoutMs === 'number' && opts.timeoutMs >= 0 ? opts.timeoutMs : DUPLICATE_LOOKUP_TIMEOUT_MS;
-	let timer: ReturnType<typeof setTimeout> | undefined;
-	const deadline = new Promise<null>(function (resolve) {
-		timer = setTimeout(function () { over = true; resolve(null); }, timeoutMs);
-	});
+	// The limit is for the lookups. Reading a file of 1 GB takes longer, and is only done when a stored
+	// file of the same name and size is there: still far less than sending and indexing it again.
+	const left = { ms: timeoutMs };
+	const within = async function <T>(step: Promise<T>): Promise<T | null> {
+		const from = Date.now();
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		try {
+			return await Promise.race([step, new Promise<null>(function (resolve) { timer = setTimeout(function () { resolve(null); }, Math.max(0, left.ms)); })]);
+		} finally {
+			left.ms -= Date.now() - from;
+			if (timer !== undefined) clearTimeout(timer);
+		}
+	};
 	try {
-		return await Promise.race([lookupDuplicate(skapi, file, userId, opts, function () { return over; }), deadline]);
+		const copies = storedCopies(skapi, file, userId, opts);
+		const compare = !!(file.blob && opts && opts.linkOf && file.size > 0);
+		for (;;) {
+			const next = await within(copies.next());
+			if (!next || next.done) return null;
+			const copy = next.value as DuplicateUploadMatch;
+			// Other content, or content that cannot be compared: not this one.
+			if (compare && (await sameAsStored(file.blob as Blob, opts!.linkOf as StoredFileLink, copy.storagePath)) !== true) continue;
+			return copy;
+		}
 	} catch {
 		return null;
-	} finally {
-		if (timer !== undefined) clearTimeout(timer);
 	}
 }
 
-async function lookupDuplicate(
+/** This user's stored copies of the same name and size that are indexed or being indexed, one by one. */
+async function* storedCopies(
 	skapi: any,
 	file: DuplicateUploadFile,
 	userId: string,
-	opts?: { service?: string; linkOf?: StoredFileLink },
-	stop?: () => boolean,
-): Promise<DuplicateUploadMatch | null> {
-	if (!skapi || typeof skapi.getUniqueId !== 'function' || typeof skapi.getRecords !== 'function') return null;
+	opts?: { service?: string },
+): AsyncGenerator<DuplicateUploadMatch, void> {
+	if (!skapi || typeof skapi.getUniqueId !== 'function' || typeof skapi.getRecords !== 'function') return;
 	const name = nfc(file && typeof file.name === 'string' ? file.name.split('/').pop() || '' : '');
 	const size = file && typeof file.size === 'number' ? file.size : NaN;
-	if (!name || !(size >= 0) || !userId) return null;
+	if (!name || !(size >= 0) || !userId) return;
 	const service = opts && opts.service ? { service: opts.service } : {};
 
 	const found = listOf(await skapi.getUniqueId(
@@ -195,9 +210,6 @@ async function lookupDuplicate(
 		const storagePath = uniqueId.slice(SRC_PREFIX.length);
 		const indexing = await storedCopyIndexing(skapi, storagePath, service);
 		if (indexing === 'other') continue;
-		// Other content, or content that cannot be compared: not a duplicate, so the user is asked.
-		if (file.blob && opts && opts.linkOf && size > 0 && (await sameAsStored(file.blob, opts.linkOf, storagePath, stop)) !== true) continue;
-		return { storagePath, uniqueId, record, indexing };
+		yield { storagePath, uniqueId, record, indexing };
 	}
-	return null;
 }

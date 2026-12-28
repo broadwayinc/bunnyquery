@@ -72,7 +72,8 @@ test('an edited file of the same name and size is not a duplicate', async () => 
 test('the stored file is described: when it came and whether it is indexed', async () => {
     const say = (rec) => storage({ 'a.pdf': { bytes: '1', at: Date.UTC(2026, 11, 28, 6, 37) } }, (linkOf) => E.describeStoredCopy({ getRecords: async () => { if (!rec) throw new Error('NOT_EXISTS'); return { list: [{ data: rec }] }; } }, 's', 'a.pdf', linkOf));
     let d = (await say({ status: 'done' }))[0]; eq(d.state, 'indexed'); assert.match(d.text, /^Uploaded .*2026.* · Indexed$/);
-    d = (await say({ status: 'working', started: now }))[0]; eq(d.state, 'indexing'); d = (await say(null))[0]; assert.match(d.text, /^Uploaded [^·]*$/);
+    d = (await say({ status: 'working', started: now }))[0]; eq(d.state, 'indexing');
+    d = (await storage({ 'a.pdf': { bytes: '1' } }, (l) => E.describeStoredCopy({ getRecords: async () => { throw new Error('NOT_EXISTS'); }, getUniqueId: async (q) => ({ list: [{ unique_id: q.unique_id }] }) }, 's', 'a.pdf', l)))[0]; eq(d.state, 'indexed', 'a file indexed before there were run records'); d = (await say(null))[0]; assert.match(d.text, /^Uploaded [^·]*$/);
     eq((await storage({}, (l) => E.describeStoredCopy({ getRecords: async () => { throw 1; } }, 's', 'x', l)))[0].text, '');
 });
 test('the assistant is told which of two versions counts', () => {

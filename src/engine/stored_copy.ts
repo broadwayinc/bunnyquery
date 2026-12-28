@@ -20,7 +20,20 @@ export type StoredFileLink = (storagePath: string) => Promise<string>;
 
 export type StoredFileInfo = { /** md5 in hex, or null when storage does not give one. */ md5: string | null; /** ms */ uploaded: number | null };
 
+/** How long storage may take to answer about one file. */
+const STORED_INFO_TIMEOUT_MS = 15_000;
+
 export async function storedFileInfo(linkOf: StoredFileLink, storagePath: string): Promise<StoredFileInfo | null> {
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	const late = new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), STORED_INFO_TIMEOUT_MS); });
+	try {
+		return await Promise.race([askStorage(linkOf, storagePath), late]);
+	} finally {
+		if (timer !== undefined) clearTimeout(timer);
+	}
+}
+
+async function askStorage(linkOf: StoredFileLink, storagePath: string): Promise<StoredFileInfo | null> {
 	try {
 		const url = await linkOf(storagePath);
 		if (!url) return null;
@@ -35,32 +48,32 @@ export async function storedFileInfo(linkOf: StoredFileLink, storagePath: string
 	}
 }
 
-const K = new Int32Array(64), S = [7, 12, 17, 22, 5, 9, 14, 20, 4, 11, 16, 23, 6, 10, 15, 21];
-for (let i = 0; i < 64; i++) K[i] = Math.floor(Math.abs(Math.sin(i + 1)) * 4294967296) | 0;
-
-function md5Block(h: Int32Array, w: Int32Array): void {
-	let a = h[0], b = h[1], c = h[2], d = h[3];
-	for (let i = 0; i < 64; i++) {
-		const r = i >> 4;
-		const f = r === 0 ? (b & c) | (~b & d) : r === 1 ? (d & b) | (~d & c) : r === 2 ? b ^ c ^ d : c ^ (b | ~d);
-		const g = r === 0 ? i : r === 1 ? (5 * i + 1) & 15 : r === 2 ? (3 * i + 5) & 15 : (7 * i) & 15;
-		const x = (a + f + K[i] + w[g]) | 0, s = S[(r << 2) | (i & 3)];
-		a = d; d = c; c = b; b = (b + ((x << s) | (x >>> (32 - s)))) | 0;
-	}
-	h[0] = (h[0] + a) | 0; h[1] = (h[1] + b) | 0; h[2] = (h[2] + c) | 0; h[3] = (h[3] + d) | 0;
-}
-
-/** md5 of a file in hex (browsers have none built in), read 4 MB at a time. `stop` ends it with null. */
-export async function md5OfFile(file: Blob, stop?: () => boolean): Promise<string | null> {
+/**
+ * md5 of a file in hex (browsers have none built in), read 4 MB at a time. Everything it needs is
+ * inside it: md5OfFile sends its source to a worker, so a file of hundreds of MB does not hold the page.
+ */
+async function md5Here(file: Blob): Promise<string> {
+	const K = new Int32Array(64), S = [7, 12, 17, 22, 5, 9, 14, 20, 4, 11, 16, 23, 6, 10, 15, 21];
+	for (let i = 0; i < 64; i++) K[i] = Math.floor(Math.abs(Math.sin(i + 1)) * 4294967296) | 0;
 	const h = new Int32Array([0x67452301, 0xefcdab89 | 0, 0x98badcfe | 0, 0x10325476]), w = new Int32Array(16);
 	const PART = 4 * 1024 * 1024, size = file.size;
-	const load = (v: DataView, at: number) => { for (let i = 0; i < 16; i++) w[i] = v.getInt32(at + i * 4, true); md5Block(h, w); };
+	const block = (v: DataView, at: number) => {
+		for (let i = 0; i < 16; i++) w[i] = v.getInt32(at + i * 4, true);
+		let a = h[0], b = h[1], c = h[2], d = h[3];
+		for (let i = 0; i < 64; i++) {
+			const r = i >> 4;
+			const f = r === 0 ? (b & c) | (~b & d) : r === 1 ? (d & b) | (~d & c) : r === 2 ? b ^ c ^ d : c ^ (b | ~d);
+			const g = r === 0 ? i : r === 1 ? (5 * i + 1) & 15 : r === 2 ? (3 * i + 5) & 15 : (7 * i) & 15;
+			const x = (a + f + K[i] + w[g]) | 0, s = S[(r << 2) | (i & 3)];
+			a = d; d = c; c = b; b = (b + ((x << s) | (x >>> (32 - s)))) | 0;
+		}
+		h[0] = (h[0] + a) | 0; h[1] = (h[1] + b) | 0; h[2] = (h[2] + c) | 0; h[3] = (h[3] + d) | 0;
+	};
 	let tail = new Uint8Array(0);
 	for (let from = 0; from < size; from += PART) {
-		if (stop && stop()) return null;
 		const buf = await file.slice(from, Math.min(size, from + PART)).arrayBuffer();
 		const v = new DataView(buf), whole = buf.byteLength & ~63;
-		for (let at = 0; at < whole; at += 64) load(v, at);
+		for (let at = 0; at < whole; at += 64) block(v, at);
 		tail = new Uint8Array(buf, whole);   // only the last part has one: PART is whole blocks
 	}
 	const end = new Uint8Array(tail.length < 56 ? 64 : 128), ev = new DataView(end.buffer);
@@ -68,19 +81,40 @@ export async function md5OfFile(file: Blob, stop?: () => boolean): Promise<strin
 	end[tail.length] = 0x80;
 	ev.setUint32(end.length - 8, (size * 8) >>> 0, true);
 	ev.setUint32(end.length - 4, Math.floor(size / 536870912), true);
-	for (let at = 0; at < end.length; at += 64) load(ev, at);
+	for (let at = 0; at < end.length; at += 64) block(ev, at);
 	let out = '';
 	for (let i = 0; i < 4; i++) for (let j = 0; j < 4; j++) out += ((h[i] >>> (j * 8)) & 255).toString(16).padStart(2, '0');
 	return out;
 }
 
+/** From this size the work is done in a worker; a page whose rules forbid one does it itself. */
+const MD5_WORKER_FROM = 8 * 1024 * 1024;
+export async function md5OfFile(file: Blob): Promise<string> {
+	if (file.size >= MD5_WORKER_FROM && typeof Worker !== 'undefined' && typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
+		let url = '', worker: Worker | null = null;
+		try {
+			url = URL.createObjectURL(new Blob(['const md5=' + md5Here.toString() + ';onmessage=e=>md5(e.data).then(m=>postMessage(m),()=>postMessage(""))'], { type: 'text/javascript' }));
+			const w = worker = new Worker(url);
+			const got = await new Promise<string>((resolve) => {
+				w.onmessage = (e) => resolve(String(e.data || ''));
+				w.onerror = (e) => { if (e && e.preventDefault) e.preventDefault(); resolve(''); };
+				w.postMessage(file);
+			});
+			if (got) return got;
+		} catch { /* below */ } finally {
+			if (worker) worker.terminate();
+			if (url) URL.revokeObjectURL(url);
+		}
+	}
+	return md5Here(file);
+}
+
 /** Same bytes as the stored file? null: it could not be told. */
-export async function sameAsStored(file: Blob, linkOf: StoredFileLink, storagePath: string, stop?: () => boolean): Promise<boolean | null> {
+export async function sameAsStored(file: Blob, linkOf: StoredFileLink, storagePath: string): Promise<boolean | null> {
 	const info = await storedFileInfo(linkOf, storagePath);
-	if (!info || !info.md5 || (stop && stop())) return null;
+	if (!info || !info.md5) return null;
 	try {
-		const own = await md5OfFile(file, stop);
-		return own ? own === info.md5 : null;
+		return (await md5OfFile(file)) === info.md5;
 	} catch {
 		return null;
 	}
@@ -90,15 +124,24 @@ export async function sameAsStored(file: Blob, linkOf: StoredFileLink, storagePa
 export type StoredCopyDescription = { uploaded: number | null; state: FileIndexState | null; /** "Uploaded Dec 28, 2026, 3:37 PM · Indexed", '' when nothing is known. */ text: string };
 
 export async function describeStoredCopy(skapi: any, service: string, storagePath: string, linkOf: StoredFileLink): Promise<StoredCopyDescription> {
+	const doneMarker = async (): Promise<FileIndexState | null> => {
+		try {
+			const id = 'done::' + storagePath;
+			const res = await skapi.getUniqueId({ service, unique_id: id }, { fetchMore: false, limit: 1 });
+			return ((res && res.list) || []).some((r: any) => (r && typeof r === 'object' ? r.unique_id : r) === id) ? 'indexed' : null;
+		} catch {
+			return null;
+		}
+	};
 	const run = (async (): Promise<FileIndexState | null> => {
 		try {
 			const res = await skapi.getRecords({ service, unique_id: 'run::' + storagePath });
 			const d = res && res.list && res.list[0] && res.list[0].data;
-			if (!d || typeof d !== 'object') return null;
+			if (!d || typeof d !== 'object') return await doneMarker();
 			if (d.status === 'working') return Date.now() - Number(d.started) < RUN_RECORD_WORKING_STALE_MS ? 'indexing' : null;
 			return d.status === 'done' ? 'indexed' : d.status === 'error' ? 'failed' : d.status === 'cancelled' ? 'stopped' : null;
 		} catch {
-			return null;
+			return doneMarker();   // no run record: a file indexed before there were any
 		}
 	})();
 	const [info, state] = await Promise.all([storedFileInfo(linkOf, storagePath), run]);

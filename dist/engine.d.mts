@@ -2343,10 +2343,9 @@ type StoredFileInfo = {
     uploaded: number | null;
 };
 declare function storedFileInfo(linkOf: StoredFileLink, storagePath: string): Promise<StoredFileInfo | null>;
-/** md5 of a file in hex (browsers have none built in), read 4 MB at a time. `stop` ends it with null. */
-declare function md5OfFile(file: Blob, stop?: () => boolean): Promise<string | null>;
+declare function md5OfFile(file: Blob): Promise<string>;
 /** Same bytes as the stored file? null: it could not be told. */
-declare function sameAsStored(file: Blob, linkOf: StoredFileLink, storagePath: string, stop?: () => boolean): Promise<boolean | null>;
+declare function sameAsStored(file: Blob, linkOf: StoredFileLink, storagePath: string): Promise<boolean | null>;
 /** What the "File already exists" question says of the stored file. */
 type StoredCopyDescription = {
     uploaded: number | null;
