@@ -10017,7 +10017,7 @@ export class ChatSession {
 			var storedName = String(member.storagePath || '').split('/').filter(Boolean).pop() || member.file.name;
 			return resolveSkipDuplicateFiles(id.projectId).then(function (on) {
 				if (!on) return null;
-				return Promise.resolve(self.host.findDuplicateUpload!({ name: storedName, size: member.file.size }))
+				return Promise.resolve(self.host.findDuplicateUpload!({ name: storedName, size: member.file.size, blob: member.file }))
 					.then(function (hit: any) {
 						return hit && typeof hit.storagePath === 'string' && hit.storagePath ? hit.storagePath : null;
 					});
@@ -10102,7 +10102,7 @@ export class ChatSession {
 					var msg = err && (err.message || (err.body && err.body.message) || (typeof err === 'string' ? err : ''));
 					var isExists = code === 'EXISTS' || (msg && /exist/i.test(msg));
 					if (!isExists) throw err; // a member upload failed → whole attachment fails (red)
-					return self.host.promptOverwrite(member.file.name).then(function (choice) {
+					return self.host.promptOverwrite(member.file.name, member.storagePath).then(function (choice) {
 						if (choice === 'overwrite') {
 							existedBefore = true;
 							// One shared index for identical files: if this file is an ORIGINAL,

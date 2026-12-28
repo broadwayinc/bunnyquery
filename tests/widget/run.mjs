@@ -64,14 +64,19 @@ const T = {
         const over = await p.evaluate(() => { const ul = document.querySelector('.bq-uploads-files'), li = ul.children[0]; return [2, 12, 13, 200].map((n) => { ul.replaceChildren(...Array.from({ length: n }, () => li.cloneNode(true))); return ul.scrollHeight - ul.clientHeight; }); });
         return [over.every((x) => x === 0), over, p.errs];
     },
-    async 'Overwrite: upload, then the server clears, then it is indexed; names are not translated'() {
+    async 'File already exists: says when it came and that it is indexed; replaced: upload, then the server clears, then it is indexed; names are not translated'() {
         const p = await open('n=0&chats=2&lag=50', 390); await p.waitForSelector('[data-row-key]');
         await p.setInputFiles('input[type=file]', { name: '노래.mp3의 사본', mimeType: '', buffer: Buffer.from('abc') }); await p.waitForSelector('.bq-attachment-name');
+        // storage tells the date and the md5 of the stored file (engine stored_copy.ts)
+        await p.route('**/x/y', (r) => r.fulfill({ status: 206, body: 'x', headers: { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': '*', 'Access-Control-Expose-Headers': 'ETag, Last-Modified', ETag: '"0123456789abcdef0123456789abcdef"', 'Last-Modified': new Date(Date.UTC(2026, 11, 28, 6, 37)).toUTCString() } }));
+        await p.evaluate(() => { const g = FK.skapi.getRecords; FK.skapi.getRecords = async (q, o) => (String(q.unique_id || '').startsWith('run::') && !out.includes('index') ? { list: [{ unique_id: q.unique_id, data: { status: 'done' } }], endOfList: true } : g(q, o)); });
         const tr = await p.evaluate(() => document.querySelector('.bq-attachment-name').getAttribute('translate'));
         await p.evaluate(() => { out.length = 0; }); await p.locator('.bq-send-btn, button[type=submit], button[aria-label*=Send]').first().click();
-        await p.locator('button', { hasText: 'Overwrite' }).first().click({ timeout: 6000 }); await p.waitForFunction(() => out.includes('index'), null, { timeout: 8000 }); await p.waitForTimeout(300);
+        await p.waitForFunction(() => /Uploaded/.test(document.querySelector('.bq-overwrite-when')?.textContent || ''), null, { timeout: 6000 }); const about = await p.evaluate(() => document.querySelector('.bq-overwrite-about').innerText.replace(/\s+/g, ' '));
+        if (process.env.DIALOG) { await p.screenshot({ path: process.env.DIALOG + "-phone.png" }); await p.setViewportSize({ width: 1100, height: 800 }); await p.waitForTimeout(200); await p.screenshot({ path: process.env.DIALOG + "-desktop.png" }); }
+        await p.locator('button', { hasText: 'Replace with the new version' }).first().click({ timeout: 6000 }); await p.waitForFunction(() => out.includes('index'), null, { timeout: 8000 }); await p.waitForTimeout(300);
         const o = await p.evaluate(() => out.slice()); const i = (x) => o.findIndex((y) => y.startsWith(x)); await p.waitForSelector('.bq-uploads'); const line = await p.evaluate(() => [document.querySelector('.bq-uploads-label').innerText, recs.filter((r) => /^upl::/.test(r.unique_id)).map((r) => r.data.files)]);
-        return [tr === 'no' && i('upload audio/mpeg') >= 0 && i('upload') < i('queued reset') && i('queued reset') < i('index') && i('delete') < 0 && JSON.stringify(line) === JSON.stringify(['1 file uploaded', [[line[1][0]?.[0]]]]) && /노래/.test(line[1][0][0]), { translate: tr, sent: o, line }, p.errs];
+        return [tr === 'no' && /^Uploaded .*2026.* · Indexed Show file$/.test(about) && i('upload audio/mpeg') >= 0 && i('upload') < i('queued reset') && i('queued reset') < i('index') && i('delete') < 0 && JSON.stringify(line) === JSON.stringify(['1 file uploaded', [[line[1][0]?.[0]]]]) && /노래/.test(line[1][0][0]), { translate: tr, about, sent: o, line }, p.errs];
     },
 };
 const res = await Promise.all(Object.entries(T).map(async ([n, f]) => { try { return [n, ...(await f())]; } catch (e) { return [n, false, String(e).slice(0, 500), []]; } }));

@@ -3,7 +3,9 @@
  * yes 2026-10-12): "has the signed-in user already uploaded THIS file to this
  * project?", answered from the file records the upload path already writes.
  *
- * WHAT COUNTS AS THE SAME FILE. Same name, same size in bytes, same uploader, and a
+ * WHAT COUNTS AS THE SAME FILE. Same name, same size in bytes, same CONTENT (the md5 storage
+ * keeps, compared when the caller gives the file and `linkOf`; 2026-12-28: an edited contract of
+ * the same size was skipped), same uploader, and a
  * stored copy that finished indexing or is still being indexed (see findDuplicateUpload).
  * Every upload creates a `src::<storagePath>` record (table `file_summaries`)
  * whose `data.size_bytes` is the byte count and whose `user_id` is the
@@ -31,6 +33,7 @@
  */
 
 import { RUN_RECORD_WORKING_STALE_MS } from './indexing_groups';
+import { sameAsStored, type StoredFileLink } from './stored_copy';
 
 /** The record found, with the storage path the stored file lives at. */
 export type DuplicateUploadMatch = {
@@ -49,6 +52,8 @@ export type DuplicateUploadFile = {
 	name: string;
 	/** Size in bytes. */
 	size: number;
+	/** The file itself, to compare its content with the stored copy's (needs opts.linkOf). */
+	blob?: Blob;
 };
 
 /** The `src::` records to read before giving up; a name is rarely shared this widely. */
@@ -133,15 +138,16 @@ export async function findDuplicateUpload(
 	skapi: any,
 	file: DuplicateUploadFile,
 	userId: string,
-	opts?: { service?: string; timeoutMs?: number },
+	opts?: { service?: string; timeoutMs?: number; /** A plain get-db link of a stored file. */ linkOf?: StoredFileLink },
 ): Promise<DuplicateUploadMatch | null> {
+	let over = false;
 	const timeoutMs = opts && typeof opts.timeoutMs === 'number' && opts.timeoutMs >= 0 ? opts.timeoutMs : DUPLICATE_LOOKUP_TIMEOUT_MS;
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	const deadline = new Promise<null>(function (resolve) {
-		timer = setTimeout(function () { resolve(null); }, timeoutMs);
+		timer = setTimeout(function () { over = true; resolve(null); }, timeoutMs);
 	});
 	try {
-		return await Promise.race([lookupDuplicate(skapi, file, userId, opts), deadline]);
+		return await Promise.race([lookupDuplicate(skapi, file, userId, opts, function () { return over; }), deadline]);
 	} catch {
 		return null;
 	} finally {
@@ -153,7 +159,8 @@ async function lookupDuplicate(
 	skapi: any,
 	file: DuplicateUploadFile,
 	userId: string,
-	opts?: { service?: string },
+	opts?: { service?: string; linkOf?: StoredFileLink },
+	stop?: () => boolean,
 ): Promise<DuplicateUploadMatch | null> {
 	if (!skapi || typeof skapi.getUniqueId !== 'function' || typeof skapi.getRecords !== 'function') return null;
 	const name = nfc(file && typeof file.name === 'string' ? file.name.split('/').pop() || '' : '');
@@ -188,6 +195,8 @@ async function lookupDuplicate(
 		const storagePath = uniqueId.slice(SRC_PREFIX.length);
 		const indexing = await storedCopyIndexing(skapi, storagePath, service);
 		if (indexing === 'other') continue;
+		// Other content, or content that cannot be compared: not a duplicate, so the user is asked.
+		if (file.blob && opts && opts.linkOf && size > 0 && (await sameAsStored(file.blob, opts.linkOf, storagePath, stop)) !== true) continue;
 		return { storagePath, uniqueId, record, indexing };
 	}
 	return null;

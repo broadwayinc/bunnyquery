@@ -50,6 +50,35 @@ test('the assistant names no setting that is gone', () => {
     assert(p.length > 2000); assert(!/base prompt/i.test(p));
 });
 
+// ---------------------------------------------------------------- the stored copy of a file (1.30.0)
+const { createHash } = require('crypto'); const md5 = (b) => createHash('md5').update(b).digest('hex');
+const storage = async (files, run) => {   // files: path -> { bytes, at }; a link names its path
+    const real = globalThis.fetch; let reads = 0;
+    globalThis.fetch = async (u, o) => { reads++; eq(o.headers.Range, 'bytes=0-0'); const f = files[decodeURIComponent(String(u).split('/f/')[1])]; return f ? new Response('x', { status: 206, headers: { ETag: f.tag || '"' + md5(f.bytes) + '"', 'Last-Modified': new Date(f.at || now).toUTCString() } }) : new Response('', { status: 403 }); };
+    try { return [await run(async (p) => 'https://s/f/' + encodeURIComponent(p)), reads]; } finally { globalThis.fetch = real; }
+};
+test('md5 of a file, of every awkward size', async () => {
+    for (const n of [0, 1, 55, 56, 63, 64, 65, 4194303, 4194304, 4194305, 9000001]) { const b = Buffer.alloc(n, (i) => i); for (let i = 0; i < n; i += 977) b[i] = i & 255; eq(await E.md5OfFile(new Blob([b])), md5(b), n + ' bytes'); }
+});
+test('an edited file of the same name and size is not a duplicate', async () => {
+    const old = Buffer.from('rent 2,500,000'), edited = Buffer.from('rent 2,700,000'); eq(old.length, edited.length);
+    const skapi = { getUniqueId: async (q) => ({ list: [{ unique_id: q.condition ? 'src::a/lease.hwp' : q.unique_id }] }), getRecords: async () => ({ list: [{ user_id: 'u', data: { size_bytes: old.length } }] }) };
+    const ask = (bytes, files) => storage(files, (linkOf) => E.findDuplicateUpload(skapi, { name: 'lease.hwp', size: bytes.length, blob: new Blob([bytes]) }, 'u', { service: 's', linkOf }));
+    const there = { 'a/lease.hwp': { bytes: old } };
+    eq((await ask(old, there))[0].storagePath, 'a/lease.hwp'); eq((await ask(edited, there))[0], null);
+    eq((await ask(old, {}))[0], null, 'a copy that cannot be read'); eq((await ask(old, { 'a/lease.hwp': { bytes: old, tag: '"abc-2"' } }))[0], null, 'a copy without an md5');
+    eq((await E.findDuplicateUpload(skapi, { name: 'lease.hwp', size: old.length }, 'u', { service: 's' })).storagePath, 'a/lease.hwp', 'an older host that gives no file');
+});
+test('the stored file is described: when it came and whether it is indexed', async () => {
+    const say = (rec) => storage({ 'a.pdf': { bytes: '1', at: Date.UTC(2026, 11, 28, 6, 37) } }, (linkOf) => E.describeStoredCopy({ getRecords: async () => { if (!rec) throw new Error('NOT_EXISTS'); return { list: [{ data: rec }] }; } }, 's', 'a.pdf', linkOf));
+    let d = (await say({ status: 'done' }))[0]; eq(d.state, 'indexed'); assert.match(d.text, /^Uploaded .*2026.* · Indexed$/);
+    d = (await say({ status: 'working', started: now }))[0]; eq(d.state, 'indexing'); d = (await say(null))[0]; assert.match(d.text, /^Uploaded [^·]*$/);
+    eq((await storage({}, (l) => E.describeStoredCopy({ getRecords: async () => { throw 1; } }, 's', 'x', l)))[0].text, '');
+});
+test('the assistant is told which of two versions counts', () => {
+    const p = E.buildChatSystemPrompt({ projectId: 'p', serviceName: 'B', canUpload: true, client: 'console' }); assert.match(p, /OLDER AND NEWER VERSIONS/); assert.match(p, /still_being_read/);
+});
+
 // ---------------------------------------------------------------- the chat's rows (1.27.2, 1.28.4, 1.28.5)
 const msg = (t, i) => ({ role: i % 2 ? 'assistant' : 'user', content: 'x' + i, _ts: t, _localId: 'm' + i, _serverItemId: 'i' + i });
 const rows = (messages, runStubs, o = {}) => E.buildChatDisplayList(messages, { runStubs, now, liveIndexKeys: {}, doneKeys: {}, windowedIndexing: true, ...o });

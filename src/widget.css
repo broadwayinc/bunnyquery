@@ -1235,6 +1235,12 @@
 }
 .bq-overwrite-applyall input { cursor: pointer; margin: 0; }
 
+/* "File already exists": the stored file (when it came, indexed or not, Show file), and three
+   answers in whole sentences, one under the other */
+.bq-overwrite-about { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.25rem 0.75rem; margin: -0.5rem 0 1rem; font-size: 0.85rem; color: var(--bq-ink); }
+.bq-overwrite-show { padding: 0; border: 0; background: none; color: inherit; font: inherit; text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
+.bq-overwrite-btns { flex-direction: column; align-items: stretch; }
+
 /* Access-group chooser (who may read a file once it is indexed). A radio list
    rather than a row of buttons: the three answers are not equally weighted and
    the hint under each is what actually distinguishes them. */

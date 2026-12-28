@@ -62,6 +62,8 @@ import {
     // "Already uploaded by this user?" for the skip-duplicates switch: the engine
     // asks the host, and this is the ready-made answer over the src:: records.
     findDuplicateUpload,
+    describeStoredCopy,
+    OVERWRITE_QUESTION,
     normalizeUploadAccessGroup,
     projectAsksUploadAccess,
     projectUploadAccessGroup,
@@ -2158,7 +2160,7 @@ import {
         findDuplicateUpload: function (file) {
             var uid = S.user && S.user.user_id;
             if (!uid) return Promise.resolve(null);
-            return findDuplicateUpload(S.skapi, file, uid, { service: S.projectId });
+            return findDuplicateUpload(S.skapi, file, uid, { service: S.projectId, linkOf: storedFileLink });
         },
         // Every linked copy of the project (one shared index for identical files): an
         // Overwrite of an original sends its copies again (engine collectLinkedCopies).
@@ -2168,7 +2170,7 @@ import {
         },
         storagePathFor: function (relPath) { return attachmentStoragePath(relPath); },
         getMimeType: function (name) { return mimeGetType(name); },
-        promptOverwrite: function (filename) { return promptOverwrite(filename); },
+        promptOverwrite: function (filename, storagePath) { return promptOverwrite(filename, storagePath); },
         resetOverwriteBatch: function () { resetOverwriteBatch(); resetAccessGroupBatch(); },
         renderAttachmentChips: function () { renderAttachmentChips(); },
         updateComposerControls: function () { updateComposerControls(); },
@@ -5394,9 +5396,9 @@ import {
 
     /* ---- overwrite / reindex prompt (agent.vue useOverwritePrompt) -------- *
      * When an upload hits an existing file, promptOverwrite(filename) surfaces a
-     * NON-DISMISSIBLE modal (no backdrop/×): "Skip" leaves the existing file
-     * untouched (no upload/index); "Reindex only" keeps the existing file and
-     * just re-indexes it; "Overwrite" replaces it. "Apply to all remaining"
+     * NON-DISMISSIBLE modal (no backdrop/×): "skip" leaves the existing file
+     * untouched (no upload/index); "reindex" keeps the existing file and
+     * just re-indexes it; "overwrite" replaces it (words: OVERWRITE_QUESTION). "Apply to all remaining"
      * makes the chosen outcome sticky for the rest of the current upload batch;
      * resetOverwriteBatch() clears it at the start of each batch. Uploads run
      * sequentially, so only one prompt is ever open at a time. */
@@ -5537,7 +5539,17 @@ import {
         }).catch(function () { return fallback; });
     }
 
-    function promptOverwrite(filename) {
+    // A plain link to read one stored file with, for the engine's stored_copy.ts.
+    function storedFileLink(path) { return getTemporaryUrlDb(path, 300, false); }
+    // The stored file in a new tab. Opened within the click, or the browser blocks it as a pop-up.
+    function showStoredFile(path) {
+        var tab = window.open("", "_blank");
+        getTemporaryUrlDb(path, 600, true).then(function (url) {
+            if (tab) { tab.opener = null; tab.location.replace(url); }
+        }).catch(function () { if (tab) tab.close(); });
+    }
+
+    function promptOverwrite(filename, storagePath) {
         // A prior file in this batch chose "apply to all" — honor it silently.
         if (overwriteState.sticky) return Promise.resolve(overwriteState.sticky);
         overwriteState.applyToAll = false;
@@ -5548,16 +5560,26 @@ import {
                 applyCb.addEventListener("change", function () { overwriteState.applyToAll = !!applyCb.checked; });
                 var applyLabel = h("label", { class: "bq-overwrite-applyall" }, applyCb,
                     h("span", { text: "Apply to all remaining files" }));
+                // What is stored: when it came and whether it is indexed, filled in when it arrives.
+                var about = null;
+                if (storagePath) {
+                    var when = h("span", { class: "bq-overwrite-when", text: "Looking up the file..." });
+                    about = h("div", { class: "bq-overwrite-about" }, when,
+                        h("button", { class: "bq-overwrite-show", type: "button", onclick: function () { showStoredFile(storagePath); } }, OVERWRITE_QUESTION.show));
+                    describeStoredCopy(S.skapi, S.projectId, storagePath, storedFileLink).then(function (d) { when.textContent = d.text; });
+                }
                 return h("div", { class: "bq-modal" },
-                    h("div", { class: "bq-modal-delete-header" }, h("span", { text: "File already exists" })),
+                    h("div", { class: "bq-modal-delete-header" }, h("span", { text: OVERWRITE_QUESTION.title })),
                     h("p", { class: "bq-modal-desc" },
-                        "A file named “" + filename + "” already exists. Skip it, keep the existing file and just reindex it, or overwrite it completely?"),
-                    h("p", { class: "bq-modal-desc", text: "Re-indexing also removes everything search has learned about this file from people's questions and corrections." }),
+                        "A file named “" + filename + "” already exists."),
+                    about,
+                    h("p", { class: "bq-modal-desc", text: OVERWRITE_QUESTION.hint }),
+                    h("p", { class: "bq-modal-desc", text: OVERWRITE_QUESTION.learned }),
                     applyLabel,
-                    h("div", { class: "bq-modal-btns" },
-                        h("button", { class: "btn btn--outline", type: "button", onclick: function () { chooseOverwrite("skip"); } }, "Skip"),
-                        h("button", { class: "btn btn--outline", type: "button", onclick: function () { chooseOverwrite("reindex"); } }, "Reindex only"),
-                        h("button", { class: "btn btn--danger", type: "button", onclick: function () { chooseOverwrite("overwrite"); } }, "Overwrite"))
+                    h("div", { class: "bq-modal-btns bq-overwrite-btns" },
+                        h("button", { class: "btn btn--outline", type: "button", onclick: function () { chooseOverwrite("skip"); } }, OVERWRITE_QUESTION.skip),
+                        h("button", { class: "btn btn--outline", type: "button", onclick: function () { chooseOverwrite("reindex"); } }, OVERWRITE_QUESTION.reindex),
+                        h("button", { class: "btn btn--danger", type: "button", onclick: function () { chooseOverwrite("overwrite"); } }, OVERWRITE_QUESTION.overwrite))
                 );
             }, { dismissible: false });
         });
@@ -5595,10 +5617,10 @@ import {
             var closeBtn = h("button", { class: "btn btn--outline", type: "button", onclick: function () { if (!reindexing) close(); } }, "Close");
             var reindexBtn = null;
             if (duplicates.length) {
-                body.push(h("p", { class: "bq-modal-desc", text: "This account had already uploaded these files, with the same name and size. The stored copy was attached to your message; nothing was uploaded or indexed again." }));
+                body.push(h("p", { class: "bq-modal-desc", text: "This account had already uploaded these files, with the same name and content. The stored copy was attached to your message; nothing was uploaded or indexed again." }));
                 body.push(h("div", { class: "bq-upload-error-list" },
                     h("div", { class: "bq-upload-error-group" },
-                        h("p", { class: "bq-upload-error-heading", text: "already uploaded (same name and size)" }),
+                        h("p", { class: "bq-upload-error-heading", text: "already uploaded (same name and content)" }),
                         h("ul", { class: "bq-upload-error-files" },
                             duplicates.map(function (d) { return h("li", { text: d.label, translate: "no" }); })))));
                 body.push(h("p", { class: "bq-modal-desc", text: "To index the stored copies again, choose Reindex. Re-indexing also removes everything search has learned about this file from people's questions and corrections. To upload such files again instead, turn off \"Skip duplicate files\" in the bucket settings." }));

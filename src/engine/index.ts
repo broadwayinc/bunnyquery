@@ -75,6 +75,16 @@ export {
 // records and the stored copy's indexing state. The widget wires it as the host's
 // findDuplicateUpload hook, and www's duplicates.ts wraps it; it never throws.
 export {
+	storedFileInfo,
+	md5OfFile,
+	sameAsStored,
+	describeStoredCopy,
+	OVERWRITE_QUESTION,
+	type StoredFileLink,
+	type StoredFileInfo,
+	type StoredCopyDescription,
+} from './stored_copy';
+export {
 	findDuplicateUpload,
 	isDuplicateCandidateId,
 	DUPLICATE_LOOKUP_MAX_CANDIDATES,

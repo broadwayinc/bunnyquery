@@ -491,7 +491,7 @@ export interface ChatHost {
 	 * the chip says so. Null, a rejection or a missing hook all mean "upload as
 	 * usual"; the engine's findDuplicateUpload is the ready-made implementation.
 	 */
-	findDuplicateUpload?(file: { name: string; size: number }): Promise<{ storagePath: string } | null> | { storagePath: string } | null;
+	findDuplicateUpload?(file: { name: string; size: number; blob?: Blob }): Promise<{ storagePath: string } | null> | { storagePath: string } | null;
 	/**
 	 * Optional. Every linked copy of the project, read fresh (one shared index for
 	 * identical files; the engine's listLinkedCopies is the ready-made implementation).
@@ -502,8 +502,9 @@ export interface ChatHost {
 	/** Map a relative path to the consumer's db storage key (e.g. uid-prefixed). */
 	storagePathFor(relPath: string): string;
 	getMimeType(name: string): string | null;
-	/** Non-dismissible "file exists" prompt → skip, keep+reindex, or overwrite. */
-	promptOverwrite(filename: string): Promise<'overwrite' | 'reindex' | 'skip'>;
+	/** Non-dismissible "file exists" prompt → skip, keep+reindex, or overwrite. `storagePath` is the
+	 *  stored file's, for what the prompt says of it (describeStoredCopy). */
+	promptOverwrite(filename: string, storagePath?: string): Promise<'overwrite' | 'reindex' | 'skip'>;
 	/** Clear the "apply to all" overwrite choice at the start of a batch. */
 	resetOverwriteBatch(): void;
 	/** Re-render the attachment chip row (progress / status). */

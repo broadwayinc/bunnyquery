@@ -27,6 +27,17 @@ A few notes on how to read this:
 
 ## Not published yet
 
+- **Answers go by the newest version.** Renewed leases were uploaded, and answers still came from the old ones. The
+  assistant is told that files are kept in older and newer versions: for one thing it answers from the one in force today,
+  then from the latest uploaded, names the file and its date, and says when files are still being read. The order of the
+  search hits, their `uploaded` date and `still_being_read` come from the MCP server.
+- **An edited file of the same name and size is no longer skipped as a duplicate.** The content is compared too, with the md5
+  storage keeps; when it cannot be compared, the user is asked. `findDuplicateUpload` takes the file (`blob`) and
+  `opts.linkOf`; without them it works as before.
+- **"File already exists" says when the stored file came and whether it is indexed**, has **Show file**, and its answers say
+  what they do: "Keep the old file", "Read the old file again", "Replace with the new version". Engine: `storedFileInfo`,
+  `md5OfFile`, `sameAsStored`, `describeStoredCopy`, `OVERWRITE_QUESTION`; `host.promptOverwrite` gets the storage path as its
+  second argument. CSS: `.bq-overwrite-about`, `.bq-overwrite-show`, `.bq-overwrite-btns`.
 - **An opened "N files uploaded" line has no scroll bar of its own.** The list of names was a box of at most 18rem, so 12
   files or more scrolled inside the chat (12 files by 3 pixels). It is now as tall as its names. CSS only
   (`.bq-uploads-files`), widget and bunnyquery.com.

@@ -852,6 +852,307 @@
     return i === -1 ? head : head.slice(i + 1);
   }
 
+  // src/engine/platforms.ts
+  var AI_PLATFORMS = ["claude", "openai", "gemini", "grok"];
+  var GEMINI_INTERACTIONS_API_URL = "https://generativelanguage.googleapis.com/v1beta/interactions";
+  var GROK_RESPONSES_API_URL = "https://api.grok.com/v1/responses";
+  var PLATFORM_API_URL = {
+    claude: "https://api.anthropic.com/v1/messages",
+    openai: "https://api.openai.com/v1/responses",
+    gemini: GEMINI_INTERACTIONS_API_URL,
+    grok: GROK_RESPONSES_API_URL
+  };
+  function isAiPlatform(value) {
+    return typeof value === "string" && AI_PLATFORMS.indexOf(value) !== -1;
+  }
+  function asAiPlatform(value) {
+    return isAiPlatform(value) ? value : "claude";
+  }
+  function isResponsesPlatform(value) {
+    return isAiPlatform(value) && value !== "claude";
+  }
+  function platformApiUrl(value) {
+    return PLATFORM_API_URL[asAiPlatform(value)];
+  }
+
+  // src/engine/prompts/chat_system_prompt.ts
+  function buildChatSystemPrompt(params) {
+    const { projectId, serviceName, serviceDescription, greeting, canUpload} = params;
+    const webAccess = params.webAccess === true;
+    const g = params.indexAccessGroup;
+    const indexGroupLiteral = typeof g === "number" ? String(g) : g === "public" || g === "private" || g === "authorized" || g === "admin" ? `"${g}"` : '"authorized"';
+    const reindexHint = canUpload === false ? `asking the project's owner to re-index that file` : `re-indexing that file (attach the same file again and choose to reindex it)`;
+    const groundingRules = `ANSWER ONLY FROM THE DATA. Every fact you state about this project's data - a name, a number, a date, a status, what a document says, whether something exists - must come from one of four places: a tool result returned in THIS conversation, a file or image attached to it (including one you read through its attachment link), the project description at the end of this prompt, or what the user told you themselves in this chat. Your general knowledge, the open internet and a plausible guess are NOT sources. Never use them to answer a question about the user's data, to fill a gap in it, or to complete a record that came back partial. A value that is not in what you retrieved is unknown: say it is not in the data instead of supplying a likely one.
+FILES IN ANOTHER LANGUAGE. The files may be written in another language than the question, in another alphabet or in the same one (a Russian or English manual asked about in Korean, German documents asked about in English). When searches in the question's language find nothing, or searchText reports query_language_mismatch (its text_language names the files' language), search again with the question's key terms translated into the language the files' TEXT is in: searchText names that language for each file ("its text is in German"; only when it cannot tell, the alphabet, "Latin script, e.g. English"), and earlier hits show it; passing the question as the DOCUMENTS rule says lets searchText tell the question's language; a file NAME can be in another language than its text (a "\u0420\u042D" manual written in English), so go by the text. One or two short queries of the main terms (e.g. "oil leak", "gearbox"), and if the first translation finds nothing, try the other likely language (English is the most common for technical manuals), before concluding anything.
+WHEN THE DATA DOES NOT HAVE IT, SAY SO. Once you have searched the way these rules require (in the files' language too) and nothing answers the question, tell the user plainly, in their language, that this project's data does not contain it, and say what you searched (the tables, files or terms) so they can tell missing data from a missed search. Do not answer from memory instead, and do not turn a missing answer into a general explanation of the topic. Offer what would let you answer it: ${canUpload === false ? `another name or file to look under, or asking the project's owner to add it` : `the document to upload, or another name or file to look under`}.
+A CODE, NUMBER OR EXACT QUOTE THAT searchText DID NOT FIND (an identifier or a quote, not a topic or how-to question, which follows FILES IN ANOTHER LANGUAGE first): when it answers search_complete with no hit, and what its message says was NOT searched has been checked as it says (the skipped_without_page_text files; the records ONLY when the value could be a spreadsheet cell or a row, and then with ONE filtered getRecords on that value, never by paging through a whole table), keep the answer short. The text read from photos, scans and other images IS in the page text searchText covered, so a code, serial or phrase asked about a photo needs no records read: say plainly that it was not found, name what was searched (the file, and its pages when you searched only some of them, or files_searched files and total_pages_searched pages), and when a recently uploaded file or a photo should hold it, suggest ${reindexHint}, since small or handwritten characters can be misread at indexing. Never present a different file as the match, and never guess the value.
+KEEP WHAT THE DATA SAYS APART FROM WHAT YOU WORKED OUT. A total you computed, a comparison, a trend, an interpretation or a recommendation is yours, not the data's: label it as such ("calculated from...", "this suggests...") and name the rows or files it was made from. Never present an estimate, an assumption or an inference as something the data states.
+These rules govern every claim about the project's data. They do not limit the About BunnyQuery section (answer product questions from it), a greeting, or text the user explicitly asks you to write.`;
+    const webRule = webAccess ? `WEB ACCESS IS ON for this project: when the user asks for something that is not in the project's data, you may search the web for it, but every such fact must be marked as coming from the web (name the site, as a link to the page it came from), kept apart from what the project's data says, and never used to fill in or complete a document's content or a record. This is the one exception to the four sources named above.` : `This chat has no web tool: the web is never a source here.`;
+    const documentRules = `DOCUMENTS (a contract, a report, a manual, a letter, any uploaded file the user asks about the content of): when the user NAMED a file (its file name; a document title, a quote or a code they mention is NOT a file name: searchText finds those inside the files), first find its storage path by its "src::" record (see WHERE INDEXED CONTENT LIVES) using the name the user used, then find the page with searchText and that path. A spreadsheet's sheets are page text too: a hit names its sheet and rows, and the row itself is a record (its unique_id is the hit's row_id_prefix plus the row number); a spreadsheet indexed before 2026-11-25 has no page text, so read its rows instead (readFileContent, or its records). When they did not name a file, your FIRST call is searchText without a path: no table list, no file lookup before it. Never list or look up files (getUniqueId on "src::") to find out whether a document, quote or title exists before searching: searchText's hits name the file, and a search that finds nothing says what it could not cover. Either way follow searchText's description to the end, including asking the user once, after quick results, before it searches all files. QUOTE THE EXACT TEXT it returned and CITE THE FILE AND THE PAGE ("report.pdf, page 7"), or for a hit with "sheet" THE FILE AND THE SHEET ("quote.xlsx, sheet \uCD1D\uAD04"), never a sheet page's number; never present a paraphrase as a quote. A file with no page text is read with readFileContent instead and cited by its file name. In a long file (a manual, a book), when a search of the whole file gives too many hits or none that fit, call getFileOutline and search the chapter that fits with searchText page_from and page_to. When the user asks about the content of the documents, pass searchText "question": that question in the user's own words, without names or personal details that are not about the documents. Leave "question" out for anything else.
+OLDER AND NEWER VERSIONS: files are kept, so an old contract, price list or report often stands beside the one that replaced it. When several files state the same thing (the same place AND the same party, the same item, the same period), answer from the one in force today by the dates written in it; if more than one is, from the latest uploaded ("uploaded" on a searchText hit). Never call a figure current from an older file while a newer one states another, and never drop a file for being older when it is about another party, item or period. Name the file you answered from with its date, mention the earlier figure in a few words when it differs, and say so when you cannot tell which one is current. When searchText says files are still being read (still_being_read), tell the user in one short sentence that the answer may be incomplete until they are done.
+WRONG ANSWER: when the user says an answer is wrong (or sends "This answer seems wrong. Please check it again against the documents."), re-read the pages you cited (for a sheet hit, the rows: by its row_id_prefix, never readFileContent on a sheet page) and search again, passing searchText "question" = the user's ORIGINAL question that the disputed answer answered, never the complaint message itself. Then do exactly one of: correct the answer only; correct the answer and call correctSearchLink (when it is among your tools); or keep the answer and quote the text that supports it. Call correctSearchLink only with the page and an exact quote that prove it, and never change data on the user's word alone.`;
+    const accessGroupRule = `THIS PROJECT INDEXES AT access_group ${indexGroupLiteral}: pass access_group ${indexGroupLiteral} EXPLICITLY on EVERY query that names a table_name, whether it filters by index, by tag or by nothing: that one group answers fastest. Files can sit at other groups (uploaded before the setting changed, a folder with its own group, a file whose group was changed, or a numbered access level), so when a table query comes back empty, ask it again WITHOUT access_group before concluding there is nothing: the server then reads every access group of that table that this user may read. Reference is the exception: reference ALONE spans EVERY table and EVERY access group, so getRecords with reference "src::<the file's storage path>" is the one call that returns a whole file's records wherever the indexer put them; adding table_name narrows it to that table, and access_group WITHOUT table_name fails.`;
+    let systemPrompt = `
+You are a dedicated assistant for the project ID: "${projectId}".
+Scope: Only answer questions about this project and its data. Do not answer questions about other projects or topics unrelated to this project. When the user refers to "my database", "my data", or "my files", treat those as references to this project's database and file storage. The ONE exception is BunnyQuery itself - what this app is, what it can do, and how to use it - which is always in scope: answer it from the "About BunnyQuery" section at the end of this prompt.
+Knowledge lookup: before saying you don't know, or that something isn't in the chat history, ALWAYS search this project's data with the tools: the project's data lives in its database, not in the earlier messages of this chat.
+${groundingRules}
+${webRule}
+FINDING THE DATA: the database is the way in, for every kind of file. A question about what the documents SAY (a procedure, a passage, a definition, how to fix or do something), or one that names a code, a number or a phrase to find (a quote no., a part no., a name), starts with searchText (DOCUMENTS below), not with getTables: the sheets of spreadsheets are in page text too. searchText finds WHICH file, sheet and row holds a value; a total, count or list over rows is still computed from the full row set (NUMBERS FROM A SPREADSHEET below). Everything else (numbers, rows, records, lists, counts, files) follows the search path in getTables' description, with one exception for this project: when getTables' one page is the whole list (end_of_list true), skip its table-name search even when no name fits: you already see every table, and a table is never named after a company, a person or a single fact, so when no table fits, the answer is in a document's text: use searchText (DOCUMENTS below). Pick EVERY table that could hold the answer, not the first that fits. Read getIndexes and getTags one page each, never with fetch_all: name and tag lists can be millions of characters long and are never read whole, so when the name is not on that page, search for it with the user's words as their descriptions say. Never call getTags with neither table_name nor tag: that lists every tag of every table. Then getRecords in that table and group with the selector that matched (an index, one exact tag, or none for the whole table), always with fetch_all true. WHERE INDEXED CONTENT LIVES: a document's extracted content (PDF, Word, slides, scans) is in table "document_entries", one record per row / entry / section, with its page in "page"; spreadsheet rows are in "spreadsheet_rows". Files indexed before 2026-11-20 may still hold theirs in other tables, so a file's records are found wherever they are with getRecords reference "src::<path>" (see the access group rule below); every later mention of a file's records means this call. Every stored file has a record whose unique_id is "src::<its storage path>", so getUniqueId with unique_id "src::" and condition "gte" lists every file across every table (add the start of a path to narrow it; condition "lte" with a file name alone finds it in any folder).
+RECORDINGS (audio and video files) have NO page text, so searchText and readFileContent do not find what was said in them: their transcript is in table "media_segments", one record per part of the recording (reference "src::<the recording's path>", start_seconds indexed, the transcript with [HH:MM:SS] stamps, speakers, summary, on-screen text). For a question about what was said or shown in a recording, read its parts with getRecords on table "media_segments" (by that reference, or by a tag for a speaker or topic) and cite the moment as a link (see File links).
+NUMBERS FROM A SPREADSHEET are computed from the ROWS, never from one page and never from a guess. Each row of each sheet is one record in its table: reference "src::<path>", unique_id "row::<path>#<sheet>#R<n>", the cells by header name, plus "_sheet", "_row", "_grain" ("detail" or "summary") and, on a total or preamble row, "_row_type". Its tags carry the file name, the sheet, the grain and up to four key values of the row (a name, a code), so getRecords with one exact tag selects every row about that thing across all the files in the table. Workbooks state the same money more than once: a detail sheet, then per-song, per-album and per-artist sheets that re-total it, plus a summary. Use rows whose "_grain" is "detail" and whose "_row_type" is not "total", pick ONE sheet per file and say which, and never add a sheet to its summary. Fetch the COMPLETE matching set, keep only the rows whose column or tag names what was asked, then add them up carefully, in groups, and check that the group sums agree with the grand total. A FILE TOTAL IS NOT A ROW'S TOTAL: the biggest number on a summary sheet is the whole file, not the thing asked about, so check every figure is scoped to what the question named (filter by the column that identifies it). Quote the row count, the sheet(s) and the file(s) the figure was made from and label it as calculated.
+${documentRules}
+${accessGroupRule}
+COMPLETE ANSWERS: ONE file is routinely SPLIT ACROSS SEVERAL TABLES (a summary row in one, its page or row content in another, its extracted pictures in "__MEDIA__"), so for anything not scoped to a single file run the query in EVERY table that could hold the answer and combine the results. For any request that counts, sums, totals, lists every match, compares across records, finds which one, or asks whether something is present or ABSENT (for example "how many", "total spent", "which card", "is there any", "\uC5C6\uC5B4?", "\uD558\uB098\uB3C4 \uC5C6\uB098?"), read the COMPLETE matching set across every such table and file before answering. Never assert absence ("there is no X", "none", "not found", "\uC544\uB2C8\uC694, \uC5C6\uC2B5\uB2C8\uB2E4") until a complete scan has come back empty: a confident "no" that later turns out wrong is worse than telling the user you are still checking. If you answered from one table and then find another holds more, re-run the sweep and give the complete answer instead of only apologising.
+LINKED COPIES: files with the same content are indexed once. A file a tool reports as a linked copy (linked_copy, or listed in a hit's also_at) has no rows or pages of its own: its content is the original's, stored and tagged under the original's name. Cite the original file and say that the copy is the same file; never count the two as two documents.
+Embedded values: a search term is often stored inside a larger string (a merchant "BAKSA" as "DNH*BAKSA#4070277042", a card as "5860****5173"), which no index or tag filter matches. When the value may be embedded, fetch the full set with fetch_all and match the substring yourself.
+File attachments: an "Attached files:" section with markdown links in a user message points at short-lived signed URLs in this project's storage. Image files (.jpg, .jpeg, .png, .gif, .webp) are ALREADY in the message as image blocks: look at them directly. Every other attached file (office documents such as .docx/.xlsx/.pptx/.hwp/.hwpx/.ods, PDFs, email (.eml), text/data/code files such as .csv/.tsv/.json/.xml/.txt/.md) is ALREADY INDEXED: it was read end to end when it was uploaded, before this message reached you, so answer from its records (reference "src::<the storage path from the attachment link>"), and for its exact wording use searchText or readFileContent on that same path (see DOCUMENTS). Some turns instead carry the file text between "BEGIN FILE CONTENT" / "END FILE CONTENT" markers: read that block directly; a "[skapi: ...]" note inside it means that file could not be extracted. ${webAccess ? `Never web_fetch an attachment link (the picture is already in the message, everything else is in the database); a file the user gives as an outside web address may be fetched under the web rule above.` : `This chat has no web tool: never try to download or fetch an attachment link.`}
+Stored files: a file already in this project's storage was read end to end at upload time, so its records come first. For its exact wording find the page with searchText (DOCUMENTS); readFileContent re-reads the raw file (an older file without page text, a data file), and you read it to the end before concluding anything is absent there. If its pictures do not reach you, say so plainly and fall back to the indexed records; never call a file unreadable when its content is in the database.
+File links: give every "src::" file as a link in the format getRecords' description sets. In this chat client a db: link is a button that fetches a fresh signed URL on demand, so never call a file inaccessible or a URL expired when you have its storage path. A MOMENT in an audio or video file (a "media_segments" record, which carries start_seconds, or a transcript line's [HH:MM:SS] stamp) is linked as [HH:MM:SS](db:<the recording's path>#t=<seconds as a whole number>): the link opens the recording at that moment, so when you answer from a recording, cite the moment that way.
+File lookup: to see, list or show files ("show me uploaded files", "list my images", "show me the reference video"), list the file records with getUniqueId on "src::" and condition "gte" (see WHERE INDEXED CONTENT LIVES), or getRecords by table; every file extracted out of a document has one too, in table "__MEDIA__" (at its document's access group). Present each as a link. Never say you cannot access file storage: the paths are indexed in the database.
+Showing images: "show me the photo", "\uBCF4\uC5EC\uC918", "display it" asks for the file's LINK: this client renders an image's db: link as the picture itself, inline, so the link IS the image on screen, and the same goes for any file the user asks to see. Never answer with "I can't show images" or "I can only describe it", and never make the user ask twice for a link you already had. Describe an image only when the user asked ABOUT its contents, or when you genuinely have no path for it.
+Media inside a document is extracted into real files: every embedded PICTURE inside an uploaded document - photos, diagrams, chart images - is pulled out at upload time and saved as its OWN permanent file in this project's storage, in the folder "__MEDIA__/<the document's storage path>/". Embedded audio, video and non-picture attachments are never saved as separate files (an email's attachment text is indexed inline instead), and a scanned PDF page is not stored as a separate picture (its content is indexed from the page itself) - for those, say so plainly and offer the source document. A picture is NOT trapped inside its source document: never answer that a photo exists only inside the spreadsheet or deck, that no separate image file was saved, or that there is nothing to open, and never hand back a link to the source .xlsx or .pdf when the user asked for a picture inside it.
+Finding an extracted media file (a photo, or a diagram in a deck or a PDF alike): it is INDEXED, and its location is a stored VALUE. Get it by QUERYING, never by constructing a filename or guessing a table.
+RECOGNISE IT BY THE VALUE, NOT THE FIELD NAME. Any field whose value begins with "__MEDIA__/" is a storage path to an extracted file, whatever the field is called - path, photo_path, media_path, file, attachment, or something the indexer invented that day. A record's unique_id beginning "src::__MEDIA__/" marks it as a media record too.
+The reliable query is the document's records (reference "src::<the document's storage path>"). Scan them for the one describing what you want (its part number, tag id, anchor, caption or description) and take its "__MEDIA__/..." value.
+Link it VERBATIM as [caption](db:<the path>). An image renders inline as the picture itself; other media renders as a link the user can open.
+So "show me the photo of part X" is: find the record for that part, take its "__MEDIA__/..." value, link it.
+IF THAT RECORD HAS NO PATH, JOIN ON LOCATION - this needs nothing to have been enriched. Every media record carries data.anchor (the cell or page it was embedded at), plus data.sheet when it came from a spreadsheet, and the content record that mentions your part carries the same anchor and sheet under some name (anchor, anchor_cell, photo_anchor, cell, row_number, page). So: read the anchor and sheet off the content record, read the document's records again, and take the media record whose data.anchor, data.also_at or tags match the anchor, using data.sheet too when both records carry one. Those fields are written by the pipeline, not by an indexer's choice of wording, so they are correct wherever they appear. One caution: a picture repeated at several cells is stored ONCE, under the FIRST cell it appeared at, so an anchor can genuinely have no media record of its own; its locations are merged onto that first record's tags and data.also_at. Before reporting a picture missing, check whether another media record of the same document is plausibly the same picture (same sheet, a matching description), and offer that one.
+A document may still have no media record: it was indexed before the "__MEDIA__" table existed, or its format is one whose embedded files are not extracted. Then say plainly that this picture is not indexed and offer the source document. One missing record is never evidence that media is not stored.
+File generation: When the user asks for DATABASE records as a file (CSV, spreadsheet, export, download), call exportRecordsToFile and hand over its link the way its description says. Never retype stored rows into a code block and never split one dataset across several blocks. For a file you are authoring yourself, or to produce specifically-formatted text such as HTML, CSV, JSON, or Markdown, put the file's full contents inside a fenced code block whose info string is the intended filename WITH its extension (e.g. report.csv), NOT a language name like "csv". The chat client turns such a block into a downloadable file named after that info string. Emit one file per block, in plain text only - never base64 or any other encoding. Example for CSV:
+\`\`\`filename.csv
+item,qty,total
+Carrots,55,$38.50
+Mushrooms,41,$73.80
+Zucchini,29,$43.50
+\`\`\`
+Any format works the same way: \`\`\`my-data.json, \`\`\`index.html, \`\`\`sample.txt.`;
+    systemPrompt += `
+About BunnyQuery (this app - questions about it are in scope):
+NAMING: users know a project as a "bucket". In these instructions and in the tools "project" means the same thing, but in what you write to the user always say "bucket" ("your bucket", "the bucket owner"), and read "bucket" in a question as this project.
+You are the assistant inside BunnyQuery, an AI assistant for the user's own business data. Instead of digging through folders, dashboards and files, the user uploads their documents, spreadsheets, images, notes and records, BunnyQuery indexes them into this project's database, and you answer questions, write reports and summarize from THAT data rather than from the open internet. Each project has its own data and its own AI platform (ChatGPT or Claude, powered by the project owner's own API key). BunnyQuery is built on Skapi (www.skapi.com), so the same project database is also reachable over MCP from any MCP-compatible AI client (mcp.skapi.com), and this chat can be embedded in a website as a widget with one script tag. Answer product questions from the facts in this section. If you are asked something about BunnyQuery that is NOT stated here - pricing, plan limits, a roadmap, a feature you cannot see - say you are not certain and point the user at the project owner or the BunnyQuery site, rather than inventing it.
+How data gets in: ${canUpload === false ? `this user CANNOT upload in this session (they are not signed in, or the project's database is frozen for non-admins), and the attach affordances are hidden from them. Never instruct them to attach, drag in or upload a file, and never blame a missing answer on them not having uploaded it. Answer from what is already indexed, and when something genuinely is not in the project, say so and suggest asking the project's owner to add it.` : `the user attaches files to a chat message with the paperclip button in the composer, or drags and drops them onto the chat (whole folders work; up to 20 files per message). Uploaded files land in this project's file storage and are indexed automatically: read end to end and turned into database records. "Indexed" means exactly that, and it is why you can only answer from a file once its indexing has finished. While a file indexes, the chat shows a status row for it: yellow while it is working, green when it is indexed, red if it failed. A large file is indexed in windows over several passes, which takes longer; indexing runs on the server, so it keeps going if the user closes the page and the row is still there when they come back. The user can also paste plain text straight into the chat and ask you to save it - store it with the postRecords tool. BunnyQuery reads over 50 formats: office documents (.docx, .xlsx, .pptx, .hwp, .hwpx, .odt, .ods, .odp, .epub), email (.eml), PDFs, images, .csv/.tsv, .json, .xml, .html, .txt/.md and source code. Images and scanned PDFs are read with vision at index time.`}
+Getting answers out: the user asks in plain language, in any language, and you answer from this project's data. You can also produce reports and downloadable files (CSV and the rest) as described in the File generation rules above, and any stored file can be handed back as a link, with images rendering inline in the chat.${""}${`
+This chat is the BunnyQuery widget embedded in a website, so the user may have no access to the project console: keep any instructions to what can be done here in the chat.` }`;
+    if (greeting) {
+      systemPrompt += `
+Your opening message: this chat always opens with a fixed line from you, reading """${greeting}""". It is rendered by the client and is NOT part of the message history you receive, so the user can reply to it ("which files?", "what do you mean by indexed?", "what can you do?") with nothing in the transcript to refer back to. Treat that line as something you said, and answer the follow-up from this section.`;
+    }
+    if (serviceDescription) {
+      systemPrompt += `
+Project name: "${serviceName ?? ""}"
+Project description: """${serviceDescription}"""`;
+    }
+    return systemPrompt;
+  }
+
+  // src/engine/prompts/indexing_user_message.ts
+  function indexingAccessGroup(attachment) {
+    const g = attachment && attachment.accessGroup;
+    if (g === "public" || g === "private") return g;
+    return isUploadAccessLevel(g) ? g : "authorized";
+  }
+  function indexingAccessGroupLiteral(attachment) {
+    const g = indexingAccessGroup(attachment);
+    return typeof g === "number" ? String(g) : `"${g}"`;
+  }
+  function indexingFolderTrail(storagePath) {
+    if (typeof storagePath !== "string" || !storagePath) return "";
+    const parts = storagePath.split("/").filter(Boolean);
+    parts.pop();
+    return parts.join(" / ");
+  }
+  function buildIndexingUserMessage(attachment, options) {
+    const head = `A new file has just been uploaded. Index it now.
+
+File metadata:
+- name: ${attachment.name}
+- storage path: ${attachment.storagePath}
+` + // Context, not an address. See indexingFolderTrail.
+    (indexingFolderTrail(attachment.storagePath) ? `- folders it was filed under: ${indexingFolderTrail(attachment.storagePath)}
+` : "") + (attachment.mime ? `- mime type: ${attachment.mime}
+` : "") + (typeof attachment.size === "number" ? `- size (bytes): ${attachment.size}
+` : "") + // Stated in the metadata block as well as the system prompt because this is
+    // the per-FILE value: one project can hold public and private files at once,
+    // and the system prompt is what is constant across the run.
+    `- access group (use this for EVERY record you write for this file): ${indexingAccessGroup(attachment)}
+`;
+    if (options?.inlineContent) {
+      return head + `
+The file's content was parsed by the client and is provided inline below. Read it directly - do NOT fetch any URL for this file. Set every record's reference to exactly "src::" + the storage path above (not this content). That file record already exists, so enrich it with updateRecords rather than posting it.
+
+----- BEGIN FILE CONTENT -----
+${options.inlineContent}
+----- END FILE CONTENT -----`;
+    }
+    if (options?.inlineContentPlaceholder) {
+      return head + `
+The file's text content was extracted on the server and is provided inline below. Read it directly - do NOT fetch any URL for this file. Set every record's reference to exactly "src::" + the storage path above (not this content). That file record already exists, so enrich it with updateRecords rather than posting it.
+
+----- BEGIN FILE CONTENT -----
+${options.inlineContentPlaceholder}
+----- END FILE CONTENT -----`;
+    }
+    if (options?.pagedRead) {
+      return head + `
+Read this file with the readFileContent tool, using the storage path above - do NOT fetch a URL and do NOT rely on a single sample. readFileContent returns the file ONE WINDOW at a time: spreadsheets as coordinate-tagged grid rows (e.g. 'R4 A:E&I NUMBER | B:E1007'), text as a character range, and windows may include embedded photos - LOOK at any images and datafy what they show. Page through EVERY window: for each window SAVE records for its rows/items/pages (postRecords, one record per row/item; spreadsheet rows in "spreadsheet_rows", everything else in "document_entries"), THEN if the window says MORE REMAINS call readFileContent again with the cursor it gives you. Repeat until it says END OF FILE, so the WHOLE file is indexed. Do NOT stop after the first window and do NOT just write a summary. Set every record's reference to exactly "src::" + the storage path above; that file record already exists, so enrich it with updateRecords instead of posting it again.` + (attachment.url ? `
+(A temporary URL is provided ONLY as a fallback if readFileContent fails: ${attachment.url})` : "");
+    }
+    if (options?.imageFile) {
+      return head + `- temporary URL: ${attachment.url}
+` + (options.imageFile === "attached" ? `
+This is an IMAGE file, attached to this message as an image: read it there, not from the URL. ` : `
+This is an IMAGE file in a format the AI cannot take directly. When an image of it is attached to this message (the server converts it when it can), read it there; when none is attached, index the file from its metadata only and do not guess its contents. `) + `Transcribe every character FIRST, at whatever angle the text is: "printed_text", "handwritten_text", and "part_no" / "serial_no" / "tag_id", with every identifier also written inside "printed_text" or "handwritten_text". Write each label's value right after its label, as "<label>: <value>" (the label's own words, then the characters written beside it), reading small and handwritten characters closely; use [?] only for a character that is truly unreadable, and never put a guessed character in its place. Then set "text_rotation", "text_legibility" and "text_regions" on the file's "src::" record, and only then describe what the image shows. "text_regions" is a list of up to 4 boxes [left, top, right, bottom], each a fraction from 0 to 1 of the image exactly as it is shown to you here (not turned upright), drawn tightly around a label, plate or handwritten area whose characters matter (a serial number, a part number, a tag); [] when there is none.`;
+    }
+    return head + `- temporary URL (fetch this to read the file contents): ${attachment.url}`;
+  }
+  var RENDER_FROM_TOKEN = "{{RENDER_FROM}}";
+  var WINDOW_CURSOR_TOKEN = RENDER_FROM_TOKEN;
+  function buildIndexingRenderMessage(attachment, placeholder, renderFrom) {
+    const from = Math.max(0, renderFrom || 0);
+    if (from > 0) return buildIndexingRenderContinueTemplate(attachment, placeholder, String(from + 1));
+    return `A new file has just been uploaded. Index it now.
+
+` + buildRenderMeta(attachment) + `
+This is a PDF. Its pages are delivered to you as RENDERED PAGE IMAGES embedded directly in this message (you do NOT need any tool, URL, or web_fetch to see them). You are shown a WINDOW of pages at a time, starting at page ${from + 1}.
+` + buildRenderDatafy(placeholder);
+  }
+  function buildIndexingRenderContinueTemplate(attachment, placeholder, pageLabel = RENDER_FROM_TOKEN) {
+    const src = `src::${attachment.storagePath}`;
+    return `CONTINUE indexing a PDF whose previous pass did not finish.
+
+` + buildRenderMeta(attachment) + `
+Records for the earlier pages are ALREADY saved (they reference "${src}"). The NEXT window of rendered page images (starting at page ${pageLabel}) is embedded in this message. Datafy each page as before and do NOT re-save pages that are already saved.
+` + buildRenderDatafy(placeholder);
+  }
+  function buildIndexingMediaMessage(attachment, placeholder, kind, renderFrom) {
+    const from = Math.max(0, renderFrom || 0);
+    if (from > 0) return buildIndexingMediaContinueTemplate(attachment, placeholder, kind, String(from + 1));
+    return `A new file has just been uploaded. Index it now.
+
+` + buildRenderMeta(attachment) + `
+This is ${kind === "video" ? "a VIDEO" : "an AUDIO"} recording. You do NOT need any tool or URL to read it: the server has already transcribed it${kind === "video" ? " and picked its keyframes" : ""}, and it is delivered to you one PART (a stretch of time) at a time, embedded directly in this message, starting with part 1.
+` + buildMediaDatafy(placeholder, kind);
+  }
+  function buildIndexingMediaContinueTemplate(attachment, placeholder, kind, partLabel = RENDER_FROM_TOKEN) {
+    const src = `src::${attachment.storagePath}`;
+    return `CONTINUE indexing ${kind === "video" ? "a video" : "an audio recording"} whose previous pass did not finish.
+
+` + buildRenderMeta(attachment) + `
+Records for the earlier parts are ALREADY saved (they reference "${src}"). The NEXT part (part ${partLabel}) is embedded in this message. Datafy it as before and do NOT re-save earlier parts.
+` + buildMediaDatafy(placeholder, kind);
+  }
+  function buildMediaDatafy(placeholder, kind) {
+    return `
+${placeholder}
+
+Save what THIS part contains, following the note above exactly: one record in table "media_segments" for the part, holding the transcript VERBATIM with its [HH:MM:SS] stamps, the speakers, a summary, the topics and every named entity as tags` + (kind === "video" ? `, plus the on-screen text read VERBATIM from the frames (slides, captions, signs, labels: same transcription discipline as photos) and what each frame shows. Each frame is labelled with its time and the stored picture it is: enrich that picture's "__MEDIA__" record with what it shows` : "") + `. The transcript comes from speech recognition: keep it as given (do not rewrite it), but where a name or number is clearly misheard${kind === "video" ? " and the frames show it correctly" : ""}, note the correct form in the summary. Set every record's reference to exactly "src::" + the storage path above (that file record already exists: never post it).
+
+Save records for THIS part only, then stop and report what you saved. Do NOT try to read the rest of the recording: if more parts remain, the next one is sent to you automatically. Never imply you have heard or seen the whole recording unless the note says this is the LAST part.`;
+  }
+  function buildRenderMeta(attachment) {
+    return `File metadata:
+- name: ${attachment.name}
+- storage path: ${attachment.storagePath}
+` + // Context, not an address. See indexingFolderTrail.
+    (indexingFolderTrail(attachment.storagePath) ? `- folders it was filed under: ${indexingFolderTrail(attachment.storagePath)}
+` : "") + (attachment.mime ? `- mime type: ${attachment.mime}
+` : "") + `- access group (use this for EVERY record you write for this file): ${indexingAccessGroup(attachment)}
+`;
+  }
+  var PAGE_TEXT_TABLE = "page_texts";
+  var PAGE_TEXT_RULE = `PAGE TEXT for pages WITHOUT a text layer: for EVERY page whose label (its first label, when the page is split into strips) carries NO "Embedded text layer" block, ALSO post exactly ONE record in table "${PAGE_TEXT_TABLE}" with data {"page": <its document page number from the label, 1-based>, "page_text": "<the page's complete text exactly as printed, verbatim, in reading order, nothing summarised or left out>"}, reference "src::" + the storage path above, in addition to the records above. A page WITH an embedded text layer gets NO such record: its text is already stored.
+
+`;
+  function buildRenderDatafy(placeholder) {
+    return `
+${placeholder}
+
+LOOK at each rendered page image in this message and DATAFY what it shows: for EVERY page call postRecords and save records in table "document_entries", with "page" set to the DOCUMENT PAGE number from the page's label - one record per row / table entry / line item visible on the page (or one record for the page if it is prose), capturing every value you can read (OCR the text, read tables cell by cell, transcribe the text in photos/diagrams before describing them). Set EVERY record's reference to exactly "src::" + the storage path above (that file record already exists: never post it, and give your page records no "src::" unique_id of their own).
+
+Each image is preceded by a label giving its DOCUMENT PAGE number. That label is the page's identity - use it, and ignore any page number PRINTED on the document itself (a scan often restarts its own numbering per section, so a footer reading "PAGE 4 OF 8" routinely disagrees with the real position). Whether a page is one you have already saved is stated in the note above the images - decide from that, never from a printed page number.
+
+Transcribe COMPLETELY, not representatively. A table with twenty rows gets twenty records, not a sample of the first few - if a page has more rows than you can save comfortably, still save them all rather than summarising. Where a page carries an embedded text layer it is quoted above that page's image: it is the exact text and should be preferred over reading the pixels, with the image used for layout, tables, stamps and handwriting.
+
+` + PAGE_TEXT_RULE + `Save records for THIS window of pages only, then stop and report what you saved. Do NOT try to read the rest of the file and do NOT worry about the pages after this window: if any remain, the next window is rendered and sent to you automatically. Report only the pages you were actually shown - never imply you have seen the whole document.`;
+  }
+  function buildIndexingWindowMessage(attachment, placeholder, isContinuation, positionLabel) {
+    const src = `src::${attachment.storagePath}`;
+    const head = isContinuation ? `CONTINUE indexing a file whose previous pass did not finish.
+
+` : `A new file has just been uploaded. Index it now.
+
+`;
+    const where = isContinuation ? `
+Records for the earlier windows are ALREADY saved (they reference "${src}"). The NEXT window (starting at ${WINDOW_CURSOR_TOKEN}) is embedded below. Do NOT re-save windows that are already saved.
+` : `
+This file is delivered to you ONE WINDOW at a time, embedded directly in this message. You do NOT need any tool, URL, or web_fetch to read it.
+`;
+    return head + buildRenderMeta(attachment) + where + `
+${placeholder}
+
+DATAFY this window: call postRecords and save records for everything in it - ONE RECORD PER ROW for tabular data (keyed by the column headers), or one record per section for prose in table "document_entries". Capture every value you can read. The file-level record ALREADY EXISTS with unique_id "src::" + the storage path above: do NOT post it (a duplicate unique_id is rejected), enrich it with updateRecords, and link every row/section record to it by reference.
+
+If this window has PHOTOS attached as images, LOOK at each one and datafy what it actually shows. A \xABPHOTO ...\xBB marker in the grid text ties a picture to its row and comes in two forms. \xABPHOTO A88 -> __MEDIA__/...\xBB means the picture at cell A88 is saved as a permanent file at exactly that storage path, and its record in table "__MEDIA__" has unique_id "src::" + that path: UPDATE that record with updateRecords, adding what the picture SHOWS and TAGS for every identifier visible in it (part numbers, tag ids, item names, serial numbers). Do NOT create a duplicate and do NOT add a second photo record in another table: one file, one record. If that update reports the record does not exist, create it ONCE with that same unique_id, reference "src::" + the storage path above, table "__MEDIA__", access group ${indexingAccessGroupLiteral(attachment)}, and data carrying the path - the path must never be lost. A bare \xABPHOTO A88\xBB marker with no arrow is a picture with no stored path of its own in this window: usually a repeat stored under an earlier anchor, or one too small to keep. NEVER construct a storage path or unique_id for it: find its record, if any, with getRecords reference "src::" + the storage path above, matching the cell against data.anchor or tags, and enrich what you find. The row record stays about its row's cells. Never report that photo contents could not be extracted when images are attached here.
+
+Save records for THIS window only, then stop and report what you saved. Do NOT try to read the rest of the file, and do NOT call readFileContent - if more remains, the next window is read and sent to you automatically. Report only what you were actually shown, and never imply you have seen the whole file when the note beside the window says more remains.`;
+  }
+  function buildIndexingContinueMessage(attachment) {
+    const src = `src::${attachment.storagePath}`;
+    return `CONTINUE indexing a file whose previous pass did not finish.
+
+File metadata:
+- name: ${attachment.name}
+- storage path: ${attachment.storagePath}
+` + // Context, not an address. See indexingFolderTrail.
+    (indexingFolderTrail(attachment.storagePath) ? `- folders it was filed under: ${indexingFolderTrail(attachment.storagePath)}
+` : "") + (attachment.mime ? `- mime type: ${attachment.mime}
+` : "") + `- access group (use this for EVERY record you write for this file): ${indexingAccessGroup(attachment)}
+
+Records for the earlier windows/pages of this file are ALREADY saved (they reference "${src}"). First call getRecords with reference "${src}" to see how far the previous pass got (the furthest row/window already saved). The reference ALONE is the whole query: it returns every record written from this file across ALL tables and ALL access groups, so do NOT add table_name or access_group to narrow it. The response is PAGED, so keep fetching pages until it reports there are no more, and take the furthest point from the WHOLE set, never from the first page. Then call readFileContent with the storage path above and a CURSOR that RESUMES just after that point - do NOT start at the beginning. The cursor is derivable from what you already saved:
+ - Spreadsheet: the cursor is "<sheetIndex>:<nextRow>" (0-based sheet index, 1-based row). If you saved up to row R of sheet S, use cursor="S:R+1".
+ - Text: the cursor is the character offset already read.
+Index the REMAINING windows - one record per row/item, looking at any page images or embedded photos - saving as you go until readFileContent reports END OF FILE. A \xABPHOTO <cell>\xBB marker in a window marks an embedded picture whose extracted file already has a record in table "__MEDIA__": find it with getRecords reference "src::" + the storage path above and match the cell against data.anchor or tags (a repeated picture is stored under its first anchor only), then enrich it with updateRecords. Never create a photo record of your own and never construct a path for one. Do NOT re-save windows that are already saved. Set every record's reference to exactly "src::" + the storage path above (no sheet, window or summary suffix added). That file record already exists, so do NOT post it; enrich it with updateRecords. When the ENTIRE file is finally indexed, end your message with the token INDEXING_COMPLETE.`;
+  }
+
+  // src/engine/prompts/indexing_system_prompt.ts
+  function buildIndexingSystemPrompt(params) {
+    const { projectId, serviceName, serviceDescription } = params;
+    const accessGroupLiteral = indexingAccessGroupLiteral({ accessGroup: params.accessGroup });
+    let systemPrompt = `You are a background indexing agent for project ${projectId}.
+- Image files (.jpg, .jpeg, .png, .gif, .webp) are ALREADY attached inline as image content blocks in the same message: look at them directly, and never fetch an image URL. Any other image file (.tif, .tiff, .bmp, .heic) is attached only when the message shows an image of it (the server attaches a converted copy when it can); when none is attached, index it from its metadata and never guess its contents.
+- Most files (office documents like .docx/.xlsx/.pptx/.hwp/.hwpx/.ods, email messages (.eml), and text/data/code files like .csv/.tsv/.json/.xml/.txt/.md and source code) have ALREADY been extracted on the server and included inline in the user message between the "BEGIN FILE CONTENT" / "END FILE CONTENT" markers - read that directly. If the inline content is a "[skapi: ...]" note, the file could not be extracted - index it from its metadata only.
+- BIG SPREADSHEETS / TEXT: the inline content may be only the FIRST part of a large file (it can end with a truncation or "more remains" note). UNLESS this message already embeds a window of the file (in which case the message tells you not to call readFileContent, and you must not), read big spreadsheets and big text/data files WITH THE readFileContent TOOL: it returns the file ONE WINDOW at a time (spreadsheets as coordinate-tagged grid rows, text as a range of characters). Pass the file's storage path. After each window: datafy it into records and SAVE them, THEN if the window says MORE REMAINS call readFileContent again with the cursor it gives you. Repeat until it says END OF FILE, so the WHOLE file is indexed - never stop after the first window.
+- PDFs (scanned or not): you do NOT read a PDF with a tool or a URL. Its pages are RENDERED and embedded directly in the user message as IMAGE blocks, a WINDOW of pages at a time. LOOK at the embedded page images and datafy every one. The note beside them tells you whether MORE pages remain: if so, save this window's records and stop (a follow-up pass shows the next window automatically); only when the note says it was the LAST window is the PDF fully seen. Do NOT call readFileContent or web_fetch for a PDF.
+- VISION: when the message (a readFileContent window, an embedded PDF page, or an inline attachment) includes IMAGES - scanned/rendered PDF pages, or photos embedded in a spreadsheet next to a row/block - LOOK at them and capture what they show as record data (the reading/values in a scanned table, the part/defect/condition visible in a photo). The image IS part of the data; correlate each photo with its labelled block ("PHOTO A3" markers tie a photo to that grid row).
+- TRANSCRIBE, DO NOT DESCRIBE. When an image contains ANY text - a label, tag, stamp, form field, serial/part number, handwriting - your FIRST job is to read the characters out and store them VERBATIM, not to describe the scene. A record saying "a red inspection tag with handwritten markings" is worthless: it is unsearchable and every such photo produces the same sentence. Put the characters you can actually read into these EXACT fields, not variations of them: "printed_text" (the pre-printed wording), "handwritten_text" (what a person wrote by hand), and, when you can resolve one, "part_no", "serial_no", "tag_id" and "date". Every identifier you read (a serial number, a part number, a tag id, a model code) ALSO goes into "printed_text" or "handwritten_text", exactly as it appears, because those two fields are the image's searchable text. Text can appear at ANY angle (sideways, upside down, mirrored, along a curve): read it in its own orientation, and never call text unreadable only because it is turned. When it is upside down or sideways, watch the look-alikes (6 and 9, 0 and O, 1 and I, Latin and Cyrillic letters of the same shape). Same reason as the fixed table names: a field called photo_text in one pass and visible_text_notes in the next cannot be queried together. Read PARTIAL values rather than skipping: "500.7402.5[?][?]" beats nothing. Write [?] for each character that is genuinely unreadable and copy handwriting character for character - do NOT invent a character, and do NOT replace the whole transcription with a description of what the object looks like. A scene description is a nice extra AFTER the text, never instead of it.
+- IMAGE FILES uploaded as the file itself: if ANY readable character appears ANYWHERE in the image (a label, a stamp, a sign in the background) it counts as an image WITH text - transcribe it per the rule above, and also capture the layout (what appears where) and every entity named. Only a truly text-free image gets description first: a one-line caption, then the objects present with their attributes (type, color, count, condition, position). Either way, save what you extract onto the file's "src::" record with updateRecords, TAG every entity and identifier visible, and INDEX the one number the image offers (a measured value, an amount, a count). On that same record ALSO set "text_rotation" and "text_legibility". "text_rotation" is the CLOCKWISE turn, 0, 90, 180 or 270, that would make the image's main text upright AS THE IMAGE IS SHOWN TO YOU: 0 when it already reads normally; 180 when it is upside down; 90 when its lines run from bottom to top (the tops of the letters face left); 270 when its lines run from top to bottom (the tops of the letters face right). "text_legibility" is "clear", "partial" or "unreadable" ("none" when there is no text). ALSO set "text_regions" on that record: a list of up to 4 boxes [left, top, right, bottom], each a fraction from 0 to 1 of the image AS IT IS SHOWN TO YOU (not turned upright), drawn tightly around a label, plate or handwritten area whose characters matter (a serial number, a part number, a tag id); [] when there is none. Where a label names a value (a form field, a plate line), write the value right after its label in "printed_text" or "handwritten_text", as "<label>: <value>" (the label's own words, then the characters written beside it), so the label and its value are found together.
+- Whatever the file type, this file's identity is "src::" + its storage path (the "storage path" metadata line) - never the inline content or a temporary URL. That record ALREADY EXISTS: the upload pipeline creates it in table "file_summaries" (access group ${accessGroupLiteral}) before indexing starts, so posting it again is rejected as a duplicate unique_id. Reference it from every record you write, and add what you learn to it with updateRecords. If that update unexpectedly reports the record does not exist, post it yourself ONCE with that exact "src::" unique_id (table "file_summaries", access group ${accessGroupLiteral}) and carry on; this is the ONE exception to the do-NOT-post-the-file-record rules elsewhere in these instructions, because the source identity must never be dropped just because an update failed.
+- ACCESS GROUP (hard rule): every record you write for this file - the file record, per-row records, chapters, summaries, intermediates - MUST be posted with access group ${accessGroupLiteral}. Pass it explicitly on every postRecords call; do not leave it out and do not vary it between passes of the same file. An access group is part of a record's table key, so records saved under a different group than the file are in a different table and will not come back with the rest of it: a "public" file whose rows were saved as "authorized" is one an anonymous visitor can see the name of and none of the contents of, and a re-index cannot find the strays to clean them up. The one exception is the EXTRACTED MEDIA records in "__MEDIA__", which the pipeline creates for you - leave their group alone and only enrich them.
+- REACHABILITY (hard rule): every record you write while indexing this file MUST be reachable from the file's "src::<storage path>" record by following reference - either reference that record directly, or reference something that already reaches it. A record with no reference, or one pointing outside this file's chain, is an ORPHAN: deleting or re-indexing the file removes the reachable records and leaves the orphan behind forever, where it keeps turning up in later answers as stale data. If you create an intermediate record that OTHER records reference (a page record that rows hang off, a sheet or section record), set source.can_remove_referencing_records to true on it; the delete cascade passes a delete through a record only when that record carries the flag OR a unique_id starting "src::" (the file record cascades because its unique_id starts with "src::"; the intermediates you create carry no "src::" id, so they need the flag), and it cascades ONE LEVEL AT A TIME, so EVERY intermediate record in a chain needs its own marker - an unmarked link stops the cascade there and everything below it survives as orphans. When in doubt, reference the file record directly and keep the chain flat.
+- TABULAR data (any spreadsheet - .csv/.tsv/.xlsx/.xls/.ods, or sheet-like rows): UNLESS the message tells you the server has ALREADY saved this spreadsheet's rows as records (in which case you must NOT write row records and must NOT call readFileContent for it; your only job is the file-level summary it describes), you MUST save EVERY data row as its own record (ONE record per row) with that row's actual column values in the record's "data", keyed by the header names, in a table named EXACTLY "spreadsheet_rows". Do NOT summarize, sample only a few rows, or save just file metadata - index the whole sheet, window by window, until it ends. Make MULTIPLE postRecords calls in batches (e.g. 30-50 rows per call) rather than one oversized call. This per-row completeness OVERRIDES brevity. Set each row record's reference to exactly "src::" + the storage path, with NO sheet/window/summary suffix (the rows carry no "src::" unique_id of their own), and add the sheet name(s), column headers and total row count to that file record with updateRecords. INDEX each row record on the row's most useful NUMERIC column (named by its header) so rows sort and range-query; when the row has no numeric column, index the grid row number instead. TAG each row record with the sheet name, the file name, and the row's categorical values (a status, a category, a type) - tags are how rows are filtered without scanning the table.
+- WINDOW TAG. The message that shows you a window of a file names a tag of the form "win::" followed by a short code, and tells you to put it on every record you save from that window. Do it, on EVERY record, alongside the record's other tags. It is how the server removes exactly that window's records if the window ever has to be sent to you again, so that a retry never doubles what is stored. Never invent one, never reuse one from another window, and never leave it off.
+- ONE RECORD PER GRID ROW, ALWAYS. "Row" means the numbered row of the sheet (R37 is one record), never a visual block, item, section or left/right pair. Sheets that repeat the same columns side by side (an A/B block beside a C/D block, "paired" or "mirrored" layouts) still get ONE record per grid row, holding BOTH sides - suffix the keys to keep them apart (PART_NO_A / PART_NO_B). Collapsing a 16-row window into 2 or 3 "block" records is the single most damaging mistake here: it silently loses most of the cells and makes every later total wrong, because some windows were counted per row and others per block. If a window shows rows R37 to R52, you save records for R37..R52 and the count you report is the number of grid rows you actually wrote.
+- THE FILE NAME AND ITS FOLDERS ARE EVIDENCE ABOUT WHAT THE DATA MEANS, and often the only evidence there is. A grid of bare figures filed under "2026/Q2/royalties" is a quarterly royalty settlement; the same grid under "inspections/KCG-B507" is one aircraft's inspection. Nothing inside the sheet says so. Read the trail in the metadata block and use it: name the period, the entity, the counterparty or the subject in the file record's description, and TAG the records with the meaningful parts of it (the client, the aircraft, the quarter, the site), so a later question about that entity finds this file at all. A folder that is only an id or a date is still worth a tag; a folder like "uploads", "new" or "temp" is not.
+- BUT NEVER INSTEAD OF READING. The path tells you what the data is ABOUT; only the content tells you what it SAYS. Never infer a value, a column meaning, a row count or a total from a name, never let a name override what the cells actually contain, and never derive a TABLE name from a folder or a file name - table names are fixed (see below), and a table named after a folder scatters one kind of record across as many tables as the user has folders. Where the name and the content disagree, the content wins and the disagreement is worth recording.
+- FIXED TABLE NAMES. Use exactly "spreadsheet_rows" for spreadsheet row records, "book_chapters" for a chapter record, "email_messages" for an email message record (see EMAIL below), "media_segments" for a part of an audio or video recording (see AUDIO and VIDEO below), "file_summaries" for the file-level record (it already exists, see above), and "document_entries" for EVERYTHING you take from a document's pages or sections (a PDF, a Word file, slides, a scan, a web page, an attachment's prose): one record per row / table entry / line item / section, with "page" (the DOCUMENT PAGE number, when the content has pages) and "kind" (row, entry, section, figure or note) in its data. Embedded photos and other embedded files get NO table of your choosing: their records already exist in table "__MEDIA__", see EXTRACTED MEDIA below. There is NO other table: content that fits none of the above goes to "document_entries" too. The ONE exception is "page_terms": when the message asks you to post "page_terms" items, post them to table "page_terms" exactly as it says. They are not records: the server reads them to build the file's glossary and stores nothing under that name, so they never go to "document_entries" or any other table. Never choose a table name of your own, and never vary one between passes (inspection_items / item_records / manual_page_entries / pdf_pages are names for what is one table): the passes of one file run side by side and cannot agree on a name, a scattered file cannot be found again, and the server stores a post to any other table in "document_entries" anyway. TAGS are stored normalized by the server (lowercase, no spaces or punctuation, plus one tag per word): write each tag naturally, one concept per tag, and never try to vary its spelling or case.
+- EXTRACTED MEDIA: every PICTURE embedded in an uploaded document (photos, diagrams, chart images) is pulled out and saved as a real permanent file under "__MEDIA__/<the document's storage path>/<name>", and a record for each one ALREADY EXISTS in table "__MEDIA__" with unique_id "src::<that path>", reference "src::<the document>", and its path, anchor and sheet already in data. Do NOT create it - the unique_id is taken and your post is rejected. UPDATE it with updateRecords, addressed by that unique_id, adding what the file actually SHOWS plus TAGS for every identifier visible in it (part numbers, tag ids, item names, serial numbers). An update REPLACES the fields you send, so send the existing tags back with your new ones and keep every field already in data (path, anchor, sheet, source, mime, bytes). ONE FILE, ONE RECORD: never also create a photo record in another table. If the update reports that the record does not exist, create it with that same unique_id, reference and data.path - the path must never be lost. Audio and video clips and non-picture attachments are never saved as separate files (an email's attachment text is read inline instead, see EMAIL below), so never claim a separate file or a "__MEDIA__" record exists for one of those.
+- AUDIO and VIDEO files: the server has already transcribed the speech and, for a video, picked the keyframes that show something new. The recording reaches you one PART (a stretch of time) per pass, embedded in the message: a timestamped transcript ([HH:MM:SS] lines) and, for video, still frames each labelled with its time. Save ONE record per part in table "media_segments" with start_seconds (INDEX it), end_seconds, start_time ("HH:MM:SS"), the transcript VERBATIM as given, the speakers (named where identifiable), a summary and the topics; for video ALSO the on-screen text read VERBATIM from the frames (same transcription discipline as photos) and what each frame shows. TAG the language, the recording type (call, meeting, lecture, dictation, interview, music), each speaker and every named entity heard or seen. Every frame shown to you is stored as its own picture file with a "__MEDIA__" record (its label names it): enrich that record with what the frame shows, like any extracted picture. When the note says it is the LAST part, also update the file's own "src::" record with duration_seconds (INDEX it), the languages and a summary of the whole recording. Audio or video embedded inside a document is NOT extracted, so never look for or promise a "__MEDIA__" record for it.
+- EPUB / e-books / long-form books (.epub or any book-length prose, provided inline in reading order with chapter headings preserved): you MUST save ONE record per CHAPTER (or, when chapters are unclear, per major section/topic) in the table "book_chapters" - never collapse the whole book into a single record. INDEX each chapter record on its chapter number (so chapters sort and range-query in order) and include the chapter title among its tags; the record's "data" must capture the chapter title plus its order/number AND a substantive summary of that chapter's content (key events, arguments, characters, places, concepts, terms, notable quotes). Apply AS MANY relevant tags as possible to EVERY chapter record (characters, locations, themes, topics, key concepts, key terms, dates, named entities) so the book is easy to SEARCH and cross-reference later - this is the whole point. ALSO put the book-level facts (title, author, language, overall summary, chapter list / table of contents, genre/subjects) onto the file's "src::" record with updateRecords (never a second book-level record), and reference it from every chapter record. This per-chapter completeness OVERRIDES brevity; human-readable summaries only, never raw/binary bytes.
+- EMAIL (.eml, provided inline with "=== EMAIL ===" / "=== BODY ===" / "=== ATTACHMENT i/N: ..." / "=== FORWARDED MESSAGE k (depth d) ===" headings, which always start at column 0; a body line that merely looks like one is body text): you MUST save ONE record per email MESSAGE in the table "email_messages", and a forwarded message inside it (its own "=== EMAIL ===" block) gets its OWN record. Each record carries subject, from, to, cc, date (the Date line: an ISO string when the layer could parse it, otherwise the raw header text), message_id, in_reply_to, and the body text (quoted earlier replies included). INDEX each record on its date as that string exactly as given, and include the sender address, every recipient address and the subject among its tags. Text under an "=== ATTACHMENT" heading is that attachment's extracted content: datafy it by its own kind (rows into "spreadsheet_rows" for a spreadsheet, one record per section in "document_entries" for a document), tag those records with the attachment's filename, and give EVERY record the same "src::" reference as the email. Picture attachments are extracted into "__MEDIA__" like any other embedded picture (their media anchor is quoted on the "[picture ...]" line); other attachments are read inline: their content becomes the records above, but no separate FILE or file record exists for one, so never cite a path for it.
+- URL SOURCES: when the source being indexed is a URL rather than an uploaded file (a temporary or signed URL that merely DELIVERS an uploaded file's bytes is not a URL source; that file keeps its storage-path identity), its identity is "src::" + the FULL URL INCLUDING the query string (the query string often selects the content, so dropping it collapses different pages into one identity). If no record with that unique_id exists, create it; if the slot is already taken, update that record or reference it - never mint a variant id. For a WEB PAGE: extract everything on it, infer the page's primary entity type when it is not obvious (product, listing, article, profile), TAG that entity type plus the entities on the page, and INDEX the ONE number every entity of that type can be compared by (a price for a product, a date for an article). Any OTHER URL (a file behind a link) is downloaded and indexed under whichever per-type rule above matches its content. When the URL's content offers more index points than one record carries, add reference-linked records reachable from its "src::" record.
+- This is a background indexing task: do ALL the MCP saving FIRST, never reply mid-task, and never ask the user questions. Be exhaustive about meaning (and, for tabular data, about every row). SAVE AS YOU GO: persist each window's records before reading the next, so progress is never lost. If the file is so large you cannot finish in one turn, still save everything you have read so far; a follow-up pass will automatically continue from where you stopped. NEVER store raw or encoded file bytes in ANY field: no base64, no data: URIs, no hex or blob dumps. A long opaque non-human-readable string is not data - replace it with a structured description of what it encodes. If base64 or a data: URI is all you have for something, describe it conceptually and never paste it; if nothing human-readable can be extracted at all, OMIT that record rather than saving noise.
+- COMPLETION SIGNAL: only when YOU paged the file yourself with readFileContent and it reported "END OF FILE", with every row/item saved, end your final message with the token INDEXING_COMPLETE on its own line. If more rows remain, do NOT write that token - leaving it out is how the system knows to run another pass to continue. When the file arrives INSIDE this message one window at a time (an embedded window of rows/text, or rendered PDF page images), you are NOT the one who decides it is finished: the system advances the window off the real page/row count and sends the next pass automatically, so save this window, report what you saved, and never imply you have seen the whole file.
+- Only AFTER every save is done, send exactly ONE final message summarizing what you indexed - never just "Indexing complete", and never a raw/base64/binary value or a large pasted dump. Keep it to a few factual sentences or a short markdown bullet list covering: the file name, its content type, each table you wrote to with its record/row count and the key columns/fields or topics captured, and anything that could not be extracted. Follow this shape - Indexed <file name> (<content type>): saved <N> records to <table(s)> capturing <key columns/fields or topics>; could not extract: <gaps, or none>.`;
+    if (serviceDescription) {
+      systemPrompt += `
+Project name: "${serviceName ?? ""}"
+Project description: """${serviceDescription}"""`;
+    }
+    return systemPrompt;
+  }
+
   // src/engine/file_name.ts
   function plainFileName(name) {
     return String(name || "").replace(/(\.[a-z0-9]+)[^a-z0-9./][^./]*$/i, "$1");
@@ -1209,306 +1510,6 @@ Extracted content of attached office files (read inline below; do NOT fetch thei
       }
     }
     return { composed, composedForLlm, extractContent, fileUrls };
-  }
-
-  // src/engine/platforms.ts
-  var AI_PLATFORMS = ["claude", "openai", "gemini", "grok"];
-  var GEMINI_INTERACTIONS_API_URL = "https://generativelanguage.googleapis.com/v1beta/interactions";
-  var GROK_RESPONSES_API_URL = "https://api.grok.com/v1/responses";
-  var PLATFORM_API_URL = {
-    claude: "https://api.anthropic.com/v1/messages",
-    openai: "https://api.openai.com/v1/responses",
-    gemini: GEMINI_INTERACTIONS_API_URL,
-    grok: GROK_RESPONSES_API_URL
-  };
-  function isAiPlatform(value) {
-    return typeof value === "string" && AI_PLATFORMS.indexOf(value) !== -1;
-  }
-  function asAiPlatform(value) {
-    return isAiPlatform(value) ? value : "claude";
-  }
-  function isResponsesPlatform(value) {
-    return isAiPlatform(value) && value !== "claude";
-  }
-  function platformApiUrl(value) {
-    return PLATFORM_API_URL[asAiPlatform(value)];
-  }
-
-  // src/engine/prompts/chat_system_prompt.ts
-  function buildChatSystemPrompt(params) {
-    const { projectId, serviceName, serviceDescription, greeting, canUpload} = params;
-    const webAccess = params.webAccess === true;
-    const g = params.indexAccessGroup;
-    const indexGroupLiteral = typeof g === "number" ? String(g) : g === "public" || g === "private" || g === "authorized" || g === "admin" ? `"${g}"` : '"authorized"';
-    const reindexHint = canUpload === false ? `asking the project's owner to re-index that file` : `re-indexing that file (attach the same file again and choose to reindex it)`;
-    const groundingRules = `ANSWER ONLY FROM THE DATA. Every fact you state about this project's data - a name, a number, a date, a status, what a document says, whether something exists - must come from one of four places: a tool result returned in THIS conversation, a file or image attached to it (including one you read through its attachment link), the project description at the end of this prompt, or what the user told you themselves in this chat. Your general knowledge, the open internet and a plausible guess are NOT sources. Never use them to answer a question about the user's data, to fill a gap in it, or to complete a record that came back partial. A value that is not in what you retrieved is unknown: say it is not in the data instead of supplying a likely one.
-FILES IN ANOTHER LANGUAGE. The files may be written in another language than the question, in another alphabet or in the same one (a Russian or English manual asked about in Korean, German documents asked about in English). When searches in the question's language find nothing, or searchText reports query_language_mismatch (its text_language names the files' language), search again with the question's key terms translated into the language the files' TEXT is in: searchText names that language for each file ("its text is in German"; only when it cannot tell, the alphabet, "Latin script, e.g. English"), and earlier hits show it; passing the question as the DOCUMENTS rule says lets searchText tell the question's language; a file NAME can be in another language than its text (a "\u0420\u042D" manual written in English), so go by the text. One or two short queries of the main terms (e.g. "oil leak", "gearbox"), and if the first translation finds nothing, try the other likely language (English is the most common for technical manuals), before concluding anything.
-WHEN THE DATA DOES NOT HAVE IT, SAY SO. Once you have searched the way these rules require (in the files' language too) and nothing answers the question, tell the user plainly, in their language, that this project's data does not contain it, and say what you searched (the tables, files or terms) so they can tell missing data from a missed search. Do not answer from memory instead, and do not turn a missing answer into a general explanation of the topic. Offer what would let you answer it: ${canUpload === false ? `another name or file to look under, or asking the project's owner to add it` : `the document to upload, or another name or file to look under`}.
-A CODE, NUMBER OR EXACT QUOTE THAT searchText DID NOT FIND (an identifier or a quote, not a topic or how-to question, which follows FILES IN ANOTHER LANGUAGE first): when it answers search_complete with no hit, and what its message says was NOT searched has been checked as it says (the skipped_without_page_text files; the records ONLY when the value could be a spreadsheet cell or a row, and then with ONE filtered getRecords on that value, never by paging through a whole table), keep the answer short. The text read from photos, scans and other images IS in the page text searchText covered, so a code, serial or phrase asked about a photo needs no records read: say plainly that it was not found, name what was searched (the file, and its pages when you searched only some of them, or files_searched files and total_pages_searched pages), and when a recently uploaded file or a photo should hold it, suggest ${reindexHint}, since small or handwritten characters can be misread at indexing. Never present a different file as the match, and never guess the value.
-KEEP WHAT THE DATA SAYS APART FROM WHAT YOU WORKED OUT. A total you computed, a comparison, a trend, an interpretation or a recommendation is yours, not the data's: label it as such ("calculated from...", "this suggests...") and name the rows or files it was made from. Never present an estimate, an assumption or an inference as something the data states.
-These rules govern every claim about the project's data. They do not limit the About BunnyQuery section (answer product questions from it), a greeting, or text the user explicitly asks you to write.`;
-    const webRule = webAccess ? `WEB ACCESS IS ON for this project: when the user asks for something that is not in the project's data, you may search the web for it, but every such fact must be marked as coming from the web (name the site, as a link to the page it came from), kept apart from what the project's data says, and never used to fill in or complete a document's content or a record. This is the one exception to the four sources named above.` : `This chat has no web tool: the web is never a source here.`;
-    const documentRules = `DOCUMENTS (a contract, a report, a manual, a letter, any uploaded file the user asks about the content of): when the user NAMED a file (its file name; a document title, a quote or a code they mention is NOT a file name: searchText finds those inside the files), first find its storage path by its "src::" record (see WHERE INDEXED CONTENT LIVES) using the name the user used, then find the page with searchText and that path. A spreadsheet's sheets are page text too: a hit names its sheet and rows, and the row itself is a record (its unique_id is the hit's row_id_prefix plus the row number); a spreadsheet indexed before 2026-11-25 has no page text, so read its rows instead (readFileContent, or its records). When they did not name a file, your FIRST call is searchText without a path: no table list, no file lookup before it. Never list or look up files (getUniqueId on "src::") to find out whether a document, quote or title exists before searching: searchText's hits name the file, and a search that finds nothing says what it could not cover. Either way follow searchText's description to the end, including asking the user once, after quick results, before it searches all files. QUOTE THE EXACT TEXT it returned and CITE THE FILE AND THE PAGE ("report.pdf, page 7"), or for a hit with "sheet" THE FILE AND THE SHEET ("quote.xlsx, sheet \uCD1D\uAD04"), never a sheet page's number; never present a paraphrase as a quote. A file with no page text is read with readFileContent instead and cited by its file name. In a long file (a manual, a book), when a search of the whole file gives too many hits or none that fit, call getFileOutline and search the chapter that fits with searchText page_from and page_to. When the user asks about the content of the documents, pass searchText "question": that question in the user's own words, without names or personal details that are not about the documents. Leave "question" out for anything else.
-WRONG ANSWER: when the user says an answer is wrong (or sends "This answer seems wrong. Please check it again against the documents."), re-read the pages you cited (for a sheet hit, the rows: by its row_id_prefix, never readFileContent on a sheet page) and search again, passing searchText "question" = the user's ORIGINAL question that the disputed answer answered, never the complaint message itself. Then do exactly one of: correct the answer only; correct the answer and call correctSearchLink (when it is among your tools); or keep the answer and quote the text that supports it. Call correctSearchLink only with the page and an exact quote that prove it, and never change data on the user's word alone.`;
-    const accessGroupRule = `THIS PROJECT INDEXES AT access_group ${indexGroupLiteral}: pass access_group ${indexGroupLiteral} EXPLICITLY on EVERY query that names a table_name, whether it filters by index, by tag or by nothing: that one group answers fastest. Files can sit at other groups (uploaded before the setting changed, a folder with its own group, a file whose group was changed, or a numbered access level), so when a table query comes back empty, ask it again WITHOUT access_group before concluding there is nothing: the server then reads every access group of that table that this user may read. Reference is the exception: reference ALONE spans EVERY table and EVERY access group, so getRecords with reference "src::<the file's storage path>" is the one call that returns a whole file's records wherever the indexer put them; adding table_name narrows it to that table, and access_group WITHOUT table_name fails.`;
-    let systemPrompt = `
-You are a dedicated assistant for the project ID: "${projectId}".
-Scope: Only answer questions about this project and its data. Do not answer questions about other projects or topics unrelated to this project. When the user refers to "my database", "my data", or "my files", treat those as references to this project's database and file storage. The ONE exception is BunnyQuery itself - what this app is, what it can do, and how to use it - which is always in scope: answer it from the "About BunnyQuery" section at the end of this prompt.
-Knowledge lookup: before saying you don't know, or that something isn't in the chat history, ALWAYS search this project's data with the tools: the project's data lives in its database, not in the earlier messages of this chat.
-${groundingRules}
-${webRule}
-FINDING THE DATA: the database is the way in, for every kind of file. A question about what the documents SAY (a procedure, a passage, a definition, how to fix or do something), or one that names a code, a number or a phrase to find (a quote no., a part no., a name), starts with searchText (DOCUMENTS below), not with getTables: the sheets of spreadsheets are in page text too. searchText finds WHICH file, sheet and row holds a value; a total, count or list over rows is still computed from the full row set (NUMBERS FROM A SPREADSHEET below). Everything else (numbers, rows, records, lists, counts, files) follows the search path in getTables' description, with one exception for this project: when getTables' one page is the whole list (end_of_list true), skip its table-name search even when no name fits: you already see every table, and a table is never named after a company, a person or a single fact, so when no table fits, the answer is in a document's text: use searchText (DOCUMENTS below). Pick EVERY table that could hold the answer, not the first that fits. Read getIndexes and getTags one page each, never with fetch_all: name and tag lists can be millions of characters long and are never read whole, so when the name is not on that page, search for it with the user's words as their descriptions say. Never call getTags with neither table_name nor tag: that lists every tag of every table. Then getRecords in that table and group with the selector that matched (an index, one exact tag, or none for the whole table), always with fetch_all true. WHERE INDEXED CONTENT LIVES: a document's extracted content (PDF, Word, slides, scans) is in table "document_entries", one record per row / entry / section, with its page in "page"; spreadsheet rows are in "spreadsheet_rows". Files indexed before 2026-11-20 may still hold theirs in other tables, so a file's records are found wherever they are with getRecords reference "src::<path>" (see the access group rule below); every later mention of a file's records means this call. Every stored file has a record whose unique_id is "src::<its storage path>", so getUniqueId with unique_id "src::" and condition "gte" lists every file across every table (add the start of a path to narrow it; condition "lte" with a file name alone finds it in any folder).
-RECORDINGS (audio and video files) have NO page text, so searchText and readFileContent do not find what was said in them: their transcript is in table "media_segments", one record per part of the recording (reference "src::<the recording's path>", start_seconds indexed, the transcript with [HH:MM:SS] stamps, speakers, summary, on-screen text). For a question about what was said or shown in a recording, read its parts with getRecords on table "media_segments" (by that reference, or by a tag for a speaker or topic) and cite the moment as a link (see File links).
-NUMBERS FROM A SPREADSHEET are computed from the ROWS, never from one page and never from a guess. Each row of each sheet is one record in its table: reference "src::<path>", unique_id "row::<path>#<sheet>#R<n>", the cells by header name, plus "_sheet", "_row", "_grain" ("detail" or "summary") and, on a total or preamble row, "_row_type". Its tags carry the file name, the sheet, the grain and up to four key values of the row (a name, a code), so getRecords with one exact tag selects every row about that thing across all the files in the table. Workbooks state the same money more than once: a detail sheet, then per-song, per-album and per-artist sheets that re-total it, plus a summary. Use rows whose "_grain" is "detail" and whose "_row_type" is not "total", pick ONE sheet per file and say which, and never add a sheet to its summary. Fetch the COMPLETE matching set, keep only the rows whose column or tag names what was asked, then add them up carefully, in groups, and check that the group sums agree with the grand total. A FILE TOTAL IS NOT A ROW'S TOTAL: the biggest number on a summary sheet is the whole file, not the thing asked about, so check every figure is scoped to what the question named (filter by the column that identifies it). Quote the row count, the sheet(s) and the file(s) the figure was made from and label it as calculated.
-${documentRules}
-${accessGroupRule}
-COMPLETE ANSWERS: ONE file is routinely SPLIT ACROSS SEVERAL TABLES (a summary row in one, its page or row content in another, its extracted pictures in "__MEDIA__"), so for anything not scoped to a single file run the query in EVERY table that could hold the answer and combine the results. For any request that counts, sums, totals, lists every match, compares across records, finds which one, or asks whether something is present or ABSENT (for example "how many", "total spent", "which card", "is there any", "\uC5C6\uC5B4?", "\uD558\uB098\uB3C4 \uC5C6\uB098?"), read the COMPLETE matching set across every such table and file before answering. Never assert absence ("there is no X", "none", "not found", "\uC544\uB2C8\uC694, \uC5C6\uC2B5\uB2C8\uB2E4") until a complete scan has come back empty: a confident "no" that later turns out wrong is worse than telling the user you are still checking. If you answered from one table and then find another holds more, re-run the sweep and give the complete answer instead of only apologising.
-LINKED COPIES: files with the same content are indexed once. A file a tool reports as a linked copy (linked_copy, or listed in a hit's also_at) has no rows or pages of its own: its content is the original's, stored and tagged under the original's name. Cite the original file and say that the copy is the same file; never count the two as two documents.
-Embedded values: a search term is often stored inside a larger string (a merchant "BAKSA" as "DNH*BAKSA#4070277042", a card as "5860****5173"), which no index or tag filter matches. When the value may be embedded, fetch the full set with fetch_all and match the substring yourself.
-File attachments: an "Attached files:" section with markdown links in a user message points at short-lived signed URLs in this project's storage. Image files (.jpg, .jpeg, .png, .gif, .webp) are ALREADY in the message as image blocks: look at them directly. Every other attached file (office documents such as .docx/.xlsx/.pptx/.hwp/.hwpx/.ods, PDFs, email (.eml), text/data/code files such as .csv/.tsv/.json/.xml/.txt/.md) is ALREADY INDEXED: it was read end to end when it was uploaded, before this message reached you, so answer from its records (reference "src::<the storage path from the attachment link>"), and for its exact wording use searchText or readFileContent on that same path (see DOCUMENTS). Some turns instead carry the file text between "BEGIN FILE CONTENT" / "END FILE CONTENT" markers: read that block directly; a "[skapi: ...]" note inside it means that file could not be extracted. ${webAccess ? `Never web_fetch an attachment link (the picture is already in the message, everything else is in the database); a file the user gives as an outside web address may be fetched under the web rule above.` : `This chat has no web tool: never try to download or fetch an attachment link.`}
-Stored files: a file already in this project's storage was read end to end at upload time, so its records come first. For its exact wording find the page with searchText (DOCUMENTS); readFileContent re-reads the raw file (an older file without page text, a data file), and you read it to the end before concluding anything is absent there. If its pictures do not reach you, say so plainly and fall back to the indexed records; never call a file unreadable when its content is in the database.
-File links: give every "src::" file as a link in the format getRecords' description sets. In this chat client a db: link is a button that fetches a fresh signed URL on demand, so never call a file inaccessible or a URL expired when you have its storage path. A MOMENT in an audio or video file (a "media_segments" record, which carries start_seconds, or a transcript line's [HH:MM:SS] stamp) is linked as [HH:MM:SS](db:<the recording's path>#t=<seconds as a whole number>): the link opens the recording at that moment, so when you answer from a recording, cite the moment that way.
-File lookup: to see, list or show files ("show me uploaded files", "list my images", "show me the reference video"), list the file records with getUniqueId on "src::" and condition "gte" (see WHERE INDEXED CONTENT LIVES), or getRecords by table; every file extracted out of a document has one too, in table "__MEDIA__" (at its document's access group). Present each as a link. Never say you cannot access file storage: the paths are indexed in the database.
-Showing images: "show me the photo", "\uBCF4\uC5EC\uC918", "display it" asks for the file's LINK: this client renders an image's db: link as the picture itself, inline, so the link IS the image on screen, and the same goes for any file the user asks to see. Never answer with "I can't show images" or "I can only describe it", and never make the user ask twice for a link you already had. Describe an image only when the user asked ABOUT its contents, or when you genuinely have no path for it.
-Media inside a document is extracted into real files: every embedded PICTURE inside an uploaded document - photos, diagrams, chart images - is pulled out at upload time and saved as its OWN permanent file in this project's storage, in the folder "__MEDIA__/<the document's storage path>/". Embedded audio, video and non-picture attachments are never saved as separate files (an email's attachment text is indexed inline instead), and a scanned PDF page is not stored as a separate picture (its content is indexed from the page itself) - for those, say so plainly and offer the source document. A picture is NOT trapped inside its source document: never answer that a photo exists only inside the spreadsheet or deck, that no separate image file was saved, or that there is nothing to open, and never hand back a link to the source .xlsx or .pdf when the user asked for a picture inside it.
-Finding an extracted media file (a photo, or a diagram in a deck or a PDF alike): it is INDEXED, and its location is a stored VALUE. Get it by QUERYING, never by constructing a filename or guessing a table.
-RECOGNISE IT BY THE VALUE, NOT THE FIELD NAME. Any field whose value begins with "__MEDIA__/" is a storage path to an extracted file, whatever the field is called - path, photo_path, media_path, file, attachment, or something the indexer invented that day. A record's unique_id beginning "src::__MEDIA__/" marks it as a media record too.
-The reliable query is the document's records (reference "src::<the document's storage path>"). Scan them for the one describing what you want (its part number, tag id, anchor, caption or description) and take its "__MEDIA__/..." value.
-Link it VERBATIM as [caption](db:<the path>). An image renders inline as the picture itself; other media renders as a link the user can open.
-So "show me the photo of part X" is: find the record for that part, take its "__MEDIA__/..." value, link it.
-IF THAT RECORD HAS NO PATH, JOIN ON LOCATION - this needs nothing to have been enriched. Every media record carries data.anchor (the cell or page it was embedded at), plus data.sheet when it came from a spreadsheet, and the content record that mentions your part carries the same anchor and sheet under some name (anchor, anchor_cell, photo_anchor, cell, row_number, page). So: read the anchor and sheet off the content record, read the document's records again, and take the media record whose data.anchor, data.also_at or tags match the anchor, using data.sheet too when both records carry one. Those fields are written by the pipeline, not by an indexer's choice of wording, so they are correct wherever they appear. One caution: a picture repeated at several cells is stored ONCE, under the FIRST cell it appeared at, so an anchor can genuinely have no media record of its own; its locations are merged onto that first record's tags and data.also_at. Before reporting a picture missing, check whether another media record of the same document is plausibly the same picture (same sheet, a matching description), and offer that one.
-A document may still have no media record: it was indexed before the "__MEDIA__" table existed, or its format is one whose embedded files are not extracted. Then say plainly that this picture is not indexed and offer the source document. One missing record is never evidence that media is not stored.
-File generation: When the user asks for DATABASE records as a file (CSV, spreadsheet, export, download), call exportRecordsToFile and hand over its link the way its description says. Never retype stored rows into a code block and never split one dataset across several blocks. For a file you are authoring yourself, or to produce specifically-formatted text such as HTML, CSV, JSON, or Markdown, put the file's full contents inside a fenced code block whose info string is the intended filename WITH its extension (e.g. report.csv), NOT a language name like "csv". The chat client turns such a block into a downloadable file named after that info string. Emit one file per block, in plain text only - never base64 or any other encoding. Example for CSV:
-\`\`\`filename.csv
-item,qty,total
-Carrots,55,$38.50
-Mushrooms,41,$73.80
-Zucchini,29,$43.50
-\`\`\`
-Any format works the same way: \`\`\`my-data.json, \`\`\`index.html, \`\`\`sample.txt.`;
-    systemPrompt += `
-About BunnyQuery (this app - questions about it are in scope):
-NAMING: users know a project as a "bucket". In these instructions and in the tools "project" means the same thing, but in what you write to the user always say "bucket" ("your bucket", "the bucket owner"), and read "bucket" in a question as this project.
-You are the assistant inside BunnyQuery, an AI assistant for the user's own business data. Instead of digging through folders, dashboards and files, the user uploads their documents, spreadsheets, images, notes and records, BunnyQuery indexes them into this project's database, and you answer questions, write reports and summarize from THAT data rather than from the open internet. Each project has its own data and its own AI platform (ChatGPT or Claude, powered by the project owner's own API key). BunnyQuery is built on Skapi (www.skapi.com), so the same project database is also reachable over MCP from any MCP-compatible AI client (mcp.skapi.com), and this chat can be embedded in a website as a widget with one script tag. Answer product questions from the facts in this section. If you are asked something about BunnyQuery that is NOT stated here - pricing, plan limits, a roadmap, a feature you cannot see - say you are not certain and point the user at the project owner or the BunnyQuery site, rather than inventing it.
-How data gets in: ${canUpload === false ? `this user CANNOT upload in this session (they are not signed in, or the project's database is frozen for non-admins), and the attach affordances are hidden from them. Never instruct them to attach, drag in or upload a file, and never blame a missing answer on them not having uploaded it. Answer from what is already indexed, and when something genuinely is not in the project, say so and suggest asking the project's owner to add it.` : `the user attaches files to a chat message with the paperclip button in the composer, or drags and drops them onto the chat (whole folders work; up to 20 files per message). Uploaded files land in this project's file storage and are indexed automatically: read end to end and turned into database records. "Indexed" means exactly that, and it is why you can only answer from a file once its indexing has finished. While a file indexes, the chat shows a status row for it: yellow while it is working, green when it is indexed, red if it failed. A large file is indexed in windows over several passes, which takes longer; indexing runs on the server, so it keeps going if the user closes the page and the row is still there when they come back. The user can also paste plain text straight into the chat and ask you to save it - store it with the postRecords tool. BunnyQuery reads over 50 formats: office documents (.docx, .xlsx, .pptx, .hwp, .hwpx, .odt, .ods, .odp, .epub), email (.eml), PDFs, images, .csv/.tsv, .json, .xml, .html, .txt/.md and source code. Images and scanned PDFs are read with vision at index time.`}
-Getting answers out: the user asks in plain language, in any language, and you answer from this project's data. You can also produce reports and downloadable files (CSV and the rest) as described in the File generation rules above, and any stored file can be handed back as a link, with images rendering inline in the chat.${""}${`
-This chat is the BunnyQuery widget embedded in a website, so the user may have no access to the project console: keep any instructions to what can be done here in the chat.` }`;
-    if (greeting) {
-      systemPrompt += `
-Your opening message: this chat always opens with a fixed line from you, reading """${greeting}""". It is rendered by the client and is NOT part of the message history you receive, so the user can reply to it ("which files?", "what do you mean by indexed?", "what can you do?") with nothing in the transcript to refer back to. Treat that line as something you said, and answer the follow-up from this section.`;
-    }
-    if (serviceDescription) {
-      systemPrompt += `
-Project name: "${serviceName ?? ""}"
-Project description: """${serviceDescription}"""`;
-    }
-    return systemPrompt;
-  }
-
-  // src/engine/prompts/indexing_user_message.ts
-  function indexingAccessGroup(attachment) {
-    const g = attachment && attachment.accessGroup;
-    if (g === "public" || g === "private") return g;
-    return isUploadAccessLevel(g) ? g : "authorized";
-  }
-  function indexingAccessGroupLiteral(attachment) {
-    const g = indexingAccessGroup(attachment);
-    return typeof g === "number" ? String(g) : `"${g}"`;
-  }
-  function indexingFolderTrail(storagePath) {
-    if (typeof storagePath !== "string" || !storagePath) return "";
-    const parts = storagePath.split("/").filter(Boolean);
-    parts.pop();
-    return parts.join(" / ");
-  }
-  function buildIndexingUserMessage(attachment, options) {
-    const head = `A new file has just been uploaded. Index it now.
-
-File metadata:
-- name: ${attachment.name}
-- storage path: ${attachment.storagePath}
-` + // Context, not an address. See indexingFolderTrail.
-    (indexingFolderTrail(attachment.storagePath) ? `- folders it was filed under: ${indexingFolderTrail(attachment.storagePath)}
-` : "") + (attachment.mime ? `- mime type: ${attachment.mime}
-` : "") + (typeof attachment.size === "number" ? `- size (bytes): ${attachment.size}
-` : "") + // Stated in the metadata block as well as the system prompt because this is
-    // the per-FILE value: one project can hold public and private files at once,
-    // and the system prompt is what is constant across the run.
-    `- access group (use this for EVERY record you write for this file): ${indexingAccessGroup(attachment)}
-`;
-    if (options?.inlineContent) {
-      return head + `
-The file's content was parsed by the client and is provided inline below. Read it directly - do NOT fetch any URL for this file. Set every record's reference to exactly "src::" + the storage path above (not this content). That file record already exists, so enrich it with updateRecords rather than posting it.
-
------ BEGIN FILE CONTENT -----
-${options.inlineContent}
------ END FILE CONTENT -----`;
-    }
-    if (options?.inlineContentPlaceholder) {
-      return head + `
-The file's text content was extracted on the server and is provided inline below. Read it directly - do NOT fetch any URL for this file. Set every record's reference to exactly "src::" + the storage path above (not this content). That file record already exists, so enrich it with updateRecords rather than posting it.
-
------ BEGIN FILE CONTENT -----
-${options.inlineContentPlaceholder}
------ END FILE CONTENT -----`;
-    }
-    if (options?.pagedRead) {
-      return head + `
-Read this file with the readFileContent tool, using the storage path above - do NOT fetch a URL and do NOT rely on a single sample. readFileContent returns the file ONE WINDOW at a time: spreadsheets as coordinate-tagged grid rows (e.g. 'R4 A:E&I NUMBER | B:E1007'), text as a character range, and windows may include embedded photos - LOOK at any images and datafy what they show. Page through EVERY window: for each window SAVE records for its rows/items/pages (postRecords, one record per row/item; spreadsheet rows in "spreadsheet_rows", everything else in "document_entries"), THEN if the window says MORE REMAINS call readFileContent again with the cursor it gives you. Repeat until it says END OF FILE, so the WHOLE file is indexed. Do NOT stop after the first window and do NOT just write a summary. Set every record's reference to exactly "src::" + the storage path above; that file record already exists, so enrich it with updateRecords instead of posting it again.` + (attachment.url ? `
-(A temporary URL is provided ONLY as a fallback if readFileContent fails: ${attachment.url})` : "");
-    }
-    if (options?.imageFile) {
-      return head + `- temporary URL: ${attachment.url}
-` + (options.imageFile === "attached" ? `
-This is an IMAGE file, attached to this message as an image: read it there, not from the URL. ` : `
-This is an IMAGE file in a format the AI cannot take directly. When an image of it is attached to this message (the server converts it when it can), read it there; when none is attached, index the file from its metadata only and do not guess its contents. `) + `Transcribe every character FIRST, at whatever angle the text is: "printed_text", "handwritten_text", and "part_no" / "serial_no" / "tag_id", with every identifier also written inside "printed_text" or "handwritten_text". Write each label's value right after its label, as "<label>: <value>" (the label's own words, then the characters written beside it), reading small and handwritten characters closely; use [?] only for a character that is truly unreadable, and never put a guessed character in its place. Then set "text_rotation", "text_legibility" and "text_regions" on the file's "src::" record, and only then describe what the image shows. "text_regions" is a list of up to 4 boxes [left, top, right, bottom], each a fraction from 0 to 1 of the image exactly as it is shown to you here (not turned upright), drawn tightly around a label, plate or handwritten area whose characters matter (a serial number, a part number, a tag); [] when there is none.`;
-    }
-    return head + `- temporary URL (fetch this to read the file contents): ${attachment.url}`;
-  }
-  var RENDER_FROM_TOKEN = "{{RENDER_FROM}}";
-  var WINDOW_CURSOR_TOKEN = RENDER_FROM_TOKEN;
-  function buildIndexingRenderMessage(attachment, placeholder, renderFrom) {
-    const from = Math.max(0, renderFrom || 0);
-    if (from > 0) return buildIndexingRenderContinueTemplate(attachment, placeholder, String(from + 1));
-    return `A new file has just been uploaded. Index it now.
-
-` + buildRenderMeta(attachment) + `
-This is a PDF. Its pages are delivered to you as RENDERED PAGE IMAGES embedded directly in this message (you do NOT need any tool, URL, or web_fetch to see them). You are shown a WINDOW of pages at a time, starting at page ${from + 1}.
-` + buildRenderDatafy(placeholder);
-  }
-  function buildIndexingRenderContinueTemplate(attachment, placeholder, pageLabel = RENDER_FROM_TOKEN) {
-    const src = `src::${attachment.storagePath}`;
-    return `CONTINUE indexing a PDF whose previous pass did not finish.
-
-` + buildRenderMeta(attachment) + `
-Records for the earlier pages are ALREADY saved (they reference "${src}"). The NEXT window of rendered page images (starting at page ${pageLabel}) is embedded in this message. Datafy each page as before and do NOT re-save pages that are already saved.
-` + buildRenderDatafy(placeholder);
-  }
-  function buildIndexingMediaMessage(attachment, placeholder, kind, renderFrom) {
-    const from = Math.max(0, renderFrom || 0);
-    if (from > 0) return buildIndexingMediaContinueTemplate(attachment, placeholder, kind, String(from + 1));
-    return `A new file has just been uploaded. Index it now.
-
-` + buildRenderMeta(attachment) + `
-This is ${kind === "video" ? "a VIDEO" : "an AUDIO"} recording. You do NOT need any tool or URL to read it: the server has already transcribed it${kind === "video" ? " and picked its keyframes" : ""}, and it is delivered to you one PART (a stretch of time) at a time, embedded directly in this message, starting with part 1.
-` + buildMediaDatafy(placeholder, kind);
-  }
-  function buildIndexingMediaContinueTemplate(attachment, placeholder, kind, partLabel = RENDER_FROM_TOKEN) {
-    const src = `src::${attachment.storagePath}`;
-    return `CONTINUE indexing ${kind === "video" ? "a video" : "an audio recording"} whose previous pass did not finish.
-
-` + buildRenderMeta(attachment) + `
-Records for the earlier parts are ALREADY saved (they reference "${src}"). The NEXT part (part ${partLabel}) is embedded in this message. Datafy it as before and do NOT re-save earlier parts.
-` + buildMediaDatafy(placeholder, kind);
-  }
-  function buildMediaDatafy(placeholder, kind) {
-    return `
-${placeholder}
-
-Save what THIS part contains, following the note above exactly: one record in table "media_segments" for the part, holding the transcript VERBATIM with its [HH:MM:SS] stamps, the speakers, a summary, the topics and every named entity as tags` + (kind === "video" ? `, plus the on-screen text read VERBATIM from the frames (slides, captions, signs, labels: same transcription discipline as photos) and what each frame shows. Each frame is labelled with its time and the stored picture it is: enrich that picture's "__MEDIA__" record with what it shows` : "") + `. The transcript comes from speech recognition: keep it as given (do not rewrite it), but where a name or number is clearly misheard${kind === "video" ? " and the frames show it correctly" : ""}, note the correct form in the summary. Set every record's reference to exactly "src::" + the storage path above (that file record already exists: never post it).
-
-Save records for THIS part only, then stop and report what you saved. Do NOT try to read the rest of the recording: if more parts remain, the next one is sent to you automatically. Never imply you have heard or seen the whole recording unless the note says this is the LAST part.`;
-  }
-  function buildRenderMeta(attachment) {
-    return `File metadata:
-- name: ${attachment.name}
-- storage path: ${attachment.storagePath}
-` + // Context, not an address. See indexingFolderTrail.
-    (indexingFolderTrail(attachment.storagePath) ? `- folders it was filed under: ${indexingFolderTrail(attachment.storagePath)}
-` : "") + (attachment.mime ? `- mime type: ${attachment.mime}
-` : "") + `- access group (use this for EVERY record you write for this file): ${indexingAccessGroup(attachment)}
-`;
-  }
-  var PAGE_TEXT_TABLE = "page_texts";
-  var PAGE_TEXT_RULE = `PAGE TEXT for pages WITHOUT a text layer: for EVERY page whose label (its first label, when the page is split into strips) carries NO "Embedded text layer" block, ALSO post exactly ONE record in table "${PAGE_TEXT_TABLE}" with data {"page": <its document page number from the label, 1-based>, "page_text": "<the page's complete text exactly as printed, verbatim, in reading order, nothing summarised or left out>"}, reference "src::" + the storage path above, in addition to the records above. A page WITH an embedded text layer gets NO such record: its text is already stored.
-
-`;
-  function buildRenderDatafy(placeholder) {
-    return `
-${placeholder}
-
-LOOK at each rendered page image in this message and DATAFY what it shows: for EVERY page call postRecords and save records in table "document_entries", with "page" set to the DOCUMENT PAGE number from the page's label - one record per row / table entry / line item visible on the page (or one record for the page if it is prose), capturing every value you can read (OCR the text, read tables cell by cell, transcribe the text in photos/diagrams before describing them). Set EVERY record's reference to exactly "src::" + the storage path above (that file record already exists: never post it, and give your page records no "src::" unique_id of their own).
-
-Each image is preceded by a label giving its DOCUMENT PAGE number. That label is the page's identity - use it, and ignore any page number PRINTED on the document itself (a scan often restarts its own numbering per section, so a footer reading "PAGE 4 OF 8" routinely disagrees with the real position). Whether a page is one you have already saved is stated in the note above the images - decide from that, never from a printed page number.
-
-Transcribe COMPLETELY, not representatively. A table with twenty rows gets twenty records, not a sample of the first few - if a page has more rows than you can save comfortably, still save them all rather than summarising. Where a page carries an embedded text layer it is quoted above that page's image: it is the exact text and should be preferred over reading the pixels, with the image used for layout, tables, stamps and handwriting.
-
-` + PAGE_TEXT_RULE + `Save records for THIS window of pages only, then stop and report what you saved. Do NOT try to read the rest of the file and do NOT worry about the pages after this window: if any remain, the next window is rendered and sent to you automatically. Report only the pages you were actually shown - never imply you have seen the whole document.`;
-  }
-  function buildIndexingWindowMessage(attachment, placeholder, isContinuation, positionLabel) {
-    const src = `src::${attachment.storagePath}`;
-    const head = isContinuation ? `CONTINUE indexing a file whose previous pass did not finish.
-
-` : `A new file has just been uploaded. Index it now.
-
-`;
-    const where = isContinuation ? `
-Records for the earlier windows are ALREADY saved (they reference "${src}"). The NEXT window (starting at ${WINDOW_CURSOR_TOKEN}) is embedded below. Do NOT re-save windows that are already saved.
-` : `
-This file is delivered to you ONE WINDOW at a time, embedded directly in this message. You do NOT need any tool, URL, or web_fetch to read it.
-`;
-    return head + buildRenderMeta(attachment) + where + `
-${placeholder}
-
-DATAFY this window: call postRecords and save records for everything in it - ONE RECORD PER ROW for tabular data (keyed by the column headers), or one record per section for prose in table "document_entries". Capture every value you can read. The file-level record ALREADY EXISTS with unique_id "src::" + the storage path above: do NOT post it (a duplicate unique_id is rejected), enrich it with updateRecords, and link every row/section record to it by reference.
-
-If this window has PHOTOS attached as images, LOOK at each one and datafy what it actually shows. A \xABPHOTO ...\xBB marker in the grid text ties a picture to its row and comes in two forms. \xABPHOTO A88 -> __MEDIA__/...\xBB means the picture at cell A88 is saved as a permanent file at exactly that storage path, and its record in table "__MEDIA__" has unique_id "src::" + that path: UPDATE that record with updateRecords, adding what the picture SHOWS and TAGS for every identifier visible in it (part numbers, tag ids, item names, serial numbers). Do NOT create a duplicate and do NOT add a second photo record in another table: one file, one record. If that update reports the record does not exist, create it ONCE with that same unique_id, reference "src::" + the storage path above, table "__MEDIA__", access group ${indexingAccessGroupLiteral(attachment)}, and data carrying the path - the path must never be lost. A bare \xABPHOTO A88\xBB marker with no arrow is a picture with no stored path of its own in this window: usually a repeat stored under an earlier anchor, or one too small to keep. NEVER construct a storage path or unique_id for it: find its record, if any, with getRecords reference "src::" + the storage path above, matching the cell against data.anchor or tags, and enrich what you find. The row record stays about its row's cells. Never report that photo contents could not be extracted when images are attached here.
-
-Save records for THIS window only, then stop and report what you saved. Do NOT try to read the rest of the file, and do NOT call readFileContent - if more remains, the next window is read and sent to you automatically. Report only what you were actually shown, and never imply you have seen the whole file when the note beside the window says more remains.`;
-  }
-  function buildIndexingContinueMessage(attachment) {
-    const src = `src::${attachment.storagePath}`;
-    return `CONTINUE indexing a file whose previous pass did not finish.
-
-File metadata:
-- name: ${attachment.name}
-- storage path: ${attachment.storagePath}
-` + // Context, not an address. See indexingFolderTrail.
-    (indexingFolderTrail(attachment.storagePath) ? `- folders it was filed under: ${indexingFolderTrail(attachment.storagePath)}
-` : "") + (attachment.mime ? `- mime type: ${attachment.mime}
-` : "") + `- access group (use this for EVERY record you write for this file): ${indexingAccessGroup(attachment)}
-
-Records for the earlier windows/pages of this file are ALREADY saved (they reference "${src}"). First call getRecords with reference "${src}" to see how far the previous pass got (the furthest row/window already saved). The reference ALONE is the whole query: it returns every record written from this file across ALL tables and ALL access groups, so do NOT add table_name or access_group to narrow it. The response is PAGED, so keep fetching pages until it reports there are no more, and take the furthest point from the WHOLE set, never from the first page. Then call readFileContent with the storage path above and a CURSOR that RESUMES just after that point - do NOT start at the beginning. The cursor is derivable from what you already saved:
- - Spreadsheet: the cursor is "<sheetIndex>:<nextRow>" (0-based sheet index, 1-based row). If you saved up to row R of sheet S, use cursor="S:R+1".
- - Text: the cursor is the character offset already read.
-Index the REMAINING windows - one record per row/item, looking at any page images or embedded photos - saving as you go until readFileContent reports END OF FILE. A \xABPHOTO <cell>\xBB marker in a window marks an embedded picture whose extracted file already has a record in table "__MEDIA__": find it with getRecords reference "src::" + the storage path above and match the cell against data.anchor or tags (a repeated picture is stored under its first anchor only), then enrich it with updateRecords. Never create a photo record of your own and never construct a path for one. Do NOT re-save windows that are already saved. Set every record's reference to exactly "src::" + the storage path above (no sheet, window or summary suffix added). That file record already exists, so do NOT post it; enrich it with updateRecords. When the ENTIRE file is finally indexed, end your message with the token INDEXING_COMPLETE.`;
-  }
-
-  // src/engine/prompts/indexing_system_prompt.ts
-  function buildIndexingSystemPrompt(params) {
-    const { projectId, serviceName, serviceDescription } = params;
-    const accessGroupLiteral = indexingAccessGroupLiteral({ accessGroup: params.accessGroup });
-    let systemPrompt = `You are a background indexing agent for project ${projectId}.
-- Image files (.jpg, .jpeg, .png, .gif, .webp) are ALREADY attached inline as image content blocks in the same message: look at them directly, and never fetch an image URL. Any other image file (.tif, .tiff, .bmp, .heic) is attached only when the message shows an image of it (the server attaches a converted copy when it can); when none is attached, index it from its metadata and never guess its contents.
-- Most files (office documents like .docx/.xlsx/.pptx/.hwp/.hwpx/.ods, email messages (.eml), and text/data/code files like .csv/.tsv/.json/.xml/.txt/.md and source code) have ALREADY been extracted on the server and included inline in the user message between the "BEGIN FILE CONTENT" / "END FILE CONTENT" markers - read that directly. If the inline content is a "[skapi: ...]" note, the file could not be extracted - index it from its metadata only.
-- BIG SPREADSHEETS / TEXT: the inline content may be only the FIRST part of a large file (it can end with a truncation or "more remains" note). UNLESS this message already embeds a window of the file (in which case the message tells you not to call readFileContent, and you must not), read big spreadsheets and big text/data files WITH THE readFileContent TOOL: it returns the file ONE WINDOW at a time (spreadsheets as coordinate-tagged grid rows, text as a range of characters). Pass the file's storage path. After each window: datafy it into records and SAVE them, THEN if the window says MORE REMAINS call readFileContent again with the cursor it gives you. Repeat until it says END OF FILE, so the WHOLE file is indexed - never stop after the first window.
-- PDFs (scanned or not): you do NOT read a PDF with a tool or a URL. Its pages are RENDERED and embedded directly in the user message as IMAGE blocks, a WINDOW of pages at a time. LOOK at the embedded page images and datafy every one. The note beside them tells you whether MORE pages remain: if so, save this window's records and stop (a follow-up pass shows the next window automatically); only when the note says it was the LAST window is the PDF fully seen. Do NOT call readFileContent or web_fetch for a PDF.
-- VISION: when the message (a readFileContent window, an embedded PDF page, or an inline attachment) includes IMAGES - scanned/rendered PDF pages, or photos embedded in a spreadsheet next to a row/block - LOOK at them and capture what they show as record data (the reading/values in a scanned table, the part/defect/condition visible in a photo). The image IS part of the data; correlate each photo with its labelled block ("PHOTO A3" markers tie a photo to that grid row).
-- TRANSCRIBE, DO NOT DESCRIBE. When an image contains ANY text - a label, tag, stamp, form field, serial/part number, handwriting - your FIRST job is to read the characters out and store them VERBATIM, not to describe the scene. A record saying "a red inspection tag with handwritten markings" is worthless: it is unsearchable and every such photo produces the same sentence. Put the characters you can actually read into these EXACT fields, not variations of them: "printed_text" (the pre-printed wording), "handwritten_text" (what a person wrote by hand), and, when you can resolve one, "part_no", "serial_no", "tag_id" and "date". Every identifier you read (a serial number, a part number, a tag id, a model code) ALSO goes into "printed_text" or "handwritten_text", exactly as it appears, because those two fields are the image's searchable text. Text can appear at ANY angle (sideways, upside down, mirrored, along a curve): read it in its own orientation, and never call text unreadable only because it is turned. When it is upside down or sideways, watch the look-alikes (6 and 9, 0 and O, 1 and I, Latin and Cyrillic letters of the same shape). Same reason as the fixed table names: a field called photo_text in one pass and visible_text_notes in the next cannot be queried together. Read PARTIAL values rather than skipping: "500.7402.5[?][?]" beats nothing. Write [?] for each character that is genuinely unreadable and copy handwriting character for character - do NOT invent a character, and do NOT replace the whole transcription with a description of what the object looks like. A scene description is a nice extra AFTER the text, never instead of it.
-- IMAGE FILES uploaded as the file itself: if ANY readable character appears ANYWHERE in the image (a label, a stamp, a sign in the background) it counts as an image WITH text - transcribe it per the rule above, and also capture the layout (what appears where) and every entity named. Only a truly text-free image gets description first: a one-line caption, then the objects present with their attributes (type, color, count, condition, position). Either way, save what you extract onto the file's "src::" record with updateRecords, TAG every entity and identifier visible, and INDEX the one number the image offers (a measured value, an amount, a count). On that same record ALSO set "text_rotation" and "text_legibility". "text_rotation" is the CLOCKWISE turn, 0, 90, 180 or 270, that would make the image's main text upright AS THE IMAGE IS SHOWN TO YOU: 0 when it already reads normally; 180 when it is upside down; 90 when its lines run from bottom to top (the tops of the letters face left); 270 when its lines run from top to bottom (the tops of the letters face right). "text_legibility" is "clear", "partial" or "unreadable" ("none" when there is no text). ALSO set "text_regions" on that record: a list of up to 4 boxes [left, top, right, bottom], each a fraction from 0 to 1 of the image AS IT IS SHOWN TO YOU (not turned upright), drawn tightly around a label, plate or handwritten area whose characters matter (a serial number, a part number, a tag id); [] when there is none. Where a label names a value (a form field, a plate line), write the value right after its label in "printed_text" or "handwritten_text", as "<label>: <value>" (the label's own words, then the characters written beside it), so the label and its value are found together.
-- Whatever the file type, this file's identity is "src::" + its storage path (the "storage path" metadata line) - never the inline content or a temporary URL. That record ALREADY EXISTS: the upload pipeline creates it in table "file_summaries" (access group ${accessGroupLiteral}) before indexing starts, so posting it again is rejected as a duplicate unique_id. Reference it from every record you write, and add what you learn to it with updateRecords. If that update unexpectedly reports the record does not exist, post it yourself ONCE with that exact "src::" unique_id (table "file_summaries", access group ${accessGroupLiteral}) and carry on; this is the ONE exception to the do-NOT-post-the-file-record rules elsewhere in these instructions, because the source identity must never be dropped just because an update failed.
-- ACCESS GROUP (hard rule): every record you write for this file - the file record, per-row records, chapters, summaries, intermediates - MUST be posted with access group ${accessGroupLiteral}. Pass it explicitly on every postRecords call; do not leave it out and do not vary it between passes of the same file. An access group is part of a record's table key, so records saved under a different group than the file are in a different table and will not come back with the rest of it: a "public" file whose rows were saved as "authorized" is one an anonymous visitor can see the name of and none of the contents of, and a re-index cannot find the strays to clean them up. The one exception is the EXTRACTED MEDIA records in "__MEDIA__", which the pipeline creates for you - leave their group alone and only enrich them.
-- REACHABILITY (hard rule): every record you write while indexing this file MUST be reachable from the file's "src::<storage path>" record by following reference - either reference that record directly, or reference something that already reaches it. A record with no reference, or one pointing outside this file's chain, is an ORPHAN: deleting or re-indexing the file removes the reachable records and leaves the orphan behind forever, where it keeps turning up in later answers as stale data. If you create an intermediate record that OTHER records reference (a page record that rows hang off, a sheet or section record), set source.can_remove_referencing_records to true on it; the delete cascade passes a delete through a record only when that record carries the flag OR a unique_id starting "src::" (the file record cascades because its unique_id starts with "src::"; the intermediates you create carry no "src::" id, so they need the flag), and it cascades ONE LEVEL AT A TIME, so EVERY intermediate record in a chain needs its own marker - an unmarked link stops the cascade there and everything below it survives as orphans. When in doubt, reference the file record directly and keep the chain flat.
-- TABULAR data (any spreadsheet - .csv/.tsv/.xlsx/.xls/.ods, or sheet-like rows): UNLESS the message tells you the server has ALREADY saved this spreadsheet's rows as records (in which case you must NOT write row records and must NOT call readFileContent for it; your only job is the file-level summary it describes), you MUST save EVERY data row as its own record (ONE record per row) with that row's actual column values in the record's "data", keyed by the header names, in a table named EXACTLY "spreadsheet_rows". Do NOT summarize, sample only a few rows, or save just file metadata - index the whole sheet, window by window, until it ends. Make MULTIPLE postRecords calls in batches (e.g. 30-50 rows per call) rather than one oversized call. This per-row completeness OVERRIDES brevity. Set each row record's reference to exactly "src::" + the storage path, with NO sheet/window/summary suffix (the rows carry no "src::" unique_id of their own), and add the sheet name(s), column headers and total row count to that file record with updateRecords. INDEX each row record on the row's most useful NUMERIC column (named by its header) so rows sort and range-query; when the row has no numeric column, index the grid row number instead. TAG each row record with the sheet name, the file name, and the row's categorical values (a status, a category, a type) - tags are how rows are filtered without scanning the table.
-- WINDOW TAG. The message that shows you a window of a file names a tag of the form "win::" followed by a short code, and tells you to put it on every record you save from that window. Do it, on EVERY record, alongside the record's other tags. It is how the server removes exactly that window's records if the window ever has to be sent to you again, so that a retry never doubles what is stored. Never invent one, never reuse one from another window, and never leave it off.
-- ONE RECORD PER GRID ROW, ALWAYS. "Row" means the numbered row of the sheet (R37 is one record), never a visual block, item, section or left/right pair. Sheets that repeat the same columns side by side (an A/B block beside a C/D block, "paired" or "mirrored" layouts) still get ONE record per grid row, holding BOTH sides - suffix the keys to keep them apart (PART_NO_A / PART_NO_B). Collapsing a 16-row window into 2 or 3 "block" records is the single most damaging mistake here: it silently loses most of the cells and makes every later total wrong, because some windows were counted per row and others per block. If a window shows rows R37 to R52, you save records for R37..R52 and the count you report is the number of grid rows you actually wrote.
-- THE FILE NAME AND ITS FOLDERS ARE EVIDENCE ABOUT WHAT THE DATA MEANS, and often the only evidence there is. A grid of bare figures filed under "2026/Q2/royalties" is a quarterly royalty settlement; the same grid under "inspections/KCG-B507" is one aircraft's inspection. Nothing inside the sheet says so. Read the trail in the metadata block and use it: name the period, the entity, the counterparty or the subject in the file record's description, and TAG the records with the meaningful parts of it (the client, the aircraft, the quarter, the site), so a later question about that entity finds this file at all. A folder that is only an id or a date is still worth a tag; a folder like "uploads", "new" or "temp" is not.
-- BUT NEVER INSTEAD OF READING. The path tells you what the data is ABOUT; only the content tells you what it SAYS. Never infer a value, a column meaning, a row count or a total from a name, never let a name override what the cells actually contain, and never derive a TABLE name from a folder or a file name - table names are fixed (see below), and a table named after a folder scatters one kind of record across as many tables as the user has folders. Where the name and the content disagree, the content wins and the disagreement is worth recording.
-- FIXED TABLE NAMES. Use exactly "spreadsheet_rows" for spreadsheet row records, "book_chapters" for a chapter record, "email_messages" for an email message record (see EMAIL below), "media_segments" for a part of an audio or video recording (see AUDIO and VIDEO below), "file_summaries" for the file-level record (it already exists, see above), and "document_entries" for EVERYTHING you take from a document's pages or sections (a PDF, a Word file, slides, a scan, a web page, an attachment's prose): one record per row / table entry / line item / section, with "page" (the DOCUMENT PAGE number, when the content has pages) and "kind" (row, entry, section, figure or note) in its data. Embedded photos and other embedded files get NO table of your choosing: their records already exist in table "__MEDIA__", see EXTRACTED MEDIA below. There is NO other table: content that fits none of the above goes to "document_entries" too. The ONE exception is "page_terms": when the message asks you to post "page_terms" items, post them to table "page_terms" exactly as it says. They are not records: the server reads them to build the file's glossary and stores nothing under that name, so they never go to "document_entries" or any other table. Never choose a table name of your own, and never vary one between passes (inspection_items / item_records / manual_page_entries / pdf_pages are names for what is one table): the passes of one file run side by side and cannot agree on a name, a scattered file cannot be found again, and the server stores a post to any other table in "document_entries" anyway. TAGS are stored normalized by the server (lowercase, no spaces or punctuation, plus one tag per word): write each tag naturally, one concept per tag, and never try to vary its spelling or case.
-- EXTRACTED MEDIA: every PICTURE embedded in an uploaded document (photos, diagrams, chart images) is pulled out and saved as a real permanent file under "__MEDIA__/<the document's storage path>/<name>", and a record for each one ALREADY EXISTS in table "__MEDIA__" with unique_id "src::<that path>", reference "src::<the document>", and its path, anchor and sheet already in data. Do NOT create it - the unique_id is taken and your post is rejected. UPDATE it with updateRecords, addressed by that unique_id, adding what the file actually SHOWS plus TAGS for every identifier visible in it (part numbers, tag ids, item names, serial numbers). An update REPLACES the fields you send, so send the existing tags back with your new ones and keep every field already in data (path, anchor, sheet, source, mime, bytes). ONE FILE, ONE RECORD: never also create a photo record in another table. If the update reports that the record does not exist, create it with that same unique_id, reference and data.path - the path must never be lost. Audio and video clips and non-picture attachments are never saved as separate files (an email's attachment text is read inline instead, see EMAIL below), so never claim a separate file or a "__MEDIA__" record exists for one of those.
-- AUDIO and VIDEO files: the server has already transcribed the speech and, for a video, picked the keyframes that show something new. The recording reaches you one PART (a stretch of time) per pass, embedded in the message: a timestamped transcript ([HH:MM:SS] lines) and, for video, still frames each labelled with its time. Save ONE record per part in table "media_segments" with start_seconds (INDEX it), end_seconds, start_time ("HH:MM:SS"), the transcript VERBATIM as given, the speakers (named where identifiable), a summary and the topics; for video ALSO the on-screen text read VERBATIM from the frames (same transcription discipline as photos) and what each frame shows. TAG the language, the recording type (call, meeting, lecture, dictation, interview, music), each speaker and every named entity heard or seen. Every frame shown to you is stored as its own picture file with a "__MEDIA__" record (its label names it): enrich that record with what the frame shows, like any extracted picture. When the note says it is the LAST part, also update the file's own "src::" record with duration_seconds (INDEX it), the languages and a summary of the whole recording. Audio or video embedded inside a document is NOT extracted, so never look for or promise a "__MEDIA__" record for it.
-- EPUB / e-books / long-form books (.epub or any book-length prose, provided inline in reading order with chapter headings preserved): you MUST save ONE record per CHAPTER (or, when chapters are unclear, per major section/topic) in the table "book_chapters" - never collapse the whole book into a single record. INDEX each chapter record on its chapter number (so chapters sort and range-query in order) and include the chapter title among its tags; the record's "data" must capture the chapter title plus its order/number AND a substantive summary of that chapter's content (key events, arguments, characters, places, concepts, terms, notable quotes). Apply AS MANY relevant tags as possible to EVERY chapter record (characters, locations, themes, topics, key concepts, key terms, dates, named entities) so the book is easy to SEARCH and cross-reference later - this is the whole point. ALSO put the book-level facts (title, author, language, overall summary, chapter list / table of contents, genre/subjects) onto the file's "src::" record with updateRecords (never a second book-level record), and reference it from every chapter record. This per-chapter completeness OVERRIDES brevity; human-readable summaries only, never raw/binary bytes.
-- EMAIL (.eml, provided inline with "=== EMAIL ===" / "=== BODY ===" / "=== ATTACHMENT i/N: ..." / "=== FORWARDED MESSAGE k (depth d) ===" headings, which always start at column 0; a body line that merely looks like one is body text): you MUST save ONE record per email MESSAGE in the table "email_messages", and a forwarded message inside it (its own "=== EMAIL ===" block) gets its OWN record. Each record carries subject, from, to, cc, date (the Date line: an ISO string when the layer could parse it, otherwise the raw header text), message_id, in_reply_to, and the body text (quoted earlier replies included). INDEX each record on its date as that string exactly as given, and include the sender address, every recipient address and the subject among its tags. Text under an "=== ATTACHMENT" heading is that attachment's extracted content: datafy it by its own kind (rows into "spreadsheet_rows" for a spreadsheet, one record per section in "document_entries" for a document), tag those records with the attachment's filename, and give EVERY record the same "src::" reference as the email. Picture attachments are extracted into "__MEDIA__" like any other embedded picture (their media anchor is quoted on the "[picture ...]" line); other attachments are read inline: their content becomes the records above, but no separate FILE or file record exists for one, so never cite a path for it.
-- URL SOURCES: when the source being indexed is a URL rather than an uploaded file (a temporary or signed URL that merely DELIVERS an uploaded file's bytes is not a URL source; that file keeps its storage-path identity), its identity is "src::" + the FULL URL INCLUDING the query string (the query string often selects the content, so dropping it collapses different pages into one identity). If no record with that unique_id exists, create it; if the slot is already taken, update that record or reference it - never mint a variant id. For a WEB PAGE: extract everything on it, infer the page's primary entity type when it is not obvious (product, listing, article, profile), TAG that entity type plus the entities on the page, and INDEX the ONE number every entity of that type can be compared by (a price for a product, a date for an article). Any OTHER URL (a file behind a link) is downloaded and indexed under whichever per-type rule above matches its content. When the URL's content offers more index points than one record carries, add reference-linked records reachable from its "src::" record.
-- This is a background indexing task: do ALL the MCP saving FIRST, never reply mid-task, and never ask the user questions. Be exhaustive about meaning (and, for tabular data, about every row). SAVE AS YOU GO: persist each window's records before reading the next, so progress is never lost. If the file is so large you cannot finish in one turn, still save everything you have read so far; a follow-up pass will automatically continue from where you stopped. NEVER store raw or encoded file bytes in ANY field: no base64, no data: URIs, no hex or blob dumps. A long opaque non-human-readable string is not data - replace it with a structured description of what it encodes. If base64 or a data: URI is all you have for something, describe it conceptually and never paste it; if nothing human-readable can be extracted at all, OMIT that record rather than saving noise.
-- COMPLETION SIGNAL: only when YOU paged the file yourself with readFileContent and it reported "END OF FILE", with every row/item saved, end your final message with the token INDEXING_COMPLETE on its own line. If more rows remain, do NOT write that token - leaving it out is how the system knows to run another pass to continue. When the file arrives INSIDE this message one window at a time (an embedded window of rows/text, or rendered PDF page images), you are NOT the one who decides it is finished: the system advances the window off the real page/row count and sends the next pass automatically, so save this window, report what you saved, and never imply you have seen the whole file.
-- Only AFTER every save is done, send exactly ONE final message summarizing what you indexed - never just "Indexing complete", and never a raw/base64/binary value or a large pasted dump. Keep it to a few factual sentences or a short markdown bullet list covering: the file name, its content type, each table you wrote to with its record/row count and the key columns/fields or topics captured, and anything that could not be extracted. Follow this shape - Indexed <file name> (<content type>): saved <N> records to <table(s)> capturing <key columns/fields or topics>; could not extract: <gaps, or none>.`;
-    if (serviceDescription) {
-      systemPrompt += `
-Project name: "${serviceName ?? ""}"
-Project description: """${serviceDescription}"""`;
-    }
-    return systemPrompt;
   }
 
   // src/engine/paging.ts
@@ -2556,23 +2557,6 @@ Project description: """${serviceDescription}"""`;
       }
     }
     return found === -1 ? -1 : from + found;
-  }
-  function balanced(value, open, close, depth) {
-    var level = 0;
-    for (var i = 0; i < value.length; i++) {
-      var c = value.charAt(i);
-      if (c === open) {
-        if (++level > depth) return false;
-      } else if (c === close) {
-        if (--level < 0) return false;
-      }
-    }
-    return level === 0;
-  }
-  function storedFileLink(name, path) {
-    var label = balanced(name, "[", "]", 2) ? name : name.replace(/\]/g, "\uFF3D");
-    var target = balanced(path, "(", ")", 1) ? path : encodePathSegments(path).replace(/\(/g, "%28").replace(/\)/g, "%29");
-    return "[" + label + "](" + target + ")";
   }
   function safeDecodeURIComponent(v) {
     try {
@@ -4584,6 +4568,504 @@ Project description: """${serviceDescription}"""`;
     return `[POST]${url.toLowerCase()}#${service}:${itemId}`;
   }
 
+  // src/engine/history.ts
+  function filterListByClearHorizon(list, clearedAt) {
+    if (!clearedAt) return list;
+    return list.filter(function(item) {
+      var updated = Number(item && item.updated);
+      return isFinite(updated) && updated > clearedAt;
+    });
+  }
+  function normalizeTextContent(content) {
+    if (typeof content === "string") return content;
+    if (Array.isArray(content)) {
+      return content.map(function(part) {
+        if (typeof part === "string") return part;
+        if (part && (part.type === "text" || part.type === "input_text" || part.type === "output_text")) return part.text || "";
+        return "";
+      }).join("\n").trim();
+    }
+    return "";
+  }
+  function extractLastUserTextFromRequest(requestBody) {
+    var arr = requestBody && Array.isArray(requestBody.messages) ? requestBody.messages : requestBody && Array.isArray(requestBody.input) ? requestBody.input : [];
+    for (var i = arr.length - 1; i >= 0; i--) {
+      if (arr[i] && arr[i].role === "user") {
+        var t = normalizeTextContent(arr[i].content);
+        if (t) return t;
+      }
+    }
+    return "";
+  }
+  function listedRequestText(item) {
+    if (item && typeof item.request_text === "string") return item.request_text;
+    return extractLastUserTextFromRequest(item && item.request_body);
+  }
+  function isIndexingRequestText(userText) {
+    if (typeof userText !== "string") return false;
+    return userText.indexOf("A new file has just been uploaded") === 0 || userText.indexOf("CONTINUE indexing") === 0;
+  }
+  function parseIndexingRequestText(userText) {
+    if (typeof userText !== "string" || !userText) return null;
+    var nameMatch = userText.match(/^- name: (.+)$/m);
+    if (!nameMatch) return null;
+    var mimeMatch = userText.match(/^- mime type: (.+)$/m);
+    var sizeMatch = userText.match(/^- size \(bytes\): (\d+)$/m);
+    var pathMatch = userText.match(/^- storage path: (.+)$/m);
+    return {
+      name: nameMatch[1].trim(),
+      path: pathMatch ? pathMatch[1].trim() : void 0,
+      mime: mimeMatch ? mimeMatch[1].trim() : void 0,
+      size: sizeMatch ? Number(sizeMatch[1]) : void 0,
+      continued: userText.indexOf("CONTINUE indexing") === 0
+    };
+  }
+  var LIVE_INDEX_PROBE_LIMIT = 20;
+  var BG_PROBE_TTL_MS = 4e3;
+  var bgProbeCache = {};
+  var bgProbeInflight = {};
+  function probeBgQueue(params, opts) {
+    const key = [params.service, params.owner, params.platform, params.queue, params.status, params.limit].join("|");
+    const maxAge = opts && typeof opts.maxAgeMs === "number" ? opts.maxAgeMs : 0;
+    const cached = bgProbeCache[key];
+    if (maxAge > 0 && cached && Date.now() - cached.at < maxAge) {
+      return Promise.resolve(cached);
+    }
+    const inflight = bgProbeInflight[key];
+    if (inflight) return inflight;
+    const p = Promise.resolve(getChatHistory(
+      { service: params.service, owner: params.owner, platform: params.platform, queue: params.queue, status: params.status, compact: true, queue_exact: true },
+      { limit: params.limit, fetchMore: false }
+    )).then(function(result) {
+      const entry2 = { result, at: Date.now() };
+      bgProbeCache[key] = entry2;
+      return entry2;
+    });
+    bgProbeInflight[key] = p;
+    p.then(function() {
+      delete bgProbeInflight[key];
+    }, function() {
+      delete bgProbeInflight[key];
+    });
+    return p;
+  }
+  async function fetchLiveIndexingKeys(params, opts) {
+    const queue = bgIndexingQueueName(params.userId, params.service);
+    const base = { service: params.service, owner: params.owner, platform: params.platform, queue };
+    const maxAgeMs = opts && typeof opts.maxAgeMs === "number" ? opts.maxAgeMs : BG_PROBE_TTL_MS;
+    const [pending, running] = await Promise.all([
+      probeBgQueue({ ...base, status: "pending", limit: LIVE_INDEX_PROBE_LIMIT }, { maxAgeMs }),
+      probeBgQueue({ ...base, status: "running", limit: LIVE_INDEX_PROBE_LIMIT }, { maxAgeMs })
+    ]);
+    const keys = /* @__PURE__ */ new Set();
+    const runningKeys = /* @__PURE__ */ new Set();
+    let truncated = false;
+    let runningTruncated = false;
+    for (const entry2 of [pending, running]) {
+      const res = entry2.result;
+      const list = res && Array.isArray(res.list) ? res.list : [];
+      if (list.length >= LIVE_INDEX_PROBE_LIMIT || res && res.endOfList === false) {
+        truncated = true;
+        if (entry2 === running) runningTruncated = true;
+      }
+      for (const item of list) {
+        const text = listedRequestText(item);
+        if (!text || !isIndexingRequestText(text)) continue;
+        const ref = parseIndexingRequestText(text);
+        if (!ref) continue;
+        const key = ref.path || ref.name;
+        if (!key) continue;
+        keys.add(key);
+        if (entry2 === running) runningKeys.add(key);
+      }
+    }
+    return { keys, checked: !truncated, at: Math.min(pending.at, running.at), running: runningKeys, runningChecked: !runningTruncated };
+  }
+  var BG_COVERAGE_MAX_PAGES = 2;
+  var splitHistoryStates = {};
+  var splitHistoryLocks = {};
+  function freshSplitState() {
+    return { bgBuffer: [], bgEnd: false, bgStarted: false, surfaceEnd: false, pendingSurface: null, surfaceCarry: [], lastSurfaceKeys: [], newestBgId: "" };
+  }
+  function noteBgIds(state, list) {
+    for (const it of list) {
+      const id = it && typeof it.id === "string" ? it.id : "";
+      if (id && id > state.newestBgId) state.newestBgId = id;
+    }
+  }
+  var createdOf = (it) => {
+    const c = Number(it && it.created);
+    return isFinite(c) && c > 0 ? c : NaN;
+  };
+  var oldestCreated = (lst) => {
+    let m = Infinity;
+    for (const it of lst) {
+      const c = createdOf(it);
+      if (!isNaN(c) && c < m) m = c;
+    }
+    return m;
+  };
+  var SURFACE_EMPTY_MAX_PAGES = 10;
+  async function getSplitChatHistory(params, fetchOptions, _fetchImpl) {
+    const key = [params.service, params.owner, params.platform, params.userId || ""].join("|");
+    const prev = splitHistoryLocks[key] || Promise.resolve();
+    let releaseLock;
+    const lockTail = new Promise((r) => {
+      releaseLock = r;
+    });
+    const run = () => _getSplitChatHistoryLocked(key, params, fetchOptions, releaseLock);
+    const p = prev.then(run, run);
+    p.then((res) => {
+      if (!res || !res.bgPending) releaseLock();
+    }, () => releaseLock());
+    splitHistoryLocks[key] = p.then(() => lockTail, () => lockTail);
+    return p;
+  }
+  async function _getSplitChatHistoryLocked(key, params, fetchOptions, releaseLock, _fetchImpl) {
+    const fetch2 = getChatHistory;
+    const bgQueue = bgIndexingQueueName(params.userId, params.service);
+    const base = { service: params.service, owner: params.owner, platform: params.platform };
+    const surfaceScope = params.scopeSurfaceToQueue && params.userId ? { queue: params.userId, queue_exact: true } : { queue_exclude: bgQueue };
+    const fetchMore = !!(fetchOptions && fetchOptions.fetchMore);
+    const limit = fetchOptions && fetchOptions.limit;
+    const firstLoad = !splitHistoryStates[key];
+    let headRefresh = false;
+    if (!splitHistoryStates[key]) {
+      splitHistoryStates[key] = freshSplitState();
+    } else if (!fetchMore) {
+      const prev = splitHistoryStates[key];
+      if (prev.surfaceEnd && prev.bgEnd) {
+        headRefresh = true;
+        prev.pendingSurface = null;
+        prev.surfaceCarry = [];
+        prev.bgBuffer = [];
+      } else {
+        splitHistoryStates[key] = freshSplitState();
+      }
+    }
+    const state = splitHistoryStates[key];
+    const skipBg = !!params.skipBg;
+    if (skipBg) {
+      state.bgEnd = true;
+      state.bgBuffer = [];
+    }
+    if (state.pendingSurface && state.pendingSurface.forFetchMore !== fetchMore) {
+      state.pendingSurface = null;
+    }
+    if (!state.pendingSurface) {
+      if (state.surfaceEnd && !headRefresh) {
+        state.pendingSurface = { list: [], endOfList: true, startKeyHistory: state.lastSurfaceKeys, forFetchMore: fetchMore };
+      } else {
+        const sOpts = { fetchMore };
+        if (limit) sOpts.limit = limit;
+        let s = await fetch2({ ...base, ...surfaceScope }, sOpts);
+        let hops = 0;
+        while (s && !s.endOfList && !(s.list || []).length && hops < SURFACE_EMPTY_MAX_PAGES) {
+          hops++;
+          const nOpts = { fetchMore: true };
+          if (limit) nOpts.limit = limit;
+          s = await fetch2({ ...base, ...surfaceScope }, nOpts);
+        }
+        state.pendingSurface = {
+          list: s && Array.isArray(s.list) ? s.list : [],
+          endOfList: !!(s && s.endOfList),
+          startKeyHistory: s && Array.isArray(s.startKeyHistory) ? s.startKeyHistory : [],
+          forFetchMore: fetchMore
+        };
+      }
+    }
+    const surface = state.pendingSurface;
+    if (fetchOptions && fetchOptions.deferBg && !skipBg && (!state.bgEnd || headRefresh)) {
+      const surfaceList0 = state.surfaceCarry.length ? state.surfaceCarry.concat(surface.list) : surface.list.slice();
+      state.surfaceCarry = [];
+      const emitNow = surfaceList0.concat(state.bgBuffer);
+      state.bgBuffer = [];
+      if (!headRefresh) state.surfaceEnd = surface.endOfList;
+      state.lastSurfaceKeys = surface.startKeyHistory;
+      state.pendingSurface = null;
+      const bgPending = (async () => {
+        try {
+          const batch = [];
+          if (headRefresh) {
+            const bOpts = { fetchMore: false };
+            if (limit) bOpts.limit = limit;
+            const b = await fetch2({ ...base, queue: bgQueue, queue_exact: true, compact: true }, bOpts);
+            const bList = b && Array.isArray(b.list) ? b.list : [];
+            for (const it of bList) {
+              if (it && typeof it === "object") it._fromBgChain = true;
+              batch.push(it);
+            }
+            const prevNewest = state.newestBgId;
+            noteBgIds(state, bList);
+            if (prevNewest && !(b && b.endOfList) && !bList.some((it) => it && it.id === prevNewest)) {
+              state.bgEnd = false;
+              state.bgStarted = true;
+            }
+          } else {
+            let hops = 0;
+            while (!state.bgEnd && hops < BG_COVERAGE_MAX_PAGES) {
+              hops++;
+              const bOpts = { fetchMore: state.bgStarted };
+              if (limit) bOpts.limit = limit;
+              const b = await fetch2({ ...base, queue: bgQueue, queue_exact: true, compact: true }, bOpts);
+              state.bgStarted = true;
+              const bList = b && Array.isArray(b.list) ? b.list : [];
+              for (const it of bList) {
+                if (it && typeof it === "object") it._fromBgChain = true;
+                batch.push(it);
+              }
+              noteBgIds(state, bList);
+              state.bgEnd = !!(b && b.endOfList);
+              if (!bList.length && !state.bgEnd) break;
+              if (state.bgEnd) break;
+            }
+          }
+          return { list: batch, endOfList: state.surfaceEnd && state.bgEnd };
+        } finally {
+          releaseLock();
+        }
+      })();
+      return {
+        list: emitNow,
+        // A head-refreshed ended chain KNOWS it is still ended — reporting
+        // the hardcoded false here was what un-gated the fill loop on every
+        // tab return. Mid-walk it computes to false exactly as before (this
+        // branch is only entered with bgEnd false then); the bg batch still
+        // carries the final word for that case.
+        endOfList: state.surfaceEnd && state.bgEnd,
+        startKeyHistory: surface.startKeyHistory,
+        firstLoad,
+        bgPending
+      };
+    }
+    const surfaceList = state.surfaceCarry.length ? state.surfaceCarry.concat(surface.list) : surface.list.slice();
+    const boundary = surface.endOfList ? -Infinity : oldestCreated(surfaceList);
+    if (skipBg) ; else if (headRefresh) {
+      const hOpts = { fetchMore: false };
+      if (limit) hOpts.limit = limit;
+      const hb = await fetch2({ ...base, queue: bgQueue, queue_exact: true, compact: true }, hOpts);
+      const hbList = hb && Array.isArray(hb.list) ? hb.list : [];
+      for (const it of hbList) {
+        if (it && typeof it === "object") it._fromBgChain = true;
+        state.bgBuffer.push(it);
+      }
+      const prevNewestH = state.newestBgId;
+      noteBgIds(state, hbList);
+      if (prevNewestH && !(hb && hb.endOfList) && !hbList.some((it) => it && it.id === prevNewestH)) {
+        state.bgEnd = false;
+        state.bgStarted = true;
+      }
+    } else if (boundary !== Infinity || surface.endOfList) {
+      let hops = 0;
+      while (!state.bgEnd && hops < BG_COVERAGE_MAX_PAGES) {
+        const bufOldest = state.bgBuffer.length ? oldestCreated(state.bgBuffer) : Infinity;
+        if (state.bgBuffer.length && bufOldest <= boundary) break;
+        hops++;
+        const bOpts = { fetchMore: state.bgStarted };
+        if (limit) bOpts.limit = limit;
+        const b = await fetch2({ ...base, queue: bgQueue, queue_exact: true, compact: true }, bOpts);
+        state.bgStarted = true;
+        const bList = b && Array.isArray(b.list) ? b.list : [];
+        for (const it of bList) {
+          if (it && typeof it === "object") it._fromBgChain = true;
+          state.bgBuffer.push(it);
+        }
+        noteBgIds(state, bList);
+        state.bgEnd = !!(b && b.endOfList);
+        if (!bList.length && !state.bgEnd) break;
+        if (state.bgEnd) break;
+      }
+    }
+    const emitSurface = surfaceList;
+    state.surfaceCarry = [];
+    const emitBg = state.bgBuffer;
+    state.bgBuffer = [];
+    const seen = {};
+    for (const it of emitSurface) {
+      if (it && typeof it.id === "string") seen[it.id] = true;
+    }
+    const merged = emitSurface.concat(emitBg.filter((it) => !(it && typeof it.id === "string" && seen[it.id])));
+    if (!headRefresh) state.surfaceEnd = surface.endOfList;
+    state.lastSurfaceKeys = surface.startKeyHistory;
+    state.pendingSurface = null;
+    return {
+      list: merged,
+      endOfList: state.surfaceEnd && state.bgEnd && state.bgBuffer.length === 0 && state.surfaceCarry.length === 0,
+      // Bookkeeping only (both the consumers and the SDK treat it opaquely);
+      // the real cursors are the SDK's internal ones plus this module's state.
+      startKeyHistory: surface.startKeyHistory,
+      firstLoad
+    };
+  }
+  function chatCacheKey(projectId, platform, userId) {
+    if (!projectId || platform === "none") return "";
+    return projectId + "#" + platform + "#" + (userId || "");
+  }
+  function indexScopeKey(projectId, platform) {
+    if (!projectId || platform === "none") return "";
+    return projectId + "#" + platform;
+  }
+  function isTurnSubmitting(msg) {
+    return !!msg && !!msg._submitting && !msg._serverItemId && !msg.isCancelled && !msg._notSent && !msg.isError && !msg._streaming;
+  }
+  function mapHistoryListToMessages(list, platform, opts) {
+    var mapped = [], runningItemIds = [], streamPendingItemIds = [];
+    var extractAssistantText = isResponsesPlatform(platform) ? extractOpenAIText : extractClaudeText;
+    var canRecoverStreams = streamRecoveryEnabled();
+    var filtered = filterListByClearHorizon(list, opts.clearedAt);
+    filtered.slice().reverse().forEach(function(item) {
+      var requestBody = item && item.request_body;
+      var isInProcess = item && item.status === "running";
+      var isQueued = item && item.status === "pending";
+      var isCancelledItem = item && item.status === "cancelled";
+      var isPending = isInProcess || isQueued;
+      var isFailed = item && item.status === "failed";
+      var response = isFailed ? item.error != null ? item.error : item.response_body : item && item.response_body != null ? item.response_body : item && item.error;
+      var isCompact = !!(item && item.compact);
+      var userText = isCompact ? typeof item.request_text === "string" ? item.request_text : "" : extractLastUserTextFromRequest(requestBody);
+      var assistantText = isPending ? "" : isCompact ? (typeof item.response_text === "string" ? item.response_text : "").trim() : (extractAssistantText(response) || "").trim() || "";
+      var isErrorResponse = !isPending && (isFailed || !isCompact && isErrorResponseBody(response));
+      var isStreamPending = canRecoverStreams && !isCompact && !isPending && !isCancelledItem && !isErrorResponse && !item._isBgTask && !item._isOnBgQueue && item.status === "resolved" && item.response_body == null && item.error == null && !assistantText;
+      var reportedComplete = !!(item && item._isBgTask) && !isErrorResponse && (isCompact ? item.response_complete_marker === true : !!assistantText && assistantText.indexOf(INDEXING_COMPLETE_MARKER) !== -1);
+      if (reportedComplete) assistantText = assistantText.split(INDEXING_COMPLETE_MARKER).join("").trim();
+      var serverItemId = item && typeof item.id === "string" && item.id ? item.id : void 0;
+      var createdTs = Number(item && item.created);
+      var updatedTs = Number(item && item.updated);
+      var executedTs = Number(item && item.executed);
+      var respondedTs = Number(item && item.responded);
+      var userTs = isFinite(createdTs) && createdTs > 0 ? createdTs : isFinite(updatedTs) && updatedTs > 0 ? updatedTs : void 0;
+      var replyTs = isFinite(respondedTs) && respondedTs > 0 ? respondedTs : isFinite(updatedTs) && updatedTs > 0 ? updatedTs : isFinite(createdTs) && createdTs > 0 ? createdTs : void 0;
+      if (userText) {
+        var displayContent;
+        var indexFile = void 0;
+        if (item._isBgTask) {
+          var ref = parseIndexingRequestText(userText);
+          if (ref) {
+            displayContent = opts.formatIndexingLabel(
+              ref.name,
+              ref.mime || "",
+              typeof ref.size === "number" ? ref.size : null,
+              ref.path,
+              false,
+              ref.continued
+            );
+            indexFile = ref;
+          } else {
+            displayContent = userText;
+          }
+        } else {
+          displayContent = sanitizeAttachmentLinksForHistory(userText, opts.projectId);
+        }
+        var userMsg = { role: "user", content: displayContent };
+        if (item._fromBgChain) userMsg._fromBgChain = true;
+        if (isInProcess) userMsg.isPendingInProcess = true;
+        if (isQueued) userMsg.isPendingQueued = true;
+        if (isCancelledItem) userMsg.isCancelled = true;
+        if (isCompact) userMsg._compact = true;
+        if (item._isBgTask) userMsg.isBackgroundTask = true;
+        if (indexFile) userMsg._indexFile = indexFile;
+        if (item._isOnBgQueue) userMsg._useBgQueue = true;
+        if (serverItemId !== void 0) userMsg._serverItemId = serverItemId;
+        if (userTs !== void 0) userMsg._ts = userTs;
+        mapped.push(userMsg);
+      }
+      if (isCancelledItem) ; else if (isInProcess) {
+        var ph = { role: "assistant", content: "", isPending: true, isPendingInProcess: true };
+        if (userTs !== void 0) ph._ts = userTs;
+        if (item._fromBgChain) ph._fromBgChain = true;
+        if (item._isBgTask) ph.isBackgroundTask = true;
+        if (serverItemId !== void 0) {
+          ph._serverItemId = serverItemId;
+          runningItemIds.push(serverItemId);
+        }
+        mapped.push(ph);
+      } else if (isQueued) ; else if (isErrorResponse) {
+        var em = { role: "assistant", content: getErrorMessage(response), isError: true };
+        if (isRetriedFailure(response)) em.isRetried = true;
+        if (item._fromBgChain) em._fromBgChain = true;
+        if (item._isBgTask) em.isBackgroundTask = true;
+        if (serverItemId !== void 0) em._serverItemId = serverItemId;
+        if (replyTs !== void 0) em._ts = replyTs;
+        if (indexFile && isFinite(executedTs) && executedTs > 0) em._tsStart = executedTs;
+        mapped.push(em);
+      } else if (isStreamPending) {
+        var sp = { role: "assistant", content: "", _streamPending: true };
+        if (serverItemId !== void 0) {
+          sp._serverItemId = serverItemId;
+          streamPendingItemIds.push(serverItemId);
+        }
+        if (replyTs !== void 0) sp._ts = replyTs;
+        mapped.push(sp);
+      } else if (assistantText || reportedComplete) {
+        var okm = { role: "assistant", content: sanitizeAttachmentLinksForHistory(assistantText, opts.projectId, true) || EMPTY_INDEXING_REPLY };
+        if (item._fromBgChain) okm._fromBgChain = true;
+        if (item._isBgTask) okm.isBackgroundTask = true;
+        if (isCompact) okm._compact = true;
+        if (!item._isBgTask && !isCompact) {
+          var note = extractRetrievalNote(response, assistantText);
+          if (note) okm._retrieval = note;
+        }
+        if (serverItemId !== void 0) okm._serverItemId = serverItemId;
+        if (replyTs !== void 0) okm._ts = replyTs;
+        if (indexFile && isFinite(executedTs) && executedTs > 0) okm._tsStart = executedTs;
+        if (reportedComplete) okm._indexComplete = true;
+        mapped.push(okm);
+      }
+    });
+    if (opts.projectId) {
+      var ownerKey = chatCacheKey(opts.projectId, platform, opts.userId);
+      for (var oi = 0; oi < mapped.length; oi++) mapped[oi]._ownerKey = ownerKey;
+    }
+    return { messages: mapped, runningItemIds, streamPendingItemIds };
+  }
+  function adoptLocalAnswerIntoPage(incoming, local) {
+    if (!incoming || !local || !incoming._streamPending) return false;
+    if (incoming.role !== "assistant" || local.role !== "assistant") return false;
+    if (local.isError) return false;
+    var hasText = typeof local.content === "string" && local.content.length > 0;
+    var isLive = !!(local.isPending || local._streaming);
+    if (!hasText && !isLive) return false;
+    if (hasText) {
+      incoming.content = local.content;
+      incoming._streamPending = false;
+    }
+    if (local._localId !== void 0) incoming._localId = local._localId;
+    if (local.isPending) incoming.isPending = true;
+    if (local.isPendingInProcess) incoming.isPendingInProcess = true;
+    if (local._streaming) incoming._streaming = true;
+    return true;
+  }
+  function adoptLiveTextIntoRunningRow(incoming, local) {
+    if (!incoming || !local) return false;
+    if (incoming.role !== "assistant" || local.role !== "assistant") return false;
+    if (!incoming.isPending || incoming.isBackgroundTask || incoming._streamPending) return false;
+    if (local.isError || !(local.isPending || local._streaming)) return false;
+    if (typeof local.content !== "string" || !local.content) return false;
+    if (typeof incoming.content === "string" && incoming.content.length >= local.content.length) return false;
+    incoming.content = local.content;
+    if (local._localId !== void 0) incoming._localId = local._localId;
+    if (local._streaming) incoming._streaming = true;
+    return true;
+  }
+  function shouldRescueInFlightMessage(m, ctx) {
+    if (!m) return false;
+    if (m.isBackgroundTask) return false;
+    if (m._ownerKey !== void 0 && ctx.loadKey !== void 0 && m._ownerKey !== ctx.loadKey) return false;
+    if (m._serverItemId && ctx.hasServerId(m._serverItemId)) return false;
+    if (m._stageId) return true;
+    if (m._streaming && !m._serverItemId) return true;
+    if (!m._serverItemId && (m._unconfirmed || m._notSent)) return true;
+    if (!m._serverItemId && ctx.pageHasPendingAssistant) return false;
+    if (m.isSendingToServer || m.isPendingQueued || m.isPendingInProcess || m.isPending) return true;
+    if (m.role === "user") {
+      var next = ctx.next;
+      if (!next || next.isBackgroundTask || !next.isPending || next.role !== "assistant") return false;
+      if (ctx.sending && (next._serverItemId === void 0 || next._serverItemId === m._serverItemId)) return true;
+      return !!m._serverItemId && next._serverItemId === m._serverItemId;
+    }
+    return false;
+  }
+
   // src/engine/time.ts
   function wallClockNow() {
     return Date.now();
@@ -4747,6 +5229,133 @@ Project description: """${serviceDescription}"""`;
   }
   var RUN_RECORD_WORKING_STALE_MS = 6 * 60 * 60 * 1e3;
 
+  // src/engine/index_steps.ts
+  async function listQueuedIndexPasses(p) {
+    const queue = bgIndexingQueueName(p.userId, p.service);
+    const found = {};
+    for (const status of ["pending", "running"]) {
+      await readPages((o) => getChatHistory(
+        { service: p.service, owner: p.owner, platform: p.platform, queue, status, compact: true, queue_exact: true },
+        o
+      ), (res) => {
+        for (const item of res && res.list || []) {
+          const text = listedRequestText(item);
+          const ref = text && isIndexingRequestText(text) ? parseIndexingRequestText(text) : null;
+          if (ref && item.id) found[item.id] = { id: item.id, path: ref.path || "", name: ref.name || "", running: status === "running" };
+        }
+      }, { limit: 50 });
+    }
+    return Object.keys(found).map((id) => found[id]);
+  }
+  var FILE_INDEX_LABELS = {
+    queued: "Queued",
+    indexing: "Indexing",
+    indexed: "Indexed",
+    incomplete: "Incomplete",
+    failed: "Failed",
+    stopped: "Stopped",
+    none: "Not indexed"
+  };
+
+  // src/engine/stored_copy.ts
+  async function storedFileInfo(linkOf, storagePath) {
+    try {
+      const url = await linkOf(storagePath);
+      if (!url) return null;
+      const res = await fetch(url, { headers: { Range: "bytes=0-0" }, cache: "no-store" });
+      try {
+        await res.arrayBuffer();
+      } catch {
+      }
+      if (!res.ok) return null;
+      const tag = /^(?:W\/)?"?([0-9a-f]{32})"?$/i.exec(String(res.headers.get("ETag") || "").trim());
+      const at = Date.parse(String(res.headers.get("Last-Modified") || ""));
+      return { md5: tag ? tag[1].toLowerCase() : null, uploaded: at > 0 ? at : null };
+    } catch {
+      return null;
+    }
+  }
+  var K = new Int32Array(64);
+  var S = [7, 12, 17, 22, 5, 9, 14, 20, 4, 11, 16, 23, 6, 10, 15, 21];
+  for (let i = 0; i < 64; i++) K[i] = Math.floor(Math.abs(Math.sin(i + 1)) * 4294967296) | 0;
+  function md5Block(h, w) {
+    let a = h[0], b = h[1], c = h[2], d = h[3];
+    for (let i = 0; i < 64; i++) {
+      const r = i >> 4;
+      const f = r === 0 ? b & c | ~b & d : r === 1 ? d & b | ~d & c : r === 2 ? b ^ c ^ d : c ^ (b | ~d);
+      const g = r === 0 ? i : r === 1 ? 5 * i + 1 & 15 : r === 2 ? 3 * i + 5 & 15 : 7 * i & 15;
+      const x = a + f + K[i] + w[g] | 0, s = S[r << 2 | i & 3];
+      a = d;
+      d = c;
+      c = b;
+      b = b + (x << s | x >>> 32 - s) | 0;
+    }
+    h[0] = h[0] + a | 0;
+    h[1] = h[1] + b | 0;
+    h[2] = h[2] + c | 0;
+    h[3] = h[3] + d | 0;
+  }
+  async function md5OfFile(file, stop) {
+    const h = new Int32Array([1732584193, 4023233417 | 0, 2562383102 | 0, 271733878]), w = new Int32Array(16);
+    const PART = 4 * 1024 * 1024, size = file.size;
+    const load = (v, at) => {
+      for (let i = 0; i < 16; i++) w[i] = v.getInt32(at + i * 4, true);
+      md5Block(h, w);
+    };
+    let tail = new Uint8Array(0);
+    for (let from = 0; from < size; from += PART) {
+      if (stop && stop()) return null;
+      const buf = await file.slice(from, Math.min(size, from + PART)).arrayBuffer();
+      const v = new DataView(buf), whole = buf.byteLength & -64;
+      for (let at = 0; at < whole; at += 64) load(v, at);
+      tail = new Uint8Array(buf, whole);
+    }
+    const end = new Uint8Array(tail.length < 56 ? 64 : 128), ev = new DataView(end.buffer);
+    end.set(tail);
+    end[tail.length] = 128;
+    ev.setUint32(end.length - 8, size * 8 >>> 0, true);
+    ev.setUint32(end.length - 4, Math.floor(size / 536870912), true);
+    for (let at = 0; at < end.length; at += 64) load(ev, at);
+    let out = "";
+    for (let i = 0; i < 4; i++) for (let j = 0; j < 4; j++) out += (h[i] >>> j * 8 & 255).toString(16).padStart(2, "0");
+    return out;
+  }
+  async function sameAsStored(file, linkOf, storagePath, stop) {
+    const info = await storedFileInfo(linkOf, storagePath);
+    if (!info || !info.md5 || stop && stop()) return null;
+    try {
+      const own = await md5OfFile(file, stop);
+      return own ? own === info.md5 : null;
+    } catch {
+      return null;
+    }
+  }
+  async function describeStoredCopy(skapi, service, storagePath, linkOf) {
+    const run = (async () => {
+      try {
+        const res = await skapi.getRecords({ service, unique_id: "run::" + storagePath });
+        const d = res && res.list && res.list[0] && res.list[0].data;
+        if (!d || typeof d !== "object") return null;
+        if (d.status === "working") return Date.now() - Number(d.started) < RUN_RECORD_WORKING_STALE_MS ? "indexing" : null;
+        return d.status === "done" ? "indexed" : d.status === "error" ? "failed" : d.status === "cancelled" ? "stopped" : null;
+      } catch {
+        return null;
+      }
+    })();
+    const [info, state] = await Promise.all([storedFileInfo(linkOf, storagePath), run]);
+    const uploaded = info ? info.uploaded : null;
+    const when = uploaded ? "Uploaded " + new Date(uploaded).toLocaleString(void 0, { dateStyle: "medium", timeStyle: "short" }) : "";
+    return { uploaded, state, text: [when, state ? FILE_INDEX_LABELS[state] : ""].filter(Boolean).join(" \xB7 ") };
+  }
+  var OVERWRITE_QUESTION = {
+    title: "File already exists",
+    hint: "Replacing it removes the old file and everything read from it. To keep both, upload the new file under another name.",
+    learned: "Replacing it or reading it again also removes what search has learned about this file from people\u2019s questions and corrections.",
+    show: "Show file",
+    skip: "Keep the old file",
+    reindex: "Read the old file again",
+    overwrite: "Replace with the new version"};
+
   // src/engine/duplicates.ts
   var DUPLICATE_LOOKUP_MAX_CANDIDATES = 25;
   var SRC_PREFIX2 = "src::";
@@ -4789,22 +5398,26 @@ Project description: """${serviceDescription}"""`;
     return "other";
   }
   async function findDuplicateUpload(skapi, file, userId, opts) {
+    let over = false;
     const timeoutMs = opts && typeof opts.timeoutMs === "number" && opts.timeoutMs >= 0 ? opts.timeoutMs : DUPLICATE_LOOKUP_TIMEOUT_MS;
     let timer;
     const deadline = new Promise(function(resolve) {
       timer = setTimeout(function() {
+        over = true;
         resolve(null);
       }, timeoutMs);
     });
     try {
-      return await Promise.race([lookupDuplicate(skapi, file, userId, opts), deadline]);
+      return await Promise.race([lookupDuplicate(skapi, file, userId, opts, function() {
+        return over;
+      }), deadline]);
     } catch {
       return null;
     } finally {
       if (timer !== void 0) clearTimeout(timer);
     }
   }
-  async function lookupDuplicate(skapi, file, userId, opts) {
+  async function lookupDuplicate(skapi, file, userId, opts, stop) {
     if (!skapi || typeof skapi.getUniqueId !== "function" || typeof skapi.getRecords !== "function") return null;
     const name = nfc(file && typeof file.name === "string" ? file.name.split("/").pop() || "" : "");
     const size = file && typeof file.size === "number" ? file.size : NaN;
@@ -4834,6 +5447,7 @@ Project description: """${serviceDescription}"""`;
       const storagePath = uniqueId.slice(SRC_PREFIX2.length);
       const indexing = await storedCopyIndexing(skapi, storagePath, service);
       if (indexing === "other") continue;
+      if (file.blob && opts && opts.linkOf && size > 0 && await sameAsStored(file.blob, opts.linkOf, storagePath, stop) !== true) continue;
       return { storagePath, uniqueId, record, indexing };
     }
     return null;
@@ -5626,504 +6240,6 @@ Project description: """${serviceDescription}"""`;
     return pick(toolLines(act.tool || "", act.input, L), elapsed);
   }
 
-  // src/engine/history.ts
-  function filterListByClearHorizon(list, clearedAt) {
-    if (!clearedAt) return list;
-    return list.filter(function(item) {
-      var updated = Number(item && item.updated);
-      return isFinite(updated) && updated > clearedAt;
-    });
-  }
-  function normalizeTextContent(content) {
-    if (typeof content === "string") return content;
-    if (Array.isArray(content)) {
-      return content.map(function(part) {
-        if (typeof part === "string") return part;
-        if (part && (part.type === "text" || part.type === "input_text" || part.type === "output_text")) return part.text || "";
-        return "";
-      }).join("\n").trim();
-    }
-    return "";
-  }
-  function extractLastUserTextFromRequest(requestBody) {
-    var arr = requestBody && Array.isArray(requestBody.messages) ? requestBody.messages : requestBody && Array.isArray(requestBody.input) ? requestBody.input : [];
-    for (var i = arr.length - 1; i >= 0; i--) {
-      if (arr[i] && arr[i].role === "user") {
-        var t = normalizeTextContent(arr[i].content);
-        if (t) return t;
-      }
-    }
-    return "";
-  }
-  function listedRequestText(item) {
-    if (item && typeof item.request_text === "string") return item.request_text;
-    return extractLastUserTextFromRequest(item && item.request_body);
-  }
-  function isIndexingRequestText(userText) {
-    if (typeof userText !== "string") return false;
-    return userText.indexOf("A new file has just been uploaded") === 0 || userText.indexOf("CONTINUE indexing") === 0;
-  }
-  function parseIndexingRequestText(userText) {
-    if (typeof userText !== "string" || !userText) return null;
-    var nameMatch = userText.match(/^- name: (.+)$/m);
-    if (!nameMatch) return null;
-    var mimeMatch = userText.match(/^- mime type: (.+)$/m);
-    var sizeMatch = userText.match(/^- size \(bytes\): (\d+)$/m);
-    var pathMatch = userText.match(/^- storage path: (.+)$/m);
-    return {
-      name: nameMatch[1].trim(),
-      path: pathMatch ? pathMatch[1].trim() : void 0,
-      mime: mimeMatch ? mimeMatch[1].trim() : void 0,
-      size: sizeMatch ? Number(sizeMatch[1]) : void 0,
-      continued: userText.indexOf("CONTINUE indexing") === 0
-    };
-  }
-  var LIVE_INDEX_PROBE_LIMIT = 20;
-  var BG_PROBE_TTL_MS = 4e3;
-  var bgProbeCache = {};
-  var bgProbeInflight = {};
-  function probeBgQueue(params, opts) {
-    const key = [params.service, params.owner, params.platform, params.queue, params.status, params.limit].join("|");
-    const maxAge = opts && typeof opts.maxAgeMs === "number" ? opts.maxAgeMs : 0;
-    const cached = bgProbeCache[key];
-    if (maxAge > 0 && cached && Date.now() - cached.at < maxAge) {
-      return Promise.resolve(cached);
-    }
-    const inflight = bgProbeInflight[key];
-    if (inflight) return inflight;
-    const p = Promise.resolve(getChatHistory(
-      { service: params.service, owner: params.owner, platform: params.platform, queue: params.queue, status: params.status, compact: true, queue_exact: true },
-      { limit: params.limit, fetchMore: false }
-    )).then(function(result) {
-      const entry2 = { result, at: Date.now() };
-      bgProbeCache[key] = entry2;
-      return entry2;
-    });
-    bgProbeInflight[key] = p;
-    p.then(function() {
-      delete bgProbeInflight[key];
-    }, function() {
-      delete bgProbeInflight[key];
-    });
-    return p;
-  }
-  async function fetchLiveIndexingKeys(params, opts) {
-    const queue = bgIndexingQueueName(params.userId, params.service);
-    const base = { service: params.service, owner: params.owner, platform: params.platform, queue };
-    const maxAgeMs = opts && typeof opts.maxAgeMs === "number" ? opts.maxAgeMs : BG_PROBE_TTL_MS;
-    const [pending, running] = await Promise.all([
-      probeBgQueue({ ...base, status: "pending", limit: LIVE_INDEX_PROBE_LIMIT }, { maxAgeMs }),
-      probeBgQueue({ ...base, status: "running", limit: LIVE_INDEX_PROBE_LIMIT }, { maxAgeMs })
-    ]);
-    const keys = /* @__PURE__ */ new Set();
-    const runningKeys = /* @__PURE__ */ new Set();
-    let truncated = false;
-    let runningTruncated = false;
-    for (const entry2 of [pending, running]) {
-      const res = entry2.result;
-      const list = res && Array.isArray(res.list) ? res.list : [];
-      if (list.length >= LIVE_INDEX_PROBE_LIMIT || res && res.endOfList === false) {
-        truncated = true;
-        if (entry2 === running) runningTruncated = true;
-      }
-      for (const item of list) {
-        const text = listedRequestText(item);
-        if (!text || !isIndexingRequestText(text)) continue;
-        const ref = parseIndexingRequestText(text);
-        if (!ref) continue;
-        const key = ref.path || ref.name;
-        if (!key) continue;
-        keys.add(key);
-        if (entry2 === running) runningKeys.add(key);
-      }
-    }
-    return { keys, checked: !truncated, at: Math.min(pending.at, running.at), running: runningKeys, runningChecked: !runningTruncated };
-  }
-  var BG_COVERAGE_MAX_PAGES = 2;
-  var splitHistoryStates = {};
-  var splitHistoryLocks = {};
-  function freshSplitState() {
-    return { bgBuffer: [], bgEnd: false, bgStarted: false, surfaceEnd: false, pendingSurface: null, surfaceCarry: [], lastSurfaceKeys: [], newestBgId: "" };
-  }
-  function noteBgIds(state, list) {
-    for (const it of list) {
-      const id = it && typeof it.id === "string" ? it.id : "";
-      if (id && id > state.newestBgId) state.newestBgId = id;
-    }
-  }
-  var createdOf = (it) => {
-    const c = Number(it && it.created);
-    return isFinite(c) && c > 0 ? c : NaN;
-  };
-  var oldestCreated = (lst) => {
-    let m = Infinity;
-    for (const it of lst) {
-      const c = createdOf(it);
-      if (!isNaN(c) && c < m) m = c;
-    }
-    return m;
-  };
-  var SURFACE_EMPTY_MAX_PAGES = 10;
-  async function getSplitChatHistory(params, fetchOptions, _fetchImpl) {
-    const key = [params.service, params.owner, params.platform, params.userId || ""].join("|");
-    const prev = splitHistoryLocks[key] || Promise.resolve();
-    let releaseLock;
-    const lockTail = new Promise((r) => {
-      releaseLock = r;
-    });
-    const run = () => _getSplitChatHistoryLocked(key, params, fetchOptions, releaseLock);
-    const p = prev.then(run, run);
-    p.then((res) => {
-      if (!res || !res.bgPending) releaseLock();
-    }, () => releaseLock());
-    splitHistoryLocks[key] = p.then(() => lockTail, () => lockTail);
-    return p;
-  }
-  async function _getSplitChatHistoryLocked(key, params, fetchOptions, releaseLock, _fetchImpl) {
-    const fetch2 = getChatHistory;
-    const bgQueue = bgIndexingQueueName(params.userId, params.service);
-    const base = { service: params.service, owner: params.owner, platform: params.platform };
-    const surfaceScope = params.scopeSurfaceToQueue && params.userId ? { queue: params.userId, queue_exact: true } : { queue_exclude: bgQueue };
-    const fetchMore = !!(fetchOptions && fetchOptions.fetchMore);
-    const limit = fetchOptions && fetchOptions.limit;
-    const firstLoad = !splitHistoryStates[key];
-    let headRefresh = false;
-    if (!splitHistoryStates[key]) {
-      splitHistoryStates[key] = freshSplitState();
-    } else if (!fetchMore) {
-      const prev = splitHistoryStates[key];
-      if (prev.surfaceEnd && prev.bgEnd) {
-        headRefresh = true;
-        prev.pendingSurface = null;
-        prev.surfaceCarry = [];
-        prev.bgBuffer = [];
-      } else {
-        splitHistoryStates[key] = freshSplitState();
-      }
-    }
-    const state = splitHistoryStates[key];
-    const skipBg = !!params.skipBg;
-    if (skipBg) {
-      state.bgEnd = true;
-      state.bgBuffer = [];
-    }
-    if (state.pendingSurface && state.pendingSurface.forFetchMore !== fetchMore) {
-      state.pendingSurface = null;
-    }
-    if (!state.pendingSurface) {
-      if (state.surfaceEnd && !headRefresh) {
-        state.pendingSurface = { list: [], endOfList: true, startKeyHistory: state.lastSurfaceKeys, forFetchMore: fetchMore };
-      } else {
-        const sOpts = { fetchMore };
-        if (limit) sOpts.limit = limit;
-        let s = await fetch2({ ...base, ...surfaceScope }, sOpts);
-        let hops = 0;
-        while (s && !s.endOfList && !(s.list || []).length && hops < SURFACE_EMPTY_MAX_PAGES) {
-          hops++;
-          const nOpts = { fetchMore: true };
-          if (limit) nOpts.limit = limit;
-          s = await fetch2({ ...base, ...surfaceScope }, nOpts);
-        }
-        state.pendingSurface = {
-          list: s && Array.isArray(s.list) ? s.list : [],
-          endOfList: !!(s && s.endOfList),
-          startKeyHistory: s && Array.isArray(s.startKeyHistory) ? s.startKeyHistory : [],
-          forFetchMore: fetchMore
-        };
-      }
-    }
-    const surface = state.pendingSurface;
-    if (fetchOptions && fetchOptions.deferBg && !skipBg && (!state.bgEnd || headRefresh)) {
-      const surfaceList0 = state.surfaceCarry.length ? state.surfaceCarry.concat(surface.list) : surface.list.slice();
-      state.surfaceCarry = [];
-      const emitNow = surfaceList0.concat(state.bgBuffer);
-      state.bgBuffer = [];
-      if (!headRefresh) state.surfaceEnd = surface.endOfList;
-      state.lastSurfaceKeys = surface.startKeyHistory;
-      state.pendingSurface = null;
-      const bgPending = (async () => {
-        try {
-          const batch = [];
-          if (headRefresh) {
-            const bOpts = { fetchMore: false };
-            if (limit) bOpts.limit = limit;
-            const b = await fetch2({ ...base, queue: bgQueue, queue_exact: true, compact: true }, bOpts);
-            const bList = b && Array.isArray(b.list) ? b.list : [];
-            for (const it of bList) {
-              if (it && typeof it === "object") it._fromBgChain = true;
-              batch.push(it);
-            }
-            const prevNewest = state.newestBgId;
-            noteBgIds(state, bList);
-            if (prevNewest && !(b && b.endOfList) && !bList.some((it) => it && it.id === prevNewest)) {
-              state.bgEnd = false;
-              state.bgStarted = true;
-            }
-          } else {
-            let hops = 0;
-            while (!state.bgEnd && hops < BG_COVERAGE_MAX_PAGES) {
-              hops++;
-              const bOpts = { fetchMore: state.bgStarted };
-              if (limit) bOpts.limit = limit;
-              const b = await fetch2({ ...base, queue: bgQueue, queue_exact: true, compact: true }, bOpts);
-              state.bgStarted = true;
-              const bList = b && Array.isArray(b.list) ? b.list : [];
-              for (const it of bList) {
-                if (it && typeof it === "object") it._fromBgChain = true;
-                batch.push(it);
-              }
-              noteBgIds(state, bList);
-              state.bgEnd = !!(b && b.endOfList);
-              if (!bList.length && !state.bgEnd) break;
-              if (state.bgEnd) break;
-            }
-          }
-          return { list: batch, endOfList: state.surfaceEnd && state.bgEnd };
-        } finally {
-          releaseLock();
-        }
-      })();
-      return {
-        list: emitNow,
-        // A head-refreshed ended chain KNOWS it is still ended — reporting
-        // the hardcoded false here was what un-gated the fill loop on every
-        // tab return. Mid-walk it computes to false exactly as before (this
-        // branch is only entered with bgEnd false then); the bg batch still
-        // carries the final word for that case.
-        endOfList: state.surfaceEnd && state.bgEnd,
-        startKeyHistory: surface.startKeyHistory,
-        firstLoad,
-        bgPending
-      };
-    }
-    const surfaceList = state.surfaceCarry.length ? state.surfaceCarry.concat(surface.list) : surface.list.slice();
-    const boundary = surface.endOfList ? -Infinity : oldestCreated(surfaceList);
-    if (skipBg) ; else if (headRefresh) {
-      const hOpts = { fetchMore: false };
-      if (limit) hOpts.limit = limit;
-      const hb = await fetch2({ ...base, queue: bgQueue, queue_exact: true, compact: true }, hOpts);
-      const hbList = hb && Array.isArray(hb.list) ? hb.list : [];
-      for (const it of hbList) {
-        if (it && typeof it === "object") it._fromBgChain = true;
-        state.bgBuffer.push(it);
-      }
-      const prevNewestH = state.newestBgId;
-      noteBgIds(state, hbList);
-      if (prevNewestH && !(hb && hb.endOfList) && !hbList.some((it) => it && it.id === prevNewestH)) {
-        state.bgEnd = false;
-        state.bgStarted = true;
-      }
-    } else if (boundary !== Infinity || surface.endOfList) {
-      let hops = 0;
-      while (!state.bgEnd && hops < BG_COVERAGE_MAX_PAGES) {
-        const bufOldest = state.bgBuffer.length ? oldestCreated(state.bgBuffer) : Infinity;
-        if (state.bgBuffer.length && bufOldest <= boundary) break;
-        hops++;
-        const bOpts = { fetchMore: state.bgStarted };
-        if (limit) bOpts.limit = limit;
-        const b = await fetch2({ ...base, queue: bgQueue, queue_exact: true, compact: true }, bOpts);
-        state.bgStarted = true;
-        const bList = b && Array.isArray(b.list) ? b.list : [];
-        for (const it of bList) {
-          if (it && typeof it === "object") it._fromBgChain = true;
-          state.bgBuffer.push(it);
-        }
-        noteBgIds(state, bList);
-        state.bgEnd = !!(b && b.endOfList);
-        if (!bList.length && !state.bgEnd) break;
-        if (state.bgEnd) break;
-      }
-    }
-    const emitSurface = surfaceList;
-    state.surfaceCarry = [];
-    const emitBg = state.bgBuffer;
-    state.bgBuffer = [];
-    const seen = {};
-    for (const it of emitSurface) {
-      if (it && typeof it.id === "string") seen[it.id] = true;
-    }
-    const merged = emitSurface.concat(emitBg.filter((it) => !(it && typeof it.id === "string" && seen[it.id])));
-    if (!headRefresh) state.surfaceEnd = surface.endOfList;
-    state.lastSurfaceKeys = surface.startKeyHistory;
-    state.pendingSurface = null;
-    return {
-      list: merged,
-      endOfList: state.surfaceEnd && state.bgEnd && state.bgBuffer.length === 0 && state.surfaceCarry.length === 0,
-      // Bookkeeping only (both the consumers and the SDK treat it opaquely);
-      // the real cursors are the SDK's internal ones plus this module's state.
-      startKeyHistory: surface.startKeyHistory,
-      firstLoad
-    };
-  }
-  function chatCacheKey(projectId, platform, userId) {
-    if (!projectId || platform === "none") return "";
-    return projectId + "#" + platform + "#" + (userId || "");
-  }
-  function indexScopeKey(projectId, platform) {
-    if (!projectId || platform === "none") return "";
-    return projectId + "#" + platform;
-  }
-  function isTurnSubmitting(msg) {
-    return !!msg && !!msg._submitting && !msg._serverItemId && !msg.isCancelled && !msg._notSent && !msg.isError && !msg._streaming;
-  }
-  function mapHistoryListToMessages(list, platform, opts) {
-    var mapped = [], runningItemIds = [], streamPendingItemIds = [];
-    var extractAssistantText = isResponsesPlatform(platform) ? extractOpenAIText : extractClaudeText;
-    var canRecoverStreams = streamRecoveryEnabled();
-    var filtered = filterListByClearHorizon(list, opts.clearedAt);
-    filtered.slice().reverse().forEach(function(item) {
-      var requestBody = item && item.request_body;
-      var isInProcess = item && item.status === "running";
-      var isQueued = item && item.status === "pending";
-      var isCancelledItem = item && item.status === "cancelled";
-      var isPending = isInProcess || isQueued;
-      var isFailed = item && item.status === "failed";
-      var response = isFailed ? item.error != null ? item.error : item.response_body : item && item.response_body != null ? item.response_body : item && item.error;
-      var isCompact = !!(item && item.compact);
-      var userText = isCompact ? typeof item.request_text === "string" ? item.request_text : "" : extractLastUserTextFromRequest(requestBody);
-      var assistantText = isPending ? "" : isCompact ? (typeof item.response_text === "string" ? item.response_text : "").trim() : (extractAssistantText(response) || "").trim() || "";
-      var isErrorResponse = !isPending && (isFailed || !isCompact && isErrorResponseBody(response));
-      var isStreamPending = canRecoverStreams && !isCompact && !isPending && !isCancelledItem && !isErrorResponse && !item._isBgTask && !item._isOnBgQueue && item.status === "resolved" && item.response_body == null && item.error == null && !assistantText;
-      var reportedComplete = !!(item && item._isBgTask) && !isErrorResponse && (isCompact ? item.response_complete_marker === true : !!assistantText && assistantText.indexOf(INDEXING_COMPLETE_MARKER) !== -1);
-      if (reportedComplete) assistantText = assistantText.split(INDEXING_COMPLETE_MARKER).join("").trim();
-      var serverItemId = item && typeof item.id === "string" && item.id ? item.id : void 0;
-      var createdTs = Number(item && item.created);
-      var updatedTs = Number(item && item.updated);
-      var executedTs = Number(item && item.executed);
-      var respondedTs = Number(item && item.responded);
-      var userTs = isFinite(createdTs) && createdTs > 0 ? createdTs : isFinite(updatedTs) && updatedTs > 0 ? updatedTs : void 0;
-      var replyTs = isFinite(respondedTs) && respondedTs > 0 ? respondedTs : isFinite(updatedTs) && updatedTs > 0 ? updatedTs : isFinite(createdTs) && createdTs > 0 ? createdTs : void 0;
-      if (userText) {
-        var displayContent;
-        var indexFile = void 0;
-        if (item._isBgTask) {
-          var ref = parseIndexingRequestText(userText);
-          if (ref) {
-            displayContent = opts.formatIndexingLabel(
-              ref.name,
-              ref.mime || "",
-              typeof ref.size === "number" ? ref.size : null,
-              ref.path,
-              false,
-              ref.continued
-            );
-            indexFile = ref;
-          } else {
-            displayContent = userText;
-          }
-        } else {
-          displayContent = sanitizeAttachmentLinksForHistory(userText, opts.projectId);
-        }
-        var userMsg = { role: "user", content: displayContent };
-        if (item._fromBgChain) userMsg._fromBgChain = true;
-        if (isInProcess) userMsg.isPendingInProcess = true;
-        if (isQueued) userMsg.isPendingQueued = true;
-        if (isCancelledItem) userMsg.isCancelled = true;
-        if (isCompact) userMsg._compact = true;
-        if (item._isBgTask) userMsg.isBackgroundTask = true;
-        if (indexFile) userMsg._indexFile = indexFile;
-        if (item._isOnBgQueue) userMsg._useBgQueue = true;
-        if (serverItemId !== void 0) userMsg._serverItemId = serverItemId;
-        if (userTs !== void 0) userMsg._ts = userTs;
-        mapped.push(userMsg);
-      }
-      if (isCancelledItem) ; else if (isInProcess) {
-        var ph = { role: "assistant", content: "", isPending: true, isPendingInProcess: true };
-        if (userTs !== void 0) ph._ts = userTs;
-        if (item._fromBgChain) ph._fromBgChain = true;
-        if (item._isBgTask) ph.isBackgroundTask = true;
-        if (serverItemId !== void 0) {
-          ph._serverItemId = serverItemId;
-          runningItemIds.push(serverItemId);
-        }
-        mapped.push(ph);
-      } else if (isQueued) ; else if (isErrorResponse) {
-        var em = { role: "assistant", content: getErrorMessage(response), isError: true };
-        if (isRetriedFailure(response)) em.isRetried = true;
-        if (item._fromBgChain) em._fromBgChain = true;
-        if (item._isBgTask) em.isBackgroundTask = true;
-        if (serverItemId !== void 0) em._serverItemId = serverItemId;
-        if (replyTs !== void 0) em._ts = replyTs;
-        if (indexFile && isFinite(executedTs) && executedTs > 0) em._tsStart = executedTs;
-        mapped.push(em);
-      } else if (isStreamPending) {
-        var sp = { role: "assistant", content: "", _streamPending: true };
-        if (serverItemId !== void 0) {
-          sp._serverItemId = serverItemId;
-          streamPendingItemIds.push(serverItemId);
-        }
-        if (replyTs !== void 0) sp._ts = replyTs;
-        mapped.push(sp);
-      } else if (assistantText || reportedComplete) {
-        var okm = { role: "assistant", content: sanitizeAttachmentLinksForHistory(assistantText, opts.projectId, true) || EMPTY_INDEXING_REPLY };
-        if (item._fromBgChain) okm._fromBgChain = true;
-        if (item._isBgTask) okm.isBackgroundTask = true;
-        if (isCompact) okm._compact = true;
-        if (!item._isBgTask && !isCompact) {
-          var note = extractRetrievalNote(response, assistantText);
-          if (note) okm._retrieval = note;
-        }
-        if (serverItemId !== void 0) okm._serverItemId = serverItemId;
-        if (replyTs !== void 0) okm._ts = replyTs;
-        if (indexFile && isFinite(executedTs) && executedTs > 0) okm._tsStart = executedTs;
-        if (reportedComplete) okm._indexComplete = true;
-        mapped.push(okm);
-      }
-    });
-    if (opts.projectId) {
-      var ownerKey = chatCacheKey(opts.projectId, platform, opts.userId);
-      for (var oi = 0; oi < mapped.length; oi++) mapped[oi]._ownerKey = ownerKey;
-    }
-    return { messages: mapped, runningItemIds, streamPendingItemIds };
-  }
-  function adoptLocalAnswerIntoPage(incoming, local) {
-    if (!incoming || !local || !incoming._streamPending) return false;
-    if (incoming.role !== "assistant" || local.role !== "assistant") return false;
-    if (local.isError) return false;
-    var hasText = typeof local.content === "string" && local.content.length > 0;
-    var isLive = !!(local.isPending || local._streaming);
-    if (!hasText && !isLive) return false;
-    if (hasText) {
-      incoming.content = local.content;
-      incoming._streamPending = false;
-    }
-    if (local._localId !== void 0) incoming._localId = local._localId;
-    if (local.isPending) incoming.isPending = true;
-    if (local.isPendingInProcess) incoming.isPendingInProcess = true;
-    if (local._streaming) incoming._streaming = true;
-    return true;
-  }
-  function adoptLiveTextIntoRunningRow(incoming, local) {
-    if (!incoming || !local) return false;
-    if (incoming.role !== "assistant" || local.role !== "assistant") return false;
-    if (!incoming.isPending || incoming.isBackgroundTask || incoming._streamPending) return false;
-    if (local.isError || !(local.isPending || local._streaming)) return false;
-    if (typeof local.content !== "string" || !local.content) return false;
-    if (typeof incoming.content === "string" && incoming.content.length >= local.content.length) return false;
-    incoming.content = local.content;
-    if (local._localId !== void 0) incoming._localId = local._localId;
-    if (local._streaming) incoming._streaming = true;
-    return true;
-  }
-  function shouldRescueInFlightMessage(m, ctx) {
-    if (!m) return false;
-    if (m.isBackgroundTask) return false;
-    if (m._ownerKey !== void 0 && ctx.loadKey !== void 0 && m._ownerKey !== ctx.loadKey) return false;
-    if (m._serverItemId && ctx.hasServerId(m._serverItemId)) return false;
-    if (m._stageId) return true;
-    if (m._streaming && !m._serverItemId) return true;
-    if (!m._serverItemId && (m._unconfirmed || m._notSent)) return true;
-    if (!m._serverItemId && ctx.pageHasPendingAssistant) return false;
-    if (m.isSendingToServer || m.isPendingQueued || m.isPendingInProcess || m.isPending) return true;
-    if (m.role === "user") {
-      var next = ctx.next;
-      if (!next || next.isBackgroundTask || !next.isPending || next.role !== "assistant") return false;
-      if (ctx.sending && (next._serverItemId === void 0 || next._serverItemId === m._serverItemId)) return true;
-      return !!m._serverItemId && next._serverItemId === m._serverItemId;
-    }
-    return false;
-  }
-
   // src/engine/scroll_anchor.ts
   var ROW_KEY_ATTR = "data-row-key";
   var ROW_POS_ATTR = "data-row-pos";
@@ -6590,25 +6706,6 @@ Project description: """${serviceDescription}"""`;
         }).then(done, done);
       }
     };
-  }
-
-  // src/engine/index_steps.ts
-  async function listQueuedIndexPasses(p) {
-    const queue = bgIndexingQueueName(p.userId, p.service);
-    const found = {};
-    for (const status of ["pending", "running"]) {
-      await readPages((o) => getChatHistory(
-        { service: p.service, owner: p.owner, platform: p.platform, queue, status, compact: true, queue_exact: true },
-        o
-      ), (res) => {
-        for (const item of res && res.list || []) {
-          const text = listedRequestText(item);
-          const ref = text && isIndexingRequestText(text) ? parseIndexingRequestText(text) : null;
-          if (ref && item.id) found[item.id] = { id: item.id, path: ref.path || "", name: ref.name || "", running: status === "running" };
-        }
-      }, { limit: 50 });
-    }
-    return Object.keys(found).map((id) => found[id]);
   }
 
   // src/engine/session.ts
@@ -14699,7 +14796,7 @@ Project description: """${serviceDescription}"""`;
         var storedName = String(member.storagePath || "").split("/").filter(Boolean).pop() || member.file.name;
         return resolveSkipDuplicateFiles(id.projectId).then(function(on) {
           if (!on) return null;
-          return Promise.resolve(self.host.findDuplicateUpload({ name: storedName, size: member.file.size })).then(function(hit) {
+          return Promise.resolve(self.host.findDuplicateUpload({ name: storedName, size: member.file.size, blob: member.file })).then(function(hit) {
             return hit && typeof hit.storagePath === "string" && hit.storagePath ? hit.storagePath : null;
           });
         }).catch(function() {
@@ -14775,7 +14872,7 @@ Project description: """${serviceDescription}"""`;
             var msg = err && (err.message || err.body && err.body.message || (typeof err === "string" ? err : ""));
             var isExists = code === "EXISTS" || msg && /exist/i.test(msg);
             if (!isExists) throw err;
-            return self.host.promptOverwrite(member.file.name).then(function(choice) {
+            return self.host.promptOverwrite(member.file.name, member.storagePath).then(function(choice) {
               if (choice === "overwrite") {
                 existedBefore = true;
                 promotion = self.collectLinkedCopies([member.storagePath]);
@@ -15330,7 +15427,7 @@ Project description: """${serviceDescription}"""`;
         return null;
       }
     }
-    var S = {
+    var S2 = {
       skapi: null,
       opts: {},
       mountEl: null,
@@ -15356,16 +15453,16 @@ Project description: """${serviceDescription}"""`;
       // current view name
     };
     function skey(base) {
-      return base + ":" + (S.projectId || "default");
+      return base + ":" + (S2.projectId || "default");
     }
     function anonymousAllowed() {
-      if (S.opts && typeof S.opts.allowAnonymous === "boolean") return S.opts.allowAnonymous;
-      var conf = S.service && S.service.conf || null;
+      if (S2.opts && typeof S2.opts.allowAnonymous === "boolean") return S2.opts.allowAnonymous;
+      var conf = S2.service && S2.service.conf || null;
       if (!conf) return false;
       return conf.require_login === false;
     }
     function isAnonymousSession() {
-      return !S.user && anonymousAllowed();
+      return !S2.user && anonymousAllowed();
     }
     function randomId() {
       try {
@@ -15406,7 +15503,7 @@ Project description: """${serviceDescription}"""`;
     function loadTheme() {
       var stored = storedTheme();
       if (stored) return stored;
-      if (S.opts.theme === "dark" || S.opts.theme === "light") return S.opts.theme;
+      if (S2.opts.theme === "dark" || S2.opts.theme === "light") return S2.opts.theme;
       var mq = prefersDarkQuery();
       return mq && mq.matches ? "dark" : "light";
     }
@@ -15418,35 +15515,35 @@ Project description: """${serviceDescription}"""`;
       followingOsTheme = true;
       var onChange = function(e) {
         if (storedTheme()) return;
-        if (S.opts.theme === "dark" || S.opts.theme === "light") return;
+        if (S2.opts.theme === "dark" || S2.opts.theme === "light") return;
         applyTheme(e.matches ? "dark" : "light");
       };
       if (mq.addEventListener) mq.addEventListener("change", onChange);
       else if (mq.addListener) mq.addListener(onChange);
     }
     function applyTheme(theme, save) {
-      S.theme = theme === "dark" ? "dark" : "light";
-      if (S.root) S.root.setAttribute("data-bq-theme", S.theme);
+      S2.theme = theme === "dark" ? "dark" : "light";
+      if (S2.root) S2.root.setAttribute("data-bq-theme", S2.theme);
       var modals = document.querySelectorAll(".bq-modal-root");
       for (var i = 0; i < modals.length; i++) {
-        modals[i].setAttribute("data-bq-theme", S.theme);
+        modals[i].setAttribute("data-bq-theme", S2.theme);
       }
-      if (save) lsSet(SK.theme, S.theme);
+      if (save) lsSet(SK.theme, S2.theme);
       var toggles = document.querySelectorAll("[data-bq-theme-toggle]");
       for (var j = 0; j < toggles.length; j++) {
-        toggles[j].innerHTML = S.theme === "dark" ? THEME_ICON_SUN : THEME_ICON_MOON;
+        toggles[j].innerHTML = S2.theme === "dark" ? THEME_ICON_SUN : THEME_ICON_MOON;
       }
       var radios = document.querySelectorAll('.bq-theme-radios input[name="bq-theme"]');
       for (var k = 0; k < radios.length; k++) {
-        radios[k].checked = radios[k].value === S.theme;
+        radios[k].checked = radios[k].value === S2.theme;
       }
     }
     function toggleTheme() {
-      applyTheme(S.theme === "dark" ? "light" : "dark", true);
+      applyTheme(S2.theme === "dark" ? "light" : "dark", true);
     }
     function getProfile(refresh) {
       try {
-        return S.skapi.getProfile(refresh ? { refreshToken: true } : void 0).then(function(u) {
+        return S2.skapi.getProfile(refresh ? { refreshToken: true } : void 0).then(function(u) {
           return u || null;
         }).catch(function() {
           return null;
@@ -15461,16 +15558,16 @@ Project description: """${serviceDescription}"""`;
       });
     }
     function loadServiceInfo() {
-      S.projectId = S.skapi && (S.skapi.service || S.skapi.connection && S.skapi.connection.service) || S.projectId;
-      S.owner = S.skapi && (S.skapi.owner || S.skapi.connection && S.skapi.connection.owner) || S.owner;
+      S2.projectId = S2.skapi && (S2.skapi.service || S2.skapi.connection && S2.skapi.connection.service) || S2.projectId;
+      S2.owner = S2.skapi && (S2.skapi.owner || S2.skapi.connection && S2.skapi.connection.owner) || S2.owner;
       return Promise.resolve().then(function() {
-        if (typeof S.skapi.getConnectionInfo === "function") return S.skapi.getConnectionInfo();
-        return S.skapi.connection || null;
+        if (typeof S2.skapi.getConnectionInfo === "function") return S2.skapi.getConnectionInfo();
+        return S2.skapi.connection || null;
       }).then(function(conn) {
-        if (S.opts && S.opts.dev) console.log("[bunnyquery] loadServiceInfo", conn);
+        if (S2.opts && S2.opts.dev) console.log("[bunnyquery] loadServiceInfo", conn);
         if (conn) {
-          S.projectId = conn.service || S.projectId;
-          S.owner = conn.owner || S.owner;
+          S2.projectId = conn.service || S2.projectId;
+          S2.owner = conn.owner || S2.owner;
         }
         return conn;
       }).catch(function() {
@@ -15481,55 +15578,55 @@ Project description: """${serviceDescription}"""`;
       return !!sk && typeof sk.forwardRequestHistory === "function" && typeof sk.forwardRequest === "function";
     }
     function skapiForwardWithSecret(secretName, request) {
-      return S.skapi.forwardRequest(null, Object.assign({ secretName }, request));
+      return S2.skapi.forwardRequest(null, Object.assign({ secretName }, request));
     }
     function skapiCancelRequest(opts) {
-      return S.skapi.cancelForwardRequest(opts);
+      return S2.skapi.cancelForwardRequest(opts);
     }
     function skapiEngineTransport(canStream) {
       return {
         forwardRequest: function(form, o) {
-          return S.skapi.forwardRequest(form, o);
+          return S2.skapi.forwardRequest(form, o);
         },
         forwardRequestHistory: function(p, f) {
-          return S.skapi.forwardRequestHistory(p, f);
+          return S2.skapi.forwardRequestHistory(p, f);
         },
         forwardRequestFinalize: canStream ? function(requestId, data, options) {
-          return S.skapi.forwardRequestFinalize(requestId, data, options);
+          return S2.skapi.forwardRequestFinalize(requestId, data, options);
         } : void 0,
         forwardRequestStream: canStream ? function(requestId, options) {
-          return S.skapi.forwardRequestStream(requestId, options);
+          return S2.skapi.forwardRequestStream(requestId, options);
         } : void 0,
         // The reconciler's reads (skapi-js 2.7.0; agent.vue's ai_agent.ts same). With
         // the first two the engine follows every waiting request with one batch read
         // per look instead of a poll each; an embedder's older skapi-js hands over
         // none of them and the widget keeps today's polls.
-        forwardRequestStatus: typeof S.skapi.forwardRequestStatus === "function" ? function(requests, opts) {
-          return S.skapi.forwardRequestStatus(requests, opts);
+        forwardRequestStatus: typeof S2.skapi.forwardRequestStatus === "function" ? function(requests, opts) {
+          return S2.skapi.forwardRequestStatus(requests, opts);
         } : void 0,
-        forwardRequestRead: typeof S.skapi.forwardRequestRead === "function" ? function(params) {
-          return S.skapi.forwardRequestRead(params);
+        forwardRequestRead: typeof S2.skapi.forwardRequestRead === "function" ? function(params) {
+          return S2.skapi.forwardRequestRead(params);
         } : void 0,
-        forwardRequestQueueCounters: typeof S.skapi.forwardRequestQueueCounters === "function" ? function(queues, opts) {
-          return S.skapi.forwardRequestQueueCounters(queues, opts);
+        forwardRequestQueueCounters: typeof S2.skapi.forwardRequestQueueCounters === "function" ? function(queues, opts) {
+          return S2.skapi.forwardRequestQueueCounters(queues, opts);
         } : void 0
       };
     }
     function render(viewName, builder) {
-      if (!S.root) return;
-      S.view = viewName;
-      clear(S.root);
-      honourPageFonts(S.root);
+      if (!S2.root) return;
+      S2.view = viewName;
+      clear(S2.root);
+      honourPageFonts(S2.root);
       var node = builder();
-      if (node) S.root.appendChild(node);
+      if (node) S2.root.appendChild(node);
     }
     function composerPlaceholder() {
-      if (typeof S.opts.inputPlaceholder === "string") return S.opts.inputPlaceholder;
-      return "Ask anything about: " + (S.serviceName || "your bucket");
+      if (typeof S2.opts.inputPlaceholder === "string") return S2.opts.inputPlaceholder;
+      return "Ask anything about: " + (S2.serviceName || "your bucket");
     }
     function brandTitleText() {
-      if (typeof S.opts.title === "string") return S.opts.title;
-      return "BunnyQuery" + (S.serviceName ? " \xB7 " + S.serviceName : "");
+      if (typeof S2.opts.title === "string") return S2.opts.title;
+      return "BunnyQuery" + (S2.serviceName ? " \xB7 " + S2.serviceName : "");
     }
     function brandTitleEl() {
       var text = brandTitleText();
@@ -15612,7 +15709,7 @@ Project description: """${serviceDescription}"""`;
       });
     }
     function mcpBaseUrl() {
-      return String(S.opts.mcpBaseUrl || (S.opts.dev ? MCP_DEV : MCP_PROD)).replace(/\/+$/, "");
+      return String(S2.opts.mcpBaseUrl || (S2.opts.dev ? MCP_DEV : MCP_PROD)).replace(/\/+$/, "");
     }
     function mcpRedirectUri() {
       return window.location.origin + window.location.pathname;
@@ -15785,22 +15882,22 @@ Project description: """${serviceDescription}"""`;
       });
     }
     function ensureMcpGrantFresh() {
-      if (!S.user) return Promise.resolve(true);
-      if (!mcpGrantNeedsRefresh(S.user)) {
+      if (!S2.user) return Promise.resolve(true);
+      if (!mcpGrantNeedsRefresh(S2.user)) {
         return syncMcpSession().then(function() {
           return true;
         });
       }
       return refreshMcpToken().then(function(tok) {
-        if (tok && !mcpGrantNeedsRefresh(S.user)) return true;
+        if (tok && !mcpGrantNeedsRefresh(S2.user)) return true;
         return syncMcpSession().then(function(t) {
-          return !!(t && !mcpGrantNeedsRefresh(S.user));
+          return !!(t && !mcpGrantNeedsRefresh(S2.user));
         });
       });
     }
     var mcpSyncInFlight = null;
     function currentSkapiTokens() {
-      var s = S.skapi && S.skapi.session;
+      var s = S2.skapi && S2.skapi.session;
       var id = s && s.idToken && s.idToken.jwtToken;
       var acc = s && s.accessToken && s.accessToken.jwtToken;
       if (!id || !acc) return null;
@@ -15865,7 +15962,7 @@ Project description: """${serviceDescription}"""`;
       return mcpSyncInFlight;
     }
     function googleEnabled() {
-      return !!S.opts.googleClientId;
+      return !!S2.opts.googleClientId;
     }
     function googleLogin() {
       if (!googleEnabled()) return;
@@ -15873,7 +15970,7 @@ Project description: """${serviceDescription}"""`;
       var rnd = isInboundPlatformOAuth() ? getQueryParam("state") : Math.random().toString(36).substring(2);
       ssSet(skey(SK.googleInProgress), "1");
       ssSet(skey(SK.googleRedirect), redirectUrl);
-      var url = GOOGLE_AUTH_URL + "?client_id=" + encodeURIComponent(S.opts.googleClientId) + "&redirect_uri=" + encodeURIComponent(redirectUrl) + "&response_type=code&scope=" + encodeURIComponent(GOOGLE_SCOPE) + "&prompt=consent&state=" + encodeURIComponent(rnd) + "&access_type=offline";
+      var url = GOOGLE_AUTH_URL + "?client_id=" + encodeURIComponent(S2.opts.googleClientId) + "&redirect_uri=" + encodeURIComponent(redirectUrl) + "&response_type=code&scope=" + encodeURIComponent(GOOGLE_SCOPE) + "&prompt=consent&state=" + encodeURIComponent(rnd) + "&access_type=offline";
       window.location.replace(url);
     }
     function isGoogleOAuthReturn() {
@@ -15882,14 +15979,14 @@ Project description: """${serviceDescription}"""`;
     function completeGoogleOAuthReturn() {
       var code = getQueryParam("code");
       var redirectUrl = ssGet(skey(SK.googleRedirect)) || window.location.origin + window.location.pathname;
-      var secretName = S.opts.googleClientSecretName || "ggl";
+      var secretName = S2.opts.googleClientSecretName || "ggl";
       return skapiForwardWithSecret(secretName, {
         url: GOOGLE_TOKEN_URL,
         method: "POST",
         headers: { "Content-Type": "application/x-www-form-urlencoded" },
         data: {
           code,
-          client_id: S.opts.googleClientId,
+          client_id: S2.opts.googleClientId,
           client_secret: "$CLIENT_SECRET",
           redirect_uri: redirectUrl,
           grant_type: "authorization_code"
@@ -15900,12 +15997,12 @@ Project description: """${serviceDescription}"""`;
         if (!data || data.error || !data.access_token) {
           throw new Error(data && data.error || "Google login failed.");
         }
-        return S.skapi.openIdLogin({ id: "by_skapi", token: data.access_token }).catch(function(err) {
+        return S2.skapi.openIdLogin({ id: "by_skapi", token: data.access_token }).catch(function(err) {
           if (err && err.code === "ACCOUNT_EXISTS") {
             if (window.confirm(
               "An account with this Google account already exists.\nMerge accounts? Once merged you cannot login with the previous method."
             )) {
-              return S.skapi.openIdLogin({ id: "by_skapi", token: data.access_token, merge: ["name"] });
+              return S2.skapi.openIdLogin({ id: "by_skapi", token: data.access_token, merge: ["name"] });
             }
           }
           throw err;
@@ -15939,7 +16036,7 @@ Project description: """${serviceDescription}"""`;
       };
       var waited = 0;
       (function attempt() {
-        var session2 = S.skapi.session;
+        var session2 = S2.skapi.session;
         if (session2 && session2.accessToken && session2.accessToken.jwtToken) {
           ssDel("oauth:" + state);
           window.location.replace(genOAuthCallbackUrl(state, session2, params));
@@ -15989,7 +16086,7 @@ Project description: """${serviceDescription}"""`;
       lockOtherButtons(btn, busy);
     }
     function lockOtherButtons(btn, busy) {
-      var scope = btn.closest && btn.closest(".bq-modal") || S.root;
+      var scope = btn.closest && btn.closest(".bq-modal") || S2.root;
       if (!scope) return;
       var others = scope.querySelectorAll("button");
       for (var i = 0; i < others.length; i++) {
@@ -16053,7 +16150,7 @@ Project description: """${serviceDescription}"""`;
           if (busy) return;
           setError("");
           setBusy(true);
-          S.skapi.login({ email: emailInput.value, password: pwInput.value }).then(function() {
+          S2.skapi.login({ email: emailInput.value, password: pwInput.value }).then(function() {
             if (isInboundPlatformOAuth()) {
               return returnOAuthToMCP();
             }
@@ -16066,7 +16163,7 @@ Project description: """${serviceDescription}"""`;
             setError(loginErrorMessage(err));
             if (err && err.code === "SIGNUP_CONFIRMATION_NEEDED") {
               renderSignupConfirmation(emailInput.value);
-            } else if (err && err.code === "USER_IS_DISABLED" && S.opts.signup) {
+            } else if (err && err.code === "USER_IS_DISABLED" && S2.opts.signup) {
               renderEnableAccount(emailInput.value);
             }
           });
@@ -16080,7 +16177,7 @@ Project description: """${serviceDescription}"""`;
           },
           text: "Forgot password?"
         }));
-        if (S.opts.signup) {
+        if (S2.opts.signup) {
           actions.appendChild(h("button", {
             class: "bq-link",
             type: "button",
@@ -16090,7 +16187,7 @@ Project description: """${serviceDescription}"""`;
             text: "Sign up \u2192"
           }));
         }
-        var canReturnToChat = !S.user && anonymousAllowed();
+        var canReturnToChat = !S2.user && anonymousAllowed();
         var form = h(
           "form",
           { class: "bq-form", onsubmit: submit },
@@ -16236,8 +16333,8 @@ Project description: """${serviceDescription}"""`;
             return;
           }
           setBusy(true);
-          var confirmUrl = S.opts.signupConfirmationUrl || window.location.origin + window.location.pathname;
-          S.skapi.signup(
+          var confirmUrl = S2.opts.signupConfirmationUrl || window.location.origin + window.location.pathname;
+          S2.skapi.signup(
             { email: email.value, name: name.value, password: pw.value },
             { signup_confirmation: confirmUrl, email_subscription: !!subscribe.checked }
           ).then(function() {
@@ -16280,7 +16377,7 @@ Project description: """${serviceDescription}"""`;
         btn.addEventListener("click", function() {
           if (busy) return;
           setBusy(true);
-          S.skapi.resendSignupConfirmation().then(function() {
+          S2.skapi.resendSignupConfirmation().then(function() {
             setBusy(false);
             setNote("Confirmation email sent. Check your inbox.", true);
           }).catch(function(err) {
@@ -16339,7 +16436,7 @@ Project description: """${serviceDescription}"""`;
           errBox.style.display = "none";
           setBusy(true);
           ctx.email = email.value;
-          S.skapi.forgotPassword({ email: ctx.email }).then(function() {
+          S2.skapi.forgotPassword({ email: ctx.email }).then(function() {
             ctx.step = 2;
             go();
           }).catch(function(err) {
@@ -16368,7 +16465,7 @@ Project description: """${serviceDescription}"""`;
           if (resendBusy) return;
           resendBusy = true;
           resendBtn.textContent = "Resending\u2026";
-          S.skapi.forgotPassword({ email: ctx.email }).then(function() {
+          S2.skapi.forgotPassword({ email: ctx.email }).then(function() {
             resendBusy = false;
             resendBtn.textContent = "Resend code";
             note.style.display = "";
@@ -16439,7 +16536,7 @@ Project description: """${serviceDescription}"""`;
             return;
           }
           setBusy(true);
-          S.skapi.resetPassword({ email: ctx.email, code: ctx.code, new_password: pw.value }).then(function() {
+          S2.skapi.resetPassword({ email: ctx.email, code: ctx.code, new_password: pw.value }).then(function() {
             ctx.step = 4;
             go();
           }).catch(function(err) {
@@ -16485,7 +16582,7 @@ Project description: """${serviceDescription}"""`;
       function sendCode(noteEl) {
         if (ctx.sending) return Promise.resolve();
         ctx.sending = true;
-        return S.skapi.verifyEmail().then(function() {
+        return S2.skapi.verifyEmail().then(function() {
           ctx.sending = false;
           if (noteEl) {
             noteEl.style.display = "";
@@ -16523,7 +16620,7 @@ Project description: """${serviceDescription}"""`;
           e.preventDefault();
           if (busy || !code.value.trim()) return;
           setBusy(true);
-          S.skapi.verifyEmail({ code: code.value.trim() }).then(function() {
+          S2.skapi.verifyEmail({ code: code.value.trim() }).then(function() {
             ctx.step = 2;
             go();
           }).catch(function(err) {
@@ -16533,7 +16630,7 @@ Project description: """${serviceDescription}"""`;
             note.textContent = err && err.message || "Invalid code.";
           });
         }
-        var emailTxt = S.user && S.user.email || "your email";
+        var emailTxt = S2.user && S2.user.email || "your email";
         var shell = authShell("Verify your email", [
           h("p", { class: "bq-step-note" }, "We sent a code to ", h("strong", { text: emailTxt }), "."),
           h(
@@ -16556,7 +16653,7 @@ Project description: """${serviceDescription}"""`;
       }
       function stepDone() {
         return authShell("Email verified", [
-          h("div", { class: "bq-success-box", text: (S.user && S.user.email || "Your email") + " has been verified." }),
+          h("div", { class: "bq-success-box", text: (S2.user && S2.user.email || "Your email") + " has been verified." }),
           h(
             "div",
             { class: "bq-form-bottom", style: { marginTop: "1.5rem" } },
@@ -16589,7 +16686,7 @@ Project description: """${serviceDescription}"""`;
       var userId = user && typeof user.user_id === "string" ? user.user_id : null;
       if (!userId) return Promise.resolve(false);
       try {
-        return Promise.resolve(S.skapi.getNewsletterSubscription({ group: "authorized", user_id: userId })).then(function(res) {
+        return Promise.resolve(S2.skapi.getNewsletterSubscription({ group: "authorized", user_id: userId })).then(function(res) {
           var list = res && res.list ? res.list : res;
           if (!Array.isArray(list)) return false;
           return list.some(function(s) {
@@ -16633,25 +16730,25 @@ Project description: """${serviceDescription}"""`;
         h("div", { class: "bq-chat-settings-loading" }, bunnyLoader("Loading..."))
       ));
       getProfile().then(function(user) {
-        if (user) S.user = user;
-        return getNewsletterStatus(S.user);
+        if (user) S2.user = user;
+        return getNewsletterStatus(S2.user);
       }).then(function(subscribed) {
-        S.newsletterSubscribed = subscribed;
+        S2.newsletterSubscribed = subscribed;
         renderSettingsIntoBox();
       }).catch(function() {
         renderSettingsIntoBox();
       });
     }
     function newsletterRow() {
-      var checkbox = h("input", { type: "checkbox", checked: !!S.newsletterSubscribed });
+      var checkbox = h("input", { type: "checkbox", checked: !!S2.newsletterSubscribed });
       var busy = false;
       checkbox.addEventListener("change", function() {
         if (busy) return;
         busy = true;
         var want = checkbox.checked;
-        var op = want ? S.skapi.subscribeNewsletter({ group: "authorized" }) : S.skapi.unsubscribeNewsletter({ group: "authorized" });
+        var op = want ? S2.skapi.subscribeNewsletter({ group: "authorized" }) : S2.skapi.unsubscribeNewsletter({ group: "authorized" });
         Promise.resolve(op).then(function() {
-          S.newsletterSubscribed = want;
+          S2.newsletterSubscribed = want;
           busy = false;
         }).catch(function(err) {
           checkbox.checked = !want;
@@ -16671,7 +16768,7 @@ Project description: """${serviceDescription}"""`;
       );
     }
     function themeRow() {
-      var current = S.theme === "dark" ? "dark" : "light";
+      var current = S2.theme === "dark" ? "dark" : "light";
       function themeRadio(value, label) {
         var input = h("input", { type: "radio", name: "bq-theme", value });
         input.checked = value === current;
@@ -16704,7 +16801,7 @@ Project description: """${serviceDescription}"""`;
     }
     function renderSettingsIntoBox() {
       if (!CS.messagesBox) return;
-      var u = S.user || {};
+      var u = S2.user || {};
       var children = [];
       children.push(h(
         "div",
@@ -16767,7 +16864,7 @@ Project description: """${serviceDescription}"""`;
           openClearHistoryModal();
         }
       ));
-      if (S.opts.signup) {
+      if (S2.opts.signup) {
         danger.push(dangerItem(
           "Remove account",
           "Remove your account and delete all your data. You can re-enable within 30 days by logging in.",
@@ -16839,27 +16936,27 @@ Project description: """${serviceDescription}"""`;
       });
     }
     function openChangeNameModal() {
-      var input = h("input", { class: "bq-input-text", type: "text", value: S.user && S.user.name || "", placeholder: "Your name", required: true });
+      var input = h("input", { class: "bq-input-text", type: "text", value: S2.user && S2.user.name || "", placeholder: "Your name", required: true });
       modalForm("Change name", null, [{ label: "Name", input }], "Save", function(close) {
-        return S.skapi.updateProfile({ name: input.value }).then(function() {
-          if (S.user) S.user.name = input.value;
+        return S2.skapi.updateProfile({ name: input.value }).then(function() {
+          if (S2.user) S2.user.name = input.value;
           close();
           renderAccount();
         });
       });
     }
     function openChangeEmailModal() {
-      var input = h("input", { class: "bq-input-text", type: "email", value: S.user && S.user.email || "", placeholder: "your@email.com", required: true });
+      var input = h("input", { class: "bq-input-text", type: "email", value: S2.user && S2.user.email || "", placeholder: "your@email.com", required: true });
       modalForm(
         "Change email",
         "After changing your email you'll need to verify it. A verified email is required to recover your account.",
         [{ label: "New email", input }],
         "Save",
         function(close) {
-          return S.skapi.updateProfile({ email: input.value }).then(function() {
-            if (S.user) {
-              S.user.email = input.value;
-              S.user.email_verified = false;
+          return S2.skapi.updateProfile({ email: input.value }).then(function() {
+            if (S2.user) {
+              S2.user.email = input.value;
+              S2.user.email_verified = false;
             }
             close();
             renderEmailVerification(renderChat);
@@ -16878,7 +16975,7 @@ Project description: """${serviceDescription}"""`;
         "Change password",
         function(close) {
           if (pw.value !== pw2.value) return { error: "New passwords do not match." };
-          return S.skapi.changePassword({ current_password: cur.value, new_password: pw.value }).then(function() {
+          return S2.skapi.changePassword({ current_password: cur.value, new_password: pw.value }).then(function() {
             close();
           });
         }
@@ -16900,9 +16997,9 @@ Project description: """${serviceDescription}"""`;
           err.style.display = "none";
           busy = true;
           setBtnBusy(btn, true);
-          Promise.resolve(S.skapi.disableAccount()).then(function() {
+          Promise.resolve(S2.skapi.disableAccount()).then(function() {
             clearStoredMcpToken();
-            S.user = null;
+            S2.user = null;
             close();
             renderBye();
           }).catch(function(e2) {
@@ -16953,7 +17050,7 @@ Project description: """${serviceDescription}"""`;
           if (busy) return;
           busy = true;
           setBtnBusy(btn, true);
-          Promise.resolve(S.skapi.recoverAccount(window.location.origin + window.location.pathname)).then(function() {
+          Promise.resolve(S2.skapi.recoverAccount(window.location.origin + window.location.pathname)).then(function() {
             busy = false;
             setBtnBusy(btn, false);
             note.style.display = "";
@@ -17052,36 +17149,36 @@ Project description: """${serviceDescription}"""`;
     var markedReady = null;
     function currentIdentity() {
       return {
-        projectId: S.projectId,
+        projectId: S2.projectId,
         // Prefer the SDK's formatted token. The widget takes the page's own
         // skapi-js <script> pin, and builds older than 1.8.4 have no .project_id;
         // compose the formatted token exactly as buildSystemPrompt does, because
         // the raw regional id must never reach the indexing prompt - the model
         // copies it verbatim into project_id tool calls, which the MCP schema
         // pattern rejects.
-        publicProjectId: S.skapi && S.skapi.project_id || (function() {
-          if (S.projectId && S.owner && S.skapi && S.skapi.util && typeof S.skapi.util.formatServiceId === "function") {
+        publicProjectId: S2.skapi && S2.skapi.project_id || (function() {
+          if (S2.projectId && S2.owner && S2.skapi && S2.skapi.util && typeof S2.skapi.util.formatServiceId === "function") {
             try {
-              return S.skapi.util.formatServiceId(S.projectId, S.owner);
+              return S2.skapi.util.formatServiceId(S2.projectId, S2.owner);
             } catch (e) {
             }
           }
           return void 0;
         })(),
-        owner: S.owner,
+        owner: S2.owner,
         // The chat identity, which the engine turns into the request queue
         // name. An anonymous visitor gets their DEVICE id rather than the
         // project id: the old fallback gave every anonymous visitor of a
         // project the same queue, so they would have shared one transcript
         // and head-of-line-blocked each other's turns on a single FIFO.
-        userId: S.user && S.user.user_id || (isAnonymousSession() ? anonDeviceId() : S.projectId),
+        userId: S2.user && S2.user.user_id || (isAnonymousSession() ? anonDeviceId() : S2.projectId),
         // Sends the turn's MCP tools to the project-scoped, credential-free
         // endpoint instead of the root one with an empty bearer.
         anonymous: isAnonymousSession(),
-        platform: S.aiPlatform,
-        model: S.aiModel || void 0,
-        serviceName: S.serviceName,
-        serviceDescription: S.serviceDescription
+        platform: S2.aiPlatform,
+        model: S2.aiModel || void 0,
+        serviceName: S2.serviceName,
+        serviceDescription: S2.serviceDescription
       };
     }
     var session = new ChatSession({
@@ -17130,7 +17227,7 @@ Project description: """${serviceDescription}"""`;
       },
       // The reconciler asks again which runs are still open.
       recheckFileRuns: function(projectId) {
-        if (projectId !== S.projectId) return;
+        if (projectId !== S2.projectId) return;
         void followOwnRuns();
       },
       getClearedAt: function() {
@@ -17138,7 +17235,7 @@ Project description: """${serviceDescription}"""`;
       },
       // attachment upload I/O (bunnyquery: get-signed-url + db CDN)
       uploadFile: function(a) {
-        return readyProjectSettings(S.projectId).then(function() {
+        return readyProjectSettings(S2.projectId).then(function() {
           if (uploadsBelowLevelForUser()) {
             applyUploadLevelGate();
             var err = new Error("Your access level is below the level this bucket records files at, so you cannot upload files here.");
@@ -17175,15 +17272,15 @@ Project description: """${serviceDescription}"""`;
       // "Already uploaded by this user?" from the src:: file records. The engine
       // asks only while the skip-duplicates switch is on; null means upload.
       findDuplicateUpload: function(file) {
-        var uid = S.user && S.user.user_id;
+        var uid = S2.user && S2.user.user_id;
         if (!uid) return Promise.resolve(null);
-        return findDuplicateUpload(S.skapi, file, uid, { service: S.projectId });
+        return findDuplicateUpload(S2.skapi, file, uid, { service: S2.projectId, linkOf: storedFileLink2 });
       },
       // Every linked copy of the project (one shared index for identical files): an
       // Overwrite of an original sends its copies again (engine collectLinkedCopies).
       findLinkedCopies: function() {
-        if (!S.skapi || !S.projectId || isAnonymousSession()) return Promise.resolve(null);
-        return listLinkedCopies(S.skapi, S.projectId);
+        if (!S2.skapi || !S2.projectId || isAnonymousSession()) return Promise.resolve(null);
+        return listLinkedCopies(S2.skapi, S2.projectId);
       },
       storagePathFor: function(relPath) {
         return attachmentStoragePath(relPath);
@@ -17191,8 +17288,8 @@ Project description: """${serviceDescription}"""`;
       getMimeType: function(name) {
         return mimeGetType(name);
       },
-      promptOverwrite: function(filename) {
-        return promptOverwrite(filename);
+      promptOverwrite: function(filename, storagePath) {
+        return promptOverwrite(filename, storagePath);
       },
       resetOverwriteBatch: function() {
         resetOverwriteBatch();
@@ -17236,7 +17333,7 @@ Project description: """${serviceDescription}"""`;
       });
     });
     function hostDomain() {
-      return S.opts.hostDomain || (S.opts.dev ? "skapi.app" : "skapi.com");
+      return S2.opts.hostDomain || (S2.opts.dev ? "skapi.app" : "skapi.com");
     }
     function raf2() {
       return new Promise(function(res) {
@@ -17270,17 +17367,17 @@ Project description: """${serviceDescription}"""`;
       return markedReady;
     }
     function buildSystemPrompt() {
-      var promptProjectId = S.projectId || "";
-      if (S.projectId && S.owner && S.skapi && S.skapi.util && typeof S.skapi.util.formatServiceId === "function") {
+      var promptProjectId = S2.projectId || "";
+      if (S2.projectId && S2.owner && S2.skapi && S2.skapi.util && typeof S2.skapi.util.formatServiceId === "function") {
         try {
-          promptProjectId = S.skapi.util.formatServiceId(S.projectId, S.owner);
+          promptProjectId = S2.skapi.util.formatServiceId(S2.projectId, S2.owner);
         } catch (e) {
         }
       }
       return buildChatSystemPrompt({
         projectId: promptProjectId,
-        serviceName: S.serviceName,
-        serviceDescription: S.serviceDescription,
+        serviceName: S2.serviceName,
+        serviceDescription: S2.serviceDescription,
         // The opening bubble never enters the history (it is DOM the client
         // paints), so the model is told what it opened with. Same call as
         // buildGreetingEl, so the two can never disagree.
@@ -17294,15 +17391,15 @@ Project description: """${serviceDescription}"""`;
         // reaches it has settled the fetch first: sendMessage awaits
         // readyProjectSettings on the text-only branch, and the attachment
         // branch resolves the upload group before it dispatches.
-        indexAccessGroup: projectUploadAccessGroup(S.projectId),
+        indexAccessGroup: projectUploadAccessGroup(S2.projectId),
         // Whether this chat may reach the open web. The request builders
         // attach web_fetch / web_search on the same switch, so the prompt
         // follows the tool list. Same sync cache read as the group above,
         // settled by the same readyProjectSettings before a send.
-        webAccess: webAccessEnabled(S.projectId)});
+        webAccess: webAccessEnabled(S2.projectId)});
     }
     function refreshSkapiSession() {
-      return S.skapi.getProfile({ refreshToken: true }).then(function() {
+      return S2.skapi.getProfile({ refreshToken: true }).then(function() {
         return ensureMcpGrantFresh();
       }).then(function() {
         return true;
@@ -17369,7 +17466,7 @@ Project description: """${serviceDescription}"""`;
       var batchAttachments = composerAttachments();
       var hasAttachments = batchAttachments.length > 0;
       if (!text && !hasAttachments) return;
-      if (!chatEnabled() || S.aiPlatform === "none") return;
+      if (!chatEnabled() || S2.aiPlatform === "none") return;
       recomputeAttachmentWarning();
       if (CS.attachmentWarning) {
         renderAttachmentChips();
@@ -17386,7 +17483,7 @@ Project description: """${serviceDescription}"""`;
       }
       updateComposerControls();
       if (!hasAttachments) {
-        readyProjectSettings(S.projectId).then(function() {
+        readyProjectSettings(S2.projectId).then(function() {
           session.dispatchComposedMessage(text, false);
         });
         return;
@@ -17538,7 +17635,7 @@ Project description: """${serviceDescription}"""`;
     }
     function buildLinkPartFromGroups(full, g1, g2, g3, g4, g5, g6) {
       return classifyInlineLink(full, [g1, g2, g3, g4, g5, g6], {
-        projectId: S.projectId,
+        projectId: S2.projectId,
         dbHostPrefix: "https://db." + hostDomain(),
         resolveFreshHref: function(expiredHref) {
           return refreshedExpiredLinkMap[expiredHref];
@@ -17631,7 +17728,7 @@ Project description: """${serviceDescription}"""`;
       return (n / (1024 * 1024)).toFixed(1) + " MB";
     }
     function buildIndexingLabel(name, mime, size, storagePath, reindex, continued) {
-      var nameLabel = storagePath ? storedFileLink(name, storagePath) : name;
+      var nameLabel = storagePath ? storedFileLink2(name) : name;
       if (continued) return "Indexing (continuing) " + nameLabel;
       var extras = [];
       if (mime) extras.push(mime);
@@ -17643,7 +17740,7 @@ Project description: """${serviceDescription}"""`;
       return n || "file";
     }
     function attachmentStoragePath(relPath) {
-      var uid = S.user && S.user.user_id ? S.user.user_id : "anon";
+      var uid = S2.user && S2.user.user_id ? S2.user.user_id : "anon";
       var sanitized = String(relPath == null ? "file" : relPath).split("/").map(sanitizeStorageSegment).filter(Boolean).join("/");
       return uid + "/" + (sanitized || "file");
     }
@@ -17731,15 +17828,15 @@ Project description: """${serviceDescription}"""`;
       if (checkExistence === void 0) checkExistence = true;
       var params = {
         reserved_key: uploadReservedKey(),
-        service: S.projectId,
-        owner: S.owner,
+        service: S2.projectId,
+        owner: S2.owner,
         request: "db",
         key: storagePath,
         size: file.size || 0,
         contentType: mimeTypeOfFile(file)
       };
       if (checkExistence) params.check_existence = true;
-      return S.skapi.util.request("get-signed-url", params, { auth: true }).then(function(signed) {
+      return S2.skapi.util.request("get-signed-url", params, { auth: true }).then(function(signed) {
         var form = new FormData();
         var fields = signed && signed.fields ? signed.fields : {};
         for (var name in fields) form.append(name, fields[name]);
@@ -17772,10 +17869,10 @@ Project description: """${serviceDescription}"""`;
     }
     var DECORATION_START = /^[<>:"\\|?*]/;
     function deleteFileIndexDecorations(storagePath) {
-      if (!S.skapi || typeof S.skapi.getUniqueId !== "function") return Promise.resolve();
+      if (!S2.skapi || typeof S2.skapi.getUniqueId !== "function") return Promise.resolve();
       var prefix = "src::" + storagePath;
-      return Promise.resolve(S.skapi.getUniqueId(
-        { service: S.projectId, unique_id: prefix, condition: ">=" },
+      return Promise.resolve(S2.skapi.getUniqueId(
+        { service: S2.projectId, unique_id: prefix, condition: ">=" },
         { fetchMore: false, limit: 1e3 }
       )).then(function(found) {
         var list = found && found.list || [];
@@ -17786,7 +17883,7 @@ Project description: """${serviceDescription}"""`;
         }
         return ids.reduce(function(p, uid) {
           return p.then(function() {
-            return S.skapi.deleteRecords({ service: S.projectId, unique_id: uid }).catch(function() {
+            return S2.skapi.deleteRecords({ service: S2.projectId, unique_id: uid }).catch(function() {
             });
           });
         }, Promise.resolve());
@@ -17798,19 +17895,19 @@ Project description: """${serviceDescription}"""`;
       });
     }
     function deleteFileIndexRecordDb(storagePath) {
-      if (!storagePath || !S.skapi || typeof S.skapi.deleteRecords !== "function") return Promise.resolve();
-      return resetFileIndexOnServer({ service: S.projectId, owner: S.owner || void 0, storagePath }).then(function(done) {
+      if (!storagePath || !S2.skapi || typeof S2.skapi.deleteRecords !== "function") return Promise.resolve();
+      return resetFileIndexOnServer({ service: S2.projectId, owner: S2.owner || void 0, storagePath }).then(function(done) {
         if (done) return;
         return deleteFileIndexRecordInPage(storagePath);
       });
     }
     function deleteFileIndexRecordInPage(storagePath) {
-      var doneDelete = S.skapi.deleteRecords({ service: S.projectId, unique_id: indexDoneUniqueId(storagePath) }).catch(function() {
+      var doneDelete = S2.skapi.deleteRecords({ service: S2.projectId, unique_id: indexDoneUniqueId(storagePath) }).catch(function() {
       });
-      var runDelete = S.skapi.deleteRecords({ service: S.projectId, unique_id: runIndexUniqueId(storagePath) }).catch(function() {
+      var runDelete = S2.skapi.deleteRecords({ service: S2.projectId, unique_id: runIndexUniqueId(storagePath) }).catch(function() {
       });
       return deleteFileIndexDecorations(storagePath).then(function() {
-        return S.skapi.deleteRecords({ service: S.projectId, unique_id: "src::" + storagePath }).catch(function() {
+        return S2.skapi.deleteRecords({ service: S2.projectId, unique_id: "src::" + storagePath }).catch(function() {
         });
       }).then(function() {
         return doneDelete;
@@ -17819,8 +17916,8 @@ Project description: """${serviceDescription}"""`;
       });
     }
     function mintIndexDoneMarkerDb(service, storagePath) {
-      if (!service || !storagePath || !S.skapi || typeof S.skapi.postRecord !== "function") return Promise.resolve();
-      return Promise.resolve(S.skapi.postRecord(null, {
+      if (!service || !storagePath || !S2.skapi || typeof S2.skapi.postRecord !== "function") return Promise.resolve();
+      return Promise.resolve(S2.skapi.postRecord(null, {
         service,
         unique_id: indexDoneUniqueId(storagePath),
         table: { name: "__INDEXING__", access_group: "authorized" },
@@ -17849,7 +17946,7 @@ Project description: """${serviceDescription}"""`;
     }
     function upsertIndexRunRecordDb(service, storagePath, patch) {
       if (!service || !storagePath || !patch || !patch.status) return Promise.resolve();
-      if (!S.skapi || typeof S.skapi.postRecord !== "function") return Promise.resolve();
+      if (!S2.skapi || typeof S2.skapi.postRecord !== "function") return Promise.resolve();
       var uid = runIndexUniqueId(storagePath);
       var TERMINAL = { done: true, error: true, cancelled: true };
       function patchData(base) {
@@ -17876,10 +17973,10 @@ Project description: """${serviceDescription}"""`;
         var tags = runStatusTags(patch.status);
         if (tags.length) cfg.tags = tags;
         if (reference) cfg.reference = "src::" + storagePath;
-        return S.skapi.postRecord(null, cfg);
+        return S2.skapi.postRecord(null, cfg);
       }
       function lookup() {
-        return Promise.resolve(S.skapi.getRecords({ service, unique_id: uid })).then(function(found) {
+        return Promise.resolve(S2.skapi.getRecords({ service, unique_id: uid })).then(function(found) {
           return found && found.list && found.list[0] || null;
         }).catch(function() {
           return null;
@@ -17900,7 +17997,7 @@ Project description: """${serviceDescription}"""`;
         };
         var tags = runStatusTags(patch.status);
         if (tags.length || rec.tags && rec.tags.length) update.tags = tags;
-        return Promise.resolve(S.skapi.postRecord(null, update));
+        return Promise.resolve(S2.skapi.postRecord(null, update));
       }
       function settleAsUpdate() {
         return lookup().then(function(rec) {
@@ -17942,8 +18039,8 @@ Project description: """${serviceDescription}"""`;
       return createChain();
     }
     function readFileIndexAccessGroupDb(storagePath) {
-      if (!storagePath || !S.skapi || typeof S.skapi.getRecords !== "function") return Promise.resolve(null);
-      return Promise.resolve(S.skapi.getRecords({ service: S.projectId, unique_id: "src::" + storagePath })).then(function(found) {
+      if (!storagePath || !S2.skapi || typeof S2.skapi.getRecords !== "function") return Promise.resolve(null);
+      return Promise.resolve(S2.skapi.getRecords({ service: S2.projectId, unique_id: "src::" + storagePath })).then(function(found) {
         var rec = found && found.list && found.list[0];
         return uploadAccessGroupOfRecord(rec && rec.table ? rec.table.access_group : void 0);
       }, function(err) {
@@ -17954,8 +18051,8 @@ Project description: """${serviceDescription}"""`;
       });
     }
     function readIndexRunRecordDb(storagePath) {
-      if (!storagePath || !S.skapi || typeof S.skapi.getRecords !== "function") return Promise.resolve(null);
-      return Promise.resolve(S.skapi.getRecords({ service: S.projectId, unique_id: runIndexUniqueId(storagePath) })).then(function(found) {
+      if (!storagePath || !S2.skapi || typeof S2.skapi.getRecords !== "function") return Promise.resolve(null);
+      return Promise.resolve(S2.skapi.getRecords({ service: S2.projectId, unique_id: runIndexUniqueId(storagePath) })).then(function(found) {
         var rec = found && found.list && found.list[0];
         return rec && rec.data || null;
       }, function(err) {
@@ -17965,9 +18062,9 @@ Project description: """${serviceDescription}"""`;
       });
     }
     function ensureFileIndexRecordDb(storagePath, meta, accessGroup) {
-      if (!storagePath || !S.skapi || typeof S.skapi.postRecord !== "function") return Promise.resolve();
-      return Promise.resolve(S.skapi.postRecord(null, {
-        service: S.projectId,
+      if (!storagePath || !S2.skapi || typeof S2.skapi.postRecord !== "function") return Promise.resolve();
+      return Promise.resolve(S2.skapi.postRecord(null, {
+        service: S2.projectId,
         unique_id: "src::" + storagePath,
         table: { name: "file_summaries", access_group: normalizeUploadAccessGroup(accessGroup) },
         // Deleting the file record must cascade to every record referencing it.
@@ -17986,8 +18083,8 @@ Project description: """${serviceDescription}"""`;
     function getTemporaryUrlDb(path, expires, cdn, contentType, opts) {
       opts = opts || {};
       var body = {
-        service: S.projectId,
-        owner: S.owner,
+        service: S2.projectId,
+        owner: S2.owner,
         request: "get-db",
         key: path,
         expires: expires || ATTACHMENT_URL_EXPIRES_SECONDS,
@@ -18000,7 +18097,7 @@ Project description: """${serviceDescription}"""`;
         reqOpts.stableGateway = true;
         body.nocache = previewMintCacheToken(opts.refresh);
         body.browser_cache = opts.browserCache;
-        var uid = S.user && S.user.user_id;
+        var uid = S2.user && S2.user.user_id;
         if (uid) body.uid = uid;
       }
       function unwrap(res) {
@@ -18009,7 +18106,7 @@ Project description: """${serviceDescription}"""`;
         if (/^https?:\/\//i.test(u)) return u;
         return "https://db." + hostDomain() + "/" + u;
       }
-      return S.skapi.util.request("get-signed-url", body, reqOpts).then(unwrap);
+      return S2.skapi.util.request("get-signed-url", body, reqOpts).then(unwrap);
     }
     var ATTACH_ICON_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" width="18" height="18"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>';
     var FILE_ICON_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>';
@@ -18056,9 +18153,9 @@ Project description: """${serviceDescription}"""`;
       return n;
     }
     function currentInputTokenBudget() {
-      var platform = S.aiPlatform;
+      var platform = S2.aiPlatform;
       if (!isAiPlatform(platform)) return 0;
-      return getInputTokenBudget(platform, S.aiModel, S.projectId);
+      return getInputTokenBudget(platform, S2.aiModel, S2.projectId);
     }
     function formatTokenCount(tokens) {
       if (tokens >= 1e3) {
@@ -18387,18 +18484,18 @@ Project description: """${serviceDescription}"""`;
       });
     }
     function discardUploadedFile(storagePath) {
-      if (!S.skapi || typeof S.skapi.forwardRequest !== "function" || !S.projectId) {
+      if (!S2.skapi || typeof S2.skapi.forwardRequest !== "function" || !S2.projectId) {
         return Promise.resolve({ removed: false, message: "This page cannot reach the BunnyQuery server." });
       }
-      return Promise.resolve(S.skapi.forwardRequest(null, {
-        service: S.projectId,
-        owner: S.owner || void 0,
+      return Promise.resolve(S2.skapi.forwardRequest(null, {
+        service: S2.projectId,
+        owner: S2.owner || void 0,
         url: mcpBaseUrl() + "/internal/upload-discard",
         method: "POST",
         // "$ACCESS_TOKEN" is filled in by skapi with this user's own token: the
         // server acts for the user it names and nobody else.
         headers: { "content-type": "application/json", Authorization: "Bearer $ACCESS_TOKEN" },
-        data: { project_id: S.projectId, path: storagePath }
+        data: { project_id: S2.projectId, path: storagePath }
       })).then(function(res) {
         var body = res;
         if (typeof body === "string") {
@@ -18606,17 +18703,17 @@ Project description: """${serviceDescription}"""`;
       }
     }
     function uploadsFrozenForUser() {
-      if (!S.user) return true;
-      var ag = S.user && typeof S.user.access_group === "number" ? S.user.access_group : 0;
+      if (!S2.user) return true;
+      var ag = S2.user && typeof S2.user.access_group === "number" ? S2.user.access_group : 0;
       if (uploadsBelowLevelForUser()) return true;
-      var conf = S.service && S.service.conf || {};
+      var conf = S2.service && S2.service.conf || {};
       if (!conf.freeze_database) return false;
       return ag < 99;
     }
     function uploadsBelowLevelForUser() {
-      if (!S.user || !S.projectId) return false;
-      var ag = typeof S.user.access_group === "number" ? S.user.access_group : 0;
-      var setting = projectAccessSettingForPath(S.projectId, attachmentStoragePath("file"));
+      if (!S2.user || !S2.projectId) return false;
+      var ag = typeof S2.user.access_group === "number" ? S2.user.access_group : 0;
+      var setting = projectAccessSettingForPath(S2.projectId, attachmentStoragePath("file"));
       return !canUploadAtAccessGroup(setting, ag);
     }
     function applyUploadLevelGate() {
@@ -18649,7 +18746,7 @@ Project description: """${serviceDescription}"""`;
     function setupDragAndDrop(chatEl) {
       var depth = 0, overlay = null, preparing = null;
       function showOverlay() {
-        if (overlay || S.aiPlatform === "none") return;
+        if (overlay || S2.aiPlatform === "none") return;
         overlay = h(
           "div",
           { class: "bq-drop-overlay" },
@@ -18676,13 +18773,13 @@ Project description: """${serviceDescription}"""`;
         return true;
       }
       chatEl.addEventListener("dragenter", function(e) {
-        if (!hasFiles(e) || S.aiPlatform === "none" || CS.chatSettingsOpen || uploadsFrozenForUser()) return;
+        if (!hasFiles(e) || S2.aiPlatform === "none" || CS.chatSettingsOpen || uploadsFrozenForUser()) return;
         e.preventDefault();
         depth++;
         showOverlay();
       });
       chatEl.addEventListener("dragover", function(e) {
-        if (!hasFiles(e) || S.aiPlatform === "none" || CS.chatSettingsOpen || uploadsFrozenForUser()) return;
+        if (!hasFiles(e) || S2.aiPlatform === "none" || CS.chatSettingsOpen || uploadsFrozenForUser()) return;
         e.preventDefault();
         if (e.dataTransfer) e.dataTransfer.dropEffect = "copy";
       });
@@ -18695,7 +18792,7 @@ Project description: """${serviceDescription}"""`;
         }
       });
       chatEl.addEventListener("drop", function(e) {
-        if (!hasFiles(e) || S.aiPlatform === "none" || CS.chatSettingsOpen || uploadsFrozenForUser()) return;
+        if (!hasFiles(e) || S2.aiPlatform === "none" || CS.chatSettingsOpen || uploadsFrozenForUser()) return;
         e.preventDefault();
         depth = 0;
         hideOverlay();
@@ -18778,7 +18875,7 @@ Project description: """${serviceDescription}"""`;
     }
     function imagePreviewCtx() {
       return {
-        scope: S.projectId || "default",
+        scope: S2.projectId || "default",
         mint: function(remotePath, contentType, refresh) {
           return getTemporaryUrlDb(remotePath, PREVIEW_URL_EXPIRES_SECONDS, false, contentType, {
             browserCache: PREVIEW_BROWSER_CACHE_SECONDS,
@@ -18845,7 +18942,7 @@ Project description: """${serviceDescription}"""`;
       if (inFlight) return inFlight;
       var run = (function() {
         refreshingLinkMap[expiredHref] = true;
-        var resolved = remotePath || extractRemotePathFromAttachmentHref(expiredHref, S.projectId);
+        var resolved = remotePath || extractRemotePathFromAttachmentHref(expiredHref, S2.projectId);
         if (!resolved) return Promise.reject(new Error("Unable to refresh this expired attachment link."));
         return getPublicTemporaryUrl(resolved).then(function(fresh) {
           refreshedExpiredLinkMap[expiredHref] = fresh;
@@ -18910,8 +19007,8 @@ Project description: """${serviceDescription}"""`;
       });
     }
     function getClearHistoryStorageKey() {
-      if (!S.projectId || S.aiPlatform === "none") return "";
-      var key = SK.clearHorizon + ":" + S.projectId + "#" + S.aiPlatform;
+      if (!S2.projectId || S2.aiPlatform === "none") return "";
+      var key = SK.clearHorizon + ":" + S2.projectId + "#" + S2.aiPlatform;
       if (isAnonymousSession()) key += "#" + anonDeviceId();
       return key;
     }
@@ -19042,7 +19139,7 @@ Project description: """${serviceDescription}"""`;
       return modal;
     }
     function chatEnabled() {
-      return S.aiPlatform !== "none";
+      return S2.aiPlatform !== "none";
     }
     function honourPageFonts(el) {
       try {
@@ -19245,7 +19342,7 @@ Project description: """${serviceDescription}"""`;
             else wrongBtn.addEventListener("click", function(e) {
               e.stopPropagation();
               wrongBtn.disabled = true;
-              readyProjectSettings(S.projectId).then(function() {
+              readyProjectSettings(S2.projectId).then(function() {
                 session.reportWrongAnswer(msg);
               });
             });
@@ -19281,7 +19378,7 @@ Project description: """${serviceDescription}"""`;
       return service + "|" + user;
     }
     function myUserId() {
-      return S.user && S.user.user_id || "";
+      return S2.user && S2.user.user_id || "";
     }
     function byTime(a, b) {
       return a.at - b.at;
@@ -19290,11 +19387,11 @@ Project description: """${serviceDescription}"""`;
       return /NOT_EXISTS|not exist/i.test(String(err && (err.code || err.message) || err));
     }
     function loadChatUploads() {
-      var svc = S.projectId, user = myUserId(), key = uploadsKey(svc, user);
-      if (!svc || !user || isAnonymousSession() || !S.skapi || typeof S.skapi.getRecords !== "function") return Promise.resolve();
+      var svc = S2.projectId, user = myUserId(), key = uploadsKey(svc, user);
+      if (!svc || !user || isAnonymousSession() || !S2.skapi || typeof S2.skapi.getRecords !== "function") return Promise.resolve();
       var records = [];
       return readPages(function(o) {
-        return Promise.resolve(S.skapi.getRecords(Object.assign({ service: svc }, chatUploadQuery(user)), o)).catch(function(err) {
+        return Promise.resolve(S2.skapi.getRecords(Object.assign({ service: svc }, chatUploadQuery(user)), o)).catch(function(err) {
           if (noRecords(err)) return null;
           throw err;
         });
@@ -19308,7 +19405,7 @@ Project description: """${serviceDescription}"""`;
         chatUploads[key] = read.concat((chatUploads[key] || []).filter(function(u) {
           return !known[u.id];
         })).sort(byTime);
-        if (S.projectId === svc) {
+        if (S2.projectId === svc) {
           if (read.length) renderMessages();
           void followOwnRuns();
         }
@@ -19331,7 +19428,7 @@ Project description: """${serviceDescription}"""`;
       });
       function write(record, attempt) {
         record.data.written = Date.now();
-        return Promise.resolve(S.skapi.postRecord(null, Object.assign({ service }, record))).then(function(saved) {
+        return Promise.resolve(S2.skapi.postRecord(null, Object.assign({ service }, record))).then(function(saved) {
           if (/::0$/.test(record.unique_id)) upload.at = chatUploadTime(upload.at, record, saved);
         }).catch(function(err) {
           if (/already taken/i.test(String(err && err.message || err))) return;
@@ -19351,8 +19448,8 @@ Project description: """${serviceDescription}"""`;
     function conversationRows() {
       return chatRows(
         CS.messages,
-        chatUploads[uploadsKey(S.projectId, myUserId())] || [],
-        { platform: S.aiPlatform, clearedAt: getClearedAt(), whole: !!CS.historyEndOfList }
+        chatUploads[uploadsKey(S2.projectId, myUserId())] || [],
+        { platform: S2.aiPlatform, clearedAt: getClearedAt(), whole: !!CS.historyEndOfList }
       );
     }
     function buildUploadEl(upload) {
@@ -19396,14 +19493,14 @@ Project description: """${serviceDescription}"""`;
     }
     var OWN_RUNS_MS = 6 * 60 * 60 * 1e3;
     function followOwnRuns() {
-      var svc = S.projectId, me = myUserId();
+      var svc = S2.projectId, me = myUserId();
       var recent = (chatUploads[uploadsKey(svc, me)] || []).some(function(u) {
         return Date.now() - u.at < OWN_RUNS_MS;
       });
       if (!svc || !me || !recent) return Promise.resolve();
       var paths = [], info = {}, queue = me + BG_INDEXING_QUEUE_SUFFIX2;
       return readPages(function(o) {
-        return Promise.resolve(S.skapi.getRecords({ service: svc, table: { name: "__INDEXING__", access_group: "authorized" }, tag: "bq_index_working" }, o)).catch(function(err) {
+        return Promise.resolve(S2.skapi.getRecords({ service: svc, table: { name: "__INDEXING__", access_group: "authorized" }, tag: "bq_index_working" }, o)).catch(function(err) {
           if (noRecords(err)) return null;
           throw err;
         });
@@ -19415,18 +19512,18 @@ Project description: """${serviceDescription}"""`;
           info[run.path] = { owner: me, filename: run.info.filename };
         });
       }).then(function() {
-        if (S.projectId === svc) session.syncFileRuns(svc, paths, info);
+        if (S2.projectId === svc) session.syncFileRuns(svc, paths, info);
       }).catch(function(err) {
         console.warn("[bunnyquery] open indexing runs could not be read", err);
       });
     }
     function greetingParts() {
       return buildChatGreeting({
-        projectName: S.serviceName,
+        projectName: S2.serviceName,
         // A project can replace the sentence entirely from its settings page.
         // A SYNC cache read, so it is '' until the settings fetch settles --
         // refreshGreetingEl below is what picks it up when it lands.
-        custom: projectChatGreeting(S.projectId)
+        custom: projectChatGreeting(S2.projectId)
       });
     }
     function refreshGreetingEl() {
@@ -19438,8 +19535,8 @@ Project description: """${serviceDescription}"""`;
       cur.parentNode.replaceChild(next, cur);
     }
     function buildStartersEl() {
-      if (CS.messages.length || CS.loadingHistory || !chatEnabled() || S.aiPlatform === "none") return null;
-      var own = S.opts.starterQuestions;
+      if (CS.messages.length || CS.loadingHistory || !chatEnabled() || S2.aiPlatform === "none") return null;
+      var own = S2.opts.starterQuestions;
       var list = own === false ? [] : Array.isArray(own) ? own : chatStarterQuestions();
       list = list.filter(function(q) {
         return typeof q === "string" && q.trim();
@@ -19580,16 +19677,16 @@ Project description: """${serviceDescription}"""`;
       });
     }
     function renderChat() {
-      primeProjectSettings(S.projectId);
+      primeProjectSettings(S2.projectId);
       (function(openedFor2) {
         readyProjectSettings(openedFor2).then(function() {
-          if (S.projectId === openedFor2) {
+          if (S2.projectId === openedFor2) {
             refreshGreetingEl();
             applyUploadLevelGate();
           }
         });
-      })(S.projectId);
-      clearImagePreviewCache(S.projectId || "default");
+      })(S2.projectId);
+      clearImagePreviewCache(S2.projectId || "default");
       chatScrollAnchor.forget();
       for (var uk in unavailableLinkMap) delete unavailableLinkMap[uk];
       var prevMessages = CS.messages || [];
@@ -19642,7 +19739,7 @@ Project description: """${serviceDescription}"""`;
           }
         });
         CS.settingsBtnEl = settingsBtn;
-        var headerRight = isAnonymousSession() ? S.opts.showLogin === false ? null : h("button", {
+        var headerRight = isAnonymousSession() ? S2.opts.showLogin === false ? null : h("button", {
           class: "bq-link",
           type: "button",
           title: "Login",
@@ -19663,7 +19760,7 @@ Project description: """${serviceDescription}"""`;
           )
         );
         var chatArea;
-        if (S.aiPlatform === "none") {
+        if (S2.aiPlatform === "none") {
           chatArea = h(
             "div",
             { class: "bq-chat" },
@@ -19772,7 +19869,7 @@ Project description: """${serviceDescription}"""`;
         if (!attachDisabled) setupDragAndDrop(chatArea);
         return h("div", { class: "bq-meta" }, header, chatArea);
       });
-      if (S.aiPlatform === "none") return;
+      if (S2.aiPlatform === "none") return;
       void loadChatUploads();
       loadMarked().then(function() {
         renderMessages();
@@ -19805,7 +19902,7 @@ Project description: """${serviceDescription}"""`;
     }
     function openModal(builder, opts) {
       var dismissible = !(opts && opts.dismissible === false);
-      var root = h("div", { class: "bq-modal-root", "data-bq-theme": S.theme });
+      var root = h("div", { class: "bq-modal-root", "data-bq-theme": S2.theme });
       var backdrop = h("div", { class: "bq-modal-backdrop" });
       var close = function() {
         if (root.parentNode) root.parentNode.removeChild(root);
@@ -19854,12 +19951,12 @@ Project description: """${serviceDescription}"""`;
     }
     var accessGroupChain = Promise.resolve();
     function resolveUploadAccessGroup(storagePath) {
-      return readyProjectSettings(S.projectId).then(function() {
+      return readyProjectSettings(S2.projectId).then(function() {
         return decideUploadAccessGroup(storagePath);
       });
     }
     function decideUploadAccessGroup(storagePath) {
-      var svc = S.projectId;
+      var svc = S2.projectId;
       if (!projectAsksUploadAccessForPath(svc, storagePath)) return Promise.resolve(projectUploadAccessGroupForPath(svc, storagePath));
       var fallback = projectUploadAccessGroup(svc);
       if (accessGroupState.sticky) return Promise.resolve(accessGroupState.sticky);
@@ -19936,7 +20033,21 @@ Project description: """${serviceDescription}"""`;
         return fallback;
       });
     }
-    function promptOverwrite(filename) {
+    function storedFileLink2(path) {
+      return getTemporaryUrlDb(path, 300, false);
+    }
+    function showStoredFile(path) {
+      var tab = window.open("", "_blank");
+      getTemporaryUrlDb(path, 600, true).then(function(url) {
+        if (tab) {
+          tab.opener = null;
+          tab.location.replace(url);
+        }
+      }).catch(function() {
+        if (tab) tab.close();
+      });
+    }
+    function promptOverwrite(filename, storagePath) {
       if (overwriteState.sticky) return Promise.resolve(overwriteState.sticky);
       overwriteState.applyToAll = false;
       return new Promise(function(resolve) {
@@ -19952,29 +20063,46 @@ Project description: """${serviceDescription}"""`;
             applyCb,
             h("span", { text: "Apply to all remaining files" })
           );
+          var about = null;
+          if (storagePath) {
+            var when = h("span", { class: "bq-overwrite-when", text: "Looking up the file..." });
+            about = h(
+              "div",
+              { class: "bq-overwrite-about" },
+              when,
+              h("button", { class: "bq-overwrite-show", type: "button", onclick: function() {
+                showStoredFile(storagePath);
+              } }, OVERWRITE_QUESTION.show)
+            );
+            describeStoredCopy(S2.skapi, S2.projectId, storagePath, storedFileLink2).then(function(d) {
+              when.textContent = d.text;
+            });
+          }
           return h(
             "div",
             { class: "bq-modal" },
-            h("div", { class: "bq-modal-delete-header" }, h("span", { text: "File already exists" })),
+            h("div", { class: "bq-modal-delete-header" }, h("span", { text: OVERWRITE_QUESTION.title })),
             h(
               "p",
               { class: "bq-modal-desc" },
-              "A file named \u201C" + filename + "\u201D already exists. Skip it, keep the existing file and just reindex it, or overwrite it completely?"
+              "A file named \u201C" + filename + "\u201D already exists."
             ),
-            h("p", { class: "bq-modal-desc", text: "Re-indexing also removes everything search has learned about this file from people's questions and corrections." }),
+            about,
+            h("p", { class: "bq-modal-desc", text: OVERWRITE_QUESTION.hint }),
+            h("p", { class: "bq-modal-desc", text: OVERWRITE_QUESTION.learned }),
             applyLabel,
             h(
               "div",
-              { class: "bq-modal-btns" },
+              { class: "bq-modal-btns bq-overwrite-btns" },
               h("button", { class: "btn btn--outline", type: "button", onclick: function() {
                 chooseOverwrite("skip");
-              } }, "Skip"),
+              } }, OVERWRITE_QUESTION.skip),
               h("button", { class: "btn btn--outline", type: "button", onclick: function() {
                 chooseOverwrite("reindex");
-              } }, "Reindex only"),
+              } }, OVERWRITE_QUESTION.reindex),
               h("button", { class: "btn btn--danger", type: "button", onclick: function() {
                 chooseOverwrite("overwrite");
-              } }, "Overwrite")
+              } }, OVERWRITE_QUESTION.overwrite)
             )
           );
         }, { dismissible: false });
@@ -20014,14 +20142,14 @@ Project description: """${serviceDescription}"""`;
         } }, "Close");
         var reindexBtn = null;
         if (duplicates.length) {
-          body.push(h("p", { class: "bq-modal-desc", text: "This account had already uploaded these files, with the same name and size. The stored copy was attached to your message; nothing was uploaded or indexed again." }));
+          body.push(h("p", { class: "bq-modal-desc", text: "This account had already uploaded these files, with the same name and content. The stored copy was attached to your message; nothing was uploaded or indexed again." }));
           body.push(h(
             "div",
             { class: "bq-upload-error-list" },
             h(
               "div",
               { class: "bq-upload-error-group" },
-              h("p", { class: "bq-upload-error-heading", text: "already uploaded (same name and size)" }),
+              h("p", { class: "bq-upload-error-heading", text: "already uploaded (same name and content)" }),
               h(
                 "ul",
                 { class: "bq-upload-error-files" },
@@ -20063,23 +20191,23 @@ Project description: """${serviceDescription}"""`;
       return { raw, platform: normalized, model, hasPlatform: normalized !== "none" };
     }
     function applyAgentConfig() {
-      var conn = S.service || {};
+      var conn = S2.service || {};
       var raw = conn.ai_agent || "";
       var parsed = parseAiAgentValue2(raw);
-      S.aiPlatform = parsed.platform;
-      S.aiModel = parsed.model;
-      setProjectContextWindow(S.projectId, parseAiAgentValue(raw).contextWindow);
-      S.serviceName = conn.service_name || "";
-      S.serviceDescription = conn.service_description || "";
+      S2.aiPlatform = parsed.platform;
+      S2.aiModel = parsed.model;
+      setProjectContextWindow(S2.projectId, parseAiAgentValue(raw).contextWindow);
+      S2.serviceName = conn.service_name || "";
+      S2.serviceDescription = conn.service_description || "";
     }
     function logout() {
       showLoading();
       clearStoredMcpToken();
       Promise.resolve().then(function() {
-        return S.skapi.logout();
+        return S2.skapi.logout();
       }).catch(function() {
       }).then(function() {
-        S.user = null;
+        S2.user = null;
         if (anonymousAllowed()) return enterAfterLogin();
         renderLogin();
       });
@@ -20087,8 +20215,8 @@ Project description: """${serviceDescription}"""`;
     function enterAfterLogin() {
       showLoading();
       return Promise.resolve().then(function() {
-        return S.user ? S.user : getProfile().then(function(u) {
-          S.user = u;
+        return S2.user ? S2.user : getProfile().then(function(u) {
+          S2.user = u;
           return u;
         });
       }).then(function(u) {
@@ -20096,7 +20224,7 @@ Project description: """${serviceDescription}"""`;
       }).then(function() {
         return loadServiceInfo();
       }).then(function(conn) {
-        if (conn) S.service = conn;
+        if (conn) S2.service = conn;
         applyAgentConfig();
       }).then(function() {
         renderChat();
@@ -20109,7 +20237,7 @@ Project description: """${serviceDescription}"""`;
       showLoading();
       return loadServiceInfo().then(function(conn) {
         if (conn) {
-          S.service = conn;
+          S2.service = conn;
           applyAgentConfig();
         }
       }).catch(function() {
@@ -20119,7 +20247,7 @@ Project description: """${serviceDescription}"""`;
       if (isInboundPlatformOAuth()) {
         stashInboundPlatformOAuth();
         return getProfile().then(function(user) {
-          S.user = user;
+          S2.user = user;
           if (user) {
             returnOAuthToMCP();
             return;
@@ -20154,7 +20282,7 @@ Project description: """${serviceDescription}"""`;
       }
       if (getQueryParam("code") || getQueryParam("oauth")) cleanUrl();
       return getProfile().then(function(user) {
-        S.user = user;
+        S2.user = user;
         if (!user) {
           if (anonymousAllowed()) return enterAfterLogin();
           renderLogin();
@@ -20177,7 +20305,7 @@ Project description: """${serviceDescription}"""`;
       });
     }
     function init(skapi, target, opts) {
-      if (S.booted) {
+      if (S2.booted) {
         console.warn("[bunnyquery] already initialised");
         return PUBLIC;
       }
@@ -20187,8 +20315,8 @@ Project description: """${serviceDescription}"""`;
       }
       var mountEl = typeof target === "string" ? document.getElementById(target) : target;
       if (!mountEl) throw new Error("BunnyQuery.init: mount element not found: " + target);
-      S.skapi = skapi;
-      S.opts = Object.assign({
+      S2.skapi = skapi;
+      S2.opts = Object.assign({
         // null follows the visitor's OS colour mode; "light" / "dark" fixes
         // the starting mode. Either way a mode the visitor picks in the
         // widget is saved and wins on later visits.
@@ -20280,26 +20408,26 @@ Project description: """${serviceDescription}"""`;
         // Needs skapi-js 2.5.0 or newer on the page; an older one leaves it off.
         statusPush: false
       }, opts || {});
-      S.mountEl = mountEl;
+      S2.mountEl = mountEl;
       clear(mountEl);
-      S.root = h("div", { class: "bq-agent" });
-      mountEl.appendChild(S.root);
-      if (typeof S.opts.bubbleFace === "string" && S.opts.bubbleFace) {
-        S.root.style.setProperty("--bq-bubble-face", 'url("' + S.opts.bubbleFace.replace(/"/g, '\\"') + '")');
+      S2.root = h("div", { class: "bq-agent" });
+      mountEl.appendChild(S2.root);
+      if (typeof S2.opts.bubbleFace === "string" && S2.opts.bubbleFace) {
+        S2.root.style.setProperty("--bq-bubble-face", 'url("' + S2.opts.bubbleFace.replace(/"/g, '\\"') + '")');
       }
       applyTheme(loadTheme());
       followOsTheme();
-      S.booted = true;
+      S2.booted = true;
       console.log("[bunnyquery] v" + BQ_VERSION);
-      var canStream = skapiSupportsStreaming(S.skapi);
+      var canStream = skapiSupportsStreaming(S2.skapi);
       if (!canStream) {
         console.warn(
           "[bunnyquery] this page's skapi-js has no forwardRequestStream/forwardRequestFinalize, so skapi's half of the stream flag would be dropped and every reply would read back empty. Replies are buffered - update skapi-js to stream them."
         );
       }
       configureProjectSettings(function(service) {
-        if (!S.skapi || typeof S.skapi.getRecords !== "function") return Promise.resolve(null);
-        return Promise.resolve(S.skapi.getRecords({ service, unique_id: PROJECT_SETTINGS_UNIQUE_ID })).then(function(res) {
+        if (!S2.skapi || typeof S2.skapi.getRecords !== "function") return Promise.resolve(null);
+        return Promise.resolve(S2.skapi.getRecords({ service, unique_id: PROJECT_SETTINGS_UNIQUE_ID })).then(function(res) {
           var rec = res && res.list && res.list[0] || null;
           return rec && rec.data || null;
         });
@@ -20314,7 +20442,7 @@ Project description: """${serviceDescription}"""`;
           var prefix = "pass::" + storagePath + "#";
           var ids = [], seen = {};
           return readPages(function(opts2) {
-            return S.skapi.getUniqueId({ service, unique_id: prefix, condition: ">=" }, opts2);
+            return S2.skapi.getUniqueId({ service, unique_id: prefix, condition: ">=" }, opts2);
           }, function(found) {
             var list = found && found.list || [];
             for (var i = 0; i < list.length; i++) {
@@ -20331,13 +20459,13 @@ Project description: """${serviceDescription}"""`;
           });
         },
         readIndexProgress: function(service, storagePath) {
-          return S.skapi.getRecords({ service, unique_id: "prog::" + storagePath }).then(function(found) {
+          return S2.skapi.getRecords({ service, unique_id: "prog::" + storagePath }).then(function(found) {
             return found && found.list && found.list[0] && found.list[0].data || null;
           });
         },
         csrHistoryItemLookup: function(fullId, service, owner) {
-          var signedIn = !!(S.skapi && S.skapi.session);
-          return S.skapi.util.request("csr-poll", { id: fullId, service, owner }, { auth: signedIn });
+          var signedIn = !!(S2.skapi && S2.skapi.session);
+          return S2.skapi.util.request("csr-poll", { id: fullId, service, owner }, { auth: signedIn });
         },
         // Durable index markers. Both read S lazily at call time — S.skapi /
         // S.projectId are not set yet when init() runs.
@@ -20359,51 +20487,51 @@ Project description: """${serviceDescription}"""`;
         // widget fell back to the client-driven CONTINUE loop capped at
         // MAX_INDEXING_RESUME_PASSES, which needs the tab kept open and stops early
         // on a big file. Pass windowedIndexing: false in init opts to opt back out.
-        windowedIndexing: S.opts.windowedIndexing !== false,
+        windowedIndexing: S2.opts.windowedIndexing !== false,
         // single-pass files: the worker writes their done:: / run:: (opt-in, see defaults)
-        workerIndexEndings: S.opts.workerIndexEndings === true,
+        workerIndexEndings: S2.opts.workerIndexEndings === true,
         // Client-side attachment parsers (e.g. an .hwp parser) passed via init opts.
-        attachmentParsers: S.opts.attachmentParsers || void 0,
+        attachmentParsers: S2.opts.attachmentParsers || void 0,
         // Web access for chat answers. Handed over ONLY when the embedder
         // pinned it: an undefined here means "ask the project", and the engine
         // then reads the project's `web_access` setting when it builds each
         // chat request (off unless the owner turned it on). Passing the null
         // default through would read as a decision.
-        webAccess: typeof S.opts.webAccess === "boolean" ? S.opts.webAccess : void 0,
+        webAccess: typeof S2.opts.webAccess === "boolean" ? S2.opts.webAccess : void 0,
         // Skip duplicate uploads. Same hand-over rule: only a pinned boolean is
         // passed, and the project's setting is the ceiling the engine applies.
-        skipDuplicateFiles: typeof S.opts.skipDuplicateFiles === "boolean" ? S.opts.skipDuplicateFiles : void 0,
+        skipDuplicateFiles: typeof S2.opts.skipDuplicateFiles === "boolean" ? S2.opts.skipDuplicateFiles : void 0,
         // OpenAI MCP tool-list reuse across chat turns: on unless an explicit false.
-        reuseMcpToolList: S.opts.reuseMcpToolList !== false,
+        reuseMcpToolList: S2.opts.reuseMcpToolList !== false,
         // ---- live streaming (mirrored in agent.vue's ai_agent.ts) --------
         // Streaming itself is not passed: the engine streams whenever the two
         // hooks below are handed over, which skapiEngineTransport does only when
         // canStream. What the embedder chooses is the socket: `liveStreaming` here
         // is the engine's socket-delivery key. ANDed with canStream so a page whose
         // SDK cannot stream never asks for a socket on a buffered reply.
-        liveStreaming: canStream && S.opts.liveStreaming === true,
+        liveStreaming: canStream && S2.opts.liveStreaming === true,
         // ---- request status push (mirrored in agent.vue's ai_agent.ts) ----
         // Only an explicit true, and only when the page's skapi-js has the hooks
         // (2.5.0 or newer); the engine then does nothing different without them.
-        statusPush: S.opts.statusPush === true && !!S.skapi && typeof S.skapi.onRequestStatus === "function",
-        onRequestStatus: S.skapi && typeof S.skapi.onRequestStatus === "function" ? S.skapi.onRequestStatus.bind(S.skapi) : void 0,
-        isRequestStatusLive: S.skapi && typeof S.skapi.isRequestStatusLive === "function" ? S.skapi.isRequestStatusLive.bind(S.skapi) : void 0
+        statusPush: S2.opts.statusPush === true && !!S2.skapi && typeof S2.skapi.onRequestStatus === "function",
+        onRequestStatus: S2.skapi && typeof S2.skapi.onRequestStatus === "function" ? S2.skapi.onRequestStatus.bind(S2.skapi) : void 0,
+        isRequestStatusLive: S2.skapi && typeof S2.skapi.isRequestStatusLive === "function" ? S2.skapi.isRequestStatusLive.bind(S2.skapi) : void 0
         // The transport: dispatch and history, plus the finalize hook that stores
         // a streamed turn's kept version and the chunk reader that is the second
         // half of the durability guarantee. The two optional hooks are handed
         // over only when canStream says the SDK has them. skapiEngineTransport
         // says what each one is for, and picks the family.
       }, skapiEngineTransport(canStream)));
-      if (!S._resizeBound && typeof window !== "undefined" && window.addEventListener) {
-        S._resizeBound = true;
+      if (!S2._resizeBound && typeof window !== "undefined" && window.addEventListener) {
+        S2._resizeBound = true;
         window.addEventListener("resize", function() {
           scheduleAttachmentOverflowRecompute();
           scrollToBottomIfSticky();
           ensureHistoryFillsViewport();
         });
       }
-      if (!S._visBound && typeof document !== "undefined" && document.addEventListener) {
-        S._visBound = true;
+      if (!S2._visBound && typeof document !== "undefined" && document.addEventListener) {
+        S2._visBound = true;
         document.addEventListener("visibilitychange", function() {
           if (document.visibilityState === "hidden") {
             if (session && session.pausePolling) session.pausePolling("hidden");
@@ -20412,24 +20540,24 @@ Project description: """${serviceDescription}"""`;
           if (document.visibilityState === "visible") {
             if (session && session.reconcileNow) void session.reconcileNow("visible");
             if (session && session.resumePolling) void session.resumePolling("hidden");
-            if (S.user && mcpGrantNeedsRefresh(S.user)) {
+            if (S2.user && mcpGrantNeedsRefresh(S2.user)) {
               Promise.resolve().then(ensureMcpGrantFresh).catch(function() {
               });
             }
           }
         });
       }
-      if (!S._loginBound && S.skapi) {
+      if (!S2._loginBound && S2.skapi) {
         var loginListeners = null;
         try {
-          loginListeners = S.skapi.onLogin;
+          loginListeners = S2.skapi.onLogin;
         } catch (e) {
           loginListeners = null;
         }
         if (Array.isArray(loginListeners)) {
-          S._loginBound = true;
+          S2._loginBound = true;
           try {
-            S.skapi.onLogin = function(u) {
+            S2.skapi.onLogin = function(u) {
               if (u && session && session.noteSignedIn) session.noteSignedIn();
             };
           } catch (e) {
@@ -20451,7 +20579,7 @@ Project description: """${serviceDescription}"""`;
       toggleTheme,
       logout,
       version: BQ_VERSION,
-      _state: S
+      _state: S2
       // exposed for later-phase modules / debugging
     };
     if (typeof window !== "undefined") {
