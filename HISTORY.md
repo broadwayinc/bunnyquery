@@ -25,6 +25,18 @@ A few notes on how to read this:
 
 ---
 
+## Not published yet
+
+- **Deleting files from the chat, with 7 days to undo.** Asked to delete files, the AI shows the exact list and asks;
+  only the user's yes in their next message deletes them, and only that list. To make that hold, every chat request now
+  carries a mark of the message it answers (`turn` on the MCP address, `ChatTurnContext.message`); the server offers
+  deleting only to a chat that sends it. "Undo that" brings the files back with the access they had, and they are read again.
+
+- **An answer made up without looking.** Gemini listed files and a tenant that do not exist, and ended its answer with
+  "[Retrieval note, not shown to the user: ... tools searchText]" though it had called nothing. That is our own note of
+  what an earlier answer used: it was put at the end of the model's earlier answers, so the model wrote one as well
+  instead of searching. The note is now on the question it belongs to, and one a model writes is not shown or sent back.
+
 ## 1.30.0 (2026-12-28)
 
 - **Answers go by the newest version.** Renewed leases were uploaded, and answers still came from the old ones. The

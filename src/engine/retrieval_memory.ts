@@ -30,8 +30,8 @@
  * leak a page of a document into every later turn.
  *
  * HOW IT REACHES THE MODEL. buildBoundedChatMessages appends the formatted note
- * to the LLM copy of the assistant turn it belongs to (never the displayed
- * bubble), for the newest RETRIEVAL_NOTES_MAX turns and within
+ * to the LLM copy of the question that turn answered (never the displayed
+ * bubble, and never the answer: see budget.ts applyRetrievalNotes), for the newest RETRIEVAL_NOTES_MAX turns and within
  * RETRIEVAL_NOTES_TOKEN_BUDGET tokens, so the memory is bounded however long
  * the chat gets. A host that never attaches `_retrieval` sees byte-identical
  * requests to today.
@@ -68,7 +68,7 @@ export const RETRIEVAL_NOTES_TOKEN_BUDGET = 1200;
 export const RETRIEVAL_NOTE_MAX_ITEMS = 8;
 /** Hard cap on one formatted note. */
 export const RETRIEVAL_NOTE_MAX_CHARS = 600;
-/** The marker a carried note opens with; also what keeps it out of the model's own voice. */
+/** The marker a carried note opens with. */
 export const RETRIEVAL_NOTE_PREFIX = '[Retrieval note, not shown to the user';
 
 // Argument keys the BunnyQuery tools spell a file, a table and a group with.
@@ -331,6 +331,13 @@ export function providerBodyWasRead(body: any): boolean {
 	return Array.isArray(body.content) || Array.isArray(body.output);
 }
 
+/** An answer without a retrieval note the model wrote itself (it copied ours; it is never true). */
+export function withoutWrittenNote(text: string): string {
+	var at = typeof text === 'string' ? text.indexOf(RETRIEVAL_NOTE_PREFIX) : -1;
+	if (at === -1) return text;
+	return text.replace(/\s*\[Retrieval note, not shown to the user[^\n]*(?:\]|$)/g, '').trim();
+}
+
 /** True when the value is a note this module produced (or an equivalent shape). */
 export function isRetrievalNote(value: any): value is RetrievalNote {
 	return !!value && typeof value === 'object'
@@ -374,7 +381,7 @@ export function formatRetrievalNote(note: RetrievalNote | null | undefined): str
 	}
 	if (note.tools.length) parts.push('tools ' + note.tools.join(', '));
 	if (note.web) parts.push('web tool used');
-	var line = RETRIEVAL_NOTE_PREFIX + ': this turn used ' + parts.join(' | ') + ']';
+	var line = RETRIEVAL_NOTE_PREFIX + ': to answer this, the tools read ' + parts.join(' | ') + ']';
 	if (line.length > RETRIEVAL_NOTE_MAX_CHARS) {
 		line = line.slice(0, RETRIEVAL_NOTE_MAX_CHARS - 4) + '...]';
 	}

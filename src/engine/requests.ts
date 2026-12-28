@@ -12,6 +12,7 @@
  *                                    state that stays in the consumer, not here;
  *                                    only the BgTaskEntry TYPE lives here)
  */
+import { withoutWrittenNote } from './retrieval_memory';
 import { platformApiUrl, type AiPlatformName } from './platforms';
 import { buildIndexingSystemPrompt, buildIndexingUserMessage, buildIndexingContinueMessage, buildIndexingRenderMessage, buildIndexingRenderContinueTemplate, buildIndexingMediaMessage, buildIndexingMediaContinueTemplate, buildIndexingWindowMessage } from './prompts';
 import { fileExt, imageUrlsIn } from './file_name';
@@ -187,8 +188,11 @@ const mcpIndexingUrl = (platform: AiPlatformName = 'openai', model?: string) =>
 // indexing, and none of the owner, hosting, ticket, secret-key or user-management tools. The
 // server treats a profile as a narrowing of what the caller may see, so it is safe on the
 // anonymous /p/ route too. Reliability plan 4.2 (2026-10-12).
-const mcpChatUrl = (endpointUrl: string, platform: AiPlatformName, model?: string) =>
-	withMcpParams(endpointUrl, { profile: 'chat', ctx: mcpContextParam(platform, model), wait: mcpSlowCallWait(platform) });
+//
+// `turn` names the user's message this request answers. The server deletes files only in a later
+// message than the one it asked in (mcp file-delete.js), and offers deleting only when it is there.
+const mcpChatUrl = (endpointUrl: string, platform: AiPlatformName, model?: string, turn?: ChatTurnContext) =>
+	withMcpParams(endpointUrl, { profile: 'chat', ctx: mcpContextParam(platform, model), wait: mcpSlowCallWait(platform), turn: turn?.message });
 
 /**
  * Where a chat turn's MCP tools point, and what they authenticate with.
@@ -868,6 +872,8 @@ export type ChatTurnContext = {
 	 * fetch a list of tools from the MCP server again at each turn."
 	 */
 	reuseMcpToolList?: boolean;
+	/** The user's message this request answers: the same for every resend of that message. */
+	message?: string;
 	/** Who the turn runs as. Part of the listing key: a different user can see a different list. */
 	userId?: string;
 	/** Written by the builder: the key this turn's listing is stored under. */
@@ -1166,7 +1172,7 @@ export async function callClaudeWithPublicMcp(
 		fileUrls,
 		mcpServer: {
 			name: MCP_NAME,
-			url: mcpChatUrl(endpoint.url, 'claude', model || DEFAULT_CLAUDE_MODEL),
+			url: mcpChatUrl(endpoint.url, 'claude', model || DEFAULT_CLAUDE_MODEL, turn),
 			// Omitted entirely for an anonymous turn; the `if (mcpServer.authorizationToken)`
 			// guard below drops the key rather than sending an empty one.
 			authorizationToken: endpoint.token,
@@ -1194,7 +1200,7 @@ export async function callOpenAIWithPublicMcp(
 	const endpoint = mcpEndpointFor(mcpScope?.anonymous, mcpScope?.publicProjectId, service);
 	const resolvedModel = model || DEFAULT_OPENAI_MODEL;
 	const imageDetail = getOpenAIImageDetail(resolvedModel);
-	const serverUrl = mcpChatUrl(endpoint.url, 'openai', resolvedModel);
+	const serverUrl = mcpChatUrl(endpoint.url, 'openai', resolvedModel, turn);
 	// The project's web switch: host option, then the `web_access` setting, then
 	// off. Awaited so the first turn after a page load reads the stored value.
 	const web = await resolveWebAccess(service);
@@ -1210,7 +1216,8 @@ export async function callOpenAIWithPublicMcp(
 		turn.mcpToolsService = undefined;
 		turn.mcpToolsItemId = undefined;
 		if (turn.reuseMcpToolList && !mcpListToolsReuseOff && !mcpListToolsOffStored(service)) {
-			turn.mcpToolsKey = mcpListToolsKey(serverUrl, mcpScope?.anonymous, service, mcpScope?.publicProjectId, turn.userId);
+			// without the message's own mark, which is another one each time
+			turn.mcpToolsKey = mcpListToolsKey(mcpChatUrl(endpoint.url, 'openai', resolvedModel), mcpScope?.anonymous, service, mcpScope?.publicProjectId, turn.userId);
 			turn.mcpToolsService = service;
 			listedTools = mcpListToolsCache.get(turn.mcpToolsKey);
 			turn.mcpToolsInjected = !!listedTools;
@@ -1396,7 +1403,7 @@ export async function callWirePlatformWithPublicMcp(
 				})),
 			],
 			tools: [
-				wireMcpTool(mcpChatUrl(endpoint.url, platform, resolvedModel), endpoint.token),
+				wireMcpTool(mcpChatUrl(endpoint.url, platform, resolvedModel, turn), endpoint.token),
 				...webToolsForChat(platform, web, service),
 			],
 		},
@@ -1915,10 +1922,14 @@ export function extractClaudeText(response: any) {
 	response.content.forEach((block: any, at: number) => {
 		if (block?.type === 'text') parts.push({ at, text: block.text || '' });
 	});
-	return joinClaudeText(parts);
+	return withoutWrittenNote(joinClaudeText(parts));
 }
 
 export function extractOpenAIText(response: any) {
+	return withoutWrittenNote(readOpenAIText(response));
+}
+
+function readOpenAIText(response: any) {
 	response = providerDocument(response);
 	if (
 		typeof response?.output_text === 'string' &&

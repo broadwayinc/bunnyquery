@@ -342,8 +342,8 @@ export type BoundedChatOptions = {
 	systemPrompt: string;
 	/**
 	 * The turns, oldest first, the one being sent LAST. An assistant turn may
-	 * carry `_retrieval` (see retrieval_memory.ts): the note is appended to that
-	 * turn's LLM copy for the newest RETRIEVAL_NOTES_MAX such turns, within
+	 * carry `_retrieval` (see retrieval_memory.ts): the note goes on the LLM copy of
+	 * the question it answered, for the newest RETRIEVAL_NOTES_MAX such turns, within
 	 * RETRIEVAL_NOTES_TOKEN_BUDGET. Turns without it are sent as they always were.
 	 */
 	history: Array<{ role: string; content: string; _retrieval?: RetrievalNote | null }>;
@@ -354,10 +354,14 @@ export type BoundedChatOptions = {
 };
 
 /**
- * Append each carried retrieval note to its assistant turn, newest first, until
+ * Put each carried retrieval note on the question its answer belongs to, newest first, until
  * RETRIEVAL_NOTES_MAX notes or RETRIEVAL_NOTES_TOKEN_BUDGET estimated tokens are
  * used. Returns new message objects for the turns it changed and the originals
  * for the rest; the turn at `latestIndex` (the one being sent) is never touched.
+ *
+ * On the question, never on the answer: in the model's own earlier words it read as something an
+ * answer ends with, and Gemini wrote such a note itself, tools it had not called and files that do
+ * not exist included, instead of searching (2026-12-28).
  * Pure, and exported so the bound can be tested without a session.
  */
 export function applyRetrievalNotes<T extends { role: string; content: string; _retrieval?: RetrievalNote | null }>(
@@ -373,8 +377,11 @@ export function applyRetrievalNotes<T extends { role: string; content: string; _
 		if (!line) continue;
 		var cost = estimateTextTokens(line) + 2;
 		if (tokens + cost > RETRIEVAL_NOTES_TOKEN_BUDGET) break;
+		var q = i - 1;
+		while (q >= 0 && messages[q] && messages[q].role === 'assistant') q--;
+		if (q < 0 || q === latestIndex || !messages[q]) continue;   // the question did not fit
 		tokens += cost; used++;
-		out[i] = Object.assign({}, m, { content: (m.content || '') + '\n\n' + line });
+		out[q] = Object.assign({}, out[q], { content: (out[q].content || '') + '\n\n' + line });
 	}
 	return { messages: out, notesUsed: used, noteTokens: tokens };
 }

@@ -226,6 +226,8 @@ function toolLines(tool: string, i: any, lang: Lang): string[] {
 		case 'postRecords': return ko ? ['기록을 저장하는 중', T.ko.still] : ['Saving records', T.en.still];
 		case 'updateRecords': return ko ? ['기록을 수정하는 중', T.ko.still] : ['Updating records', T.en.still];
 		case 'deleteRecords': return ko ? ['기록을 삭제하는 중', T.ko.still] : ['Deleting records', T.en.still];
+		case 'deleteFiles': return ko ? ['삭제할 파일을 확인하는 중', T.ko.still] : ['Checking the files to delete', T.en.still];
+		case 'restoreFiles': return ko ? ['삭제된 파일을 확인하는 중', T.ko.still] : ['Checking deleted files', T.en.still];
 		case 'getTemporaryUrl': return ko ? [f ? f + ' 링크를 만드는 중' : '링크를 만드는 중', T.ko.still] : [f ? 'Getting a link to ' + f : 'Getting a link', T.en.still];
 		case 'getToolResponsePage': return ko ? ['결과의 다음 부분을 읽는 중', T.ko.still] : ['Reading the next part of the results', T.en.still];
 		case 'correctSearchLink': return ko ? ['페이지 링크를 확인하는 중', T.ko.still] : ['Checking the page link', T.en.still];

@@ -39,6 +39,16 @@ test('engine, MCP and worker know the same file types', () => {
 });
 
 // ---------------------------------------------------------------- the question (1.28.2, 1.28.4)
+test('what an answer used is never told in its own words, so a model does not write such a note instead of searching', () => {
+    const _retrieval = { files: ['a/lease.pdf'], tables: [], accessGroups: [], hits: [], tools: ['searchText'], web: false, source: 'tools' };
+    const fake = '[Retrieval note, not shown to the user: this turn used files b.pdf | tools searchText]';
+    for (const platform of ['claude', 'openai', 'gemini', 'grok']) {
+        const m = E.buildBoundedChatMessages({ platform, systemPrompt: 's', projectId: 'p', history: [{ role: 'user', content: 'q1\n\nAttached files:\n- [a.pdf](db:a.pdf)' }, { role: 'assistant', content: 'a1', _retrieval }, { role: 'user', content: 'q2' }] }).messages;
+        eq(m.map((x) => x.role), ['user', 'assistant', 'user']); assert.match(m[0].content, /q1[^]*lease\.pdf[^]*searchText/); eq(m[1].content, 'a1'); eq(m[2].content, 'q2');
+    }
+    eq(E.extractClaudeText({ content: [{ type: 'text', text: 'The rent.\n\n' + fake }] }), 'The rent.');
+    eq(E.extractOpenAIText({ output: [{ type: 'message', content: [{ type: 'output_text', text: 'The rent.\n\n' + fake + '\n' }] }] }).trim(), 'The rent.');
+});
 test('an earlier question without an answer is not asked again', () => {
     for (const platform of ['claude', 'openai', 'gemini', 'grok']) {
         const m = E.buildBoundedChatMessages({ platform, model: undefined, systemPrompt: 's', projectId: 'p', history: ['q1', 'q2', 'q3'].map((content) => ({ role: 'user', content })) }).messages;
@@ -284,6 +294,18 @@ test('Stop cancels every step of that file, the one queued meanwhile too, and no
     const s = new E.ChatSession(host), who = { projectId: 's', owner: 'o', userId: 'u', platform: 'claude' };
     eq(await s.stopIndexing(who, 'd/a.pdf'), ['d/a.pdf']); eq(cancelled.sort(), ['next', 'p1', 'r1']); eq(patches, [['d/a.pdf', 'cancelled']]);
     eq(await s.stopIndexing(who), ['d/b.pdf']); eq(q, { pending: [], running: [] });
+});
+test('every send of one message carries the same mark, the next message another, and a visitor none', async () => {
+    for (const platform of ['claude', 'openai', 'gemini', 'grok']) {
+        const urls = []; let expired = true, anonymous = false;
+        E.configureChatEngine({ mcpBaseUrl: 'https://m', reuseMcpToolList: true, forwardRequestHistory: async () => ({ list: [], endOfList: true }),
+            forwardRequest: async (...a) => { const d = a.find((x) => x && x.data).data; urls.push(d.mcp_servers ? d.mcp_servers[0].url : d.tools.find((t) => t.server_url || t.url).server_url || d.tools[0].url); if (expired) { expired = false; throw { code: 'INVALID_REQUEST', message: 'The token has expired' }; } return {}; } });
+        const host = new Proxy({ getIdentity: () => ({ projectId: 's', owner: 'o', userId: 'u', platform, anonymous, publicProjectId: 'P' }), isViewMounted: () => false, refreshSession: async () => { } }, { get: (t, k) => k in t ? t[k] : () => { } });
+        const s = new E.ChatSession(host), send = () => s.dispatchAgentRequest({ key: 'k', projectId: 's', owner: 'o', userId: 'u', aiPlatform: platform, systemPrompt: '', text: 'q', boundedMessages: [{ role: 'user', content: 'q' }] });
+        await send(); await send(); anonymous = true; await send();
+        const t = urls.map((u) => new URL(u).searchParams.get('turn'));
+        eq(t.length, 4, platform + ' ' + urls); assert.match(t[0], /^[\w-]{6,64}$/); eq(t[1], t[0], platform + ': sent again'); assert.notEqual(t[2], t[0]); eq(t[3], null);
+    }
 });
 test('text that stops growing is not called writing; new text is again', () => {
     const say = (text, t) => E.noteChatActivity('w1', { text, writing: true, toolCalls: [] }, t), at = (t) => E.chatActivityLine({ _serverItemId: 'w1' }, t, 'en');

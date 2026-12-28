@@ -3987,8 +3987,11 @@ export class ChatSession {
 		// A watermark for the discovery listing that may have to find this send by its
 		// cref (see _recAddPendingSend): the newest row of this chat known BEFORE the POST.
 		var watermark = self._recNewestKnownId(params.key);
+		// One mark for this message, whichever send of it is answered (requests.ts mcpChatUrl).
+		var message = newClientRef();
 		var post = function (): Promise<any> {
 			turn = self._newChatTurn(params.aiPlatform);
+			if (!self.host.getIdentity().anonymous) turn.message = message;
 			// One client reference per POST (reconciler plan, section 3 item 9): a send
 			// whose ack is lost is found by it in the discovery listing and never resent.
 			if (crefSupported()) {

@@ -40,6 +40,8 @@ export interface Citation {
 export var DATA_TOOL_NAMES = [
 	'getRecords', 'queryGrid', 'readFileContent', 'searchText', 'getFileOutline',
 	'getUniqueId', 'getTables', 'getTags', 'getIndexes',
+	// the file list they answer with is what such an answer is about
+	'deleteFiles', 'restoreFiles',
 ];
 
 /** The mark's text, single-sourced so the two clients cannot word it differently. */
