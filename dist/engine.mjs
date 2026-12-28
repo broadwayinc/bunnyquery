@@ -1435,6 +1435,137 @@ function truncateLabelForDisplay(label) {
   return "\u2026" + label.slice(label.length - (LINK_LABEL_MAX_DISPLAY_CHARS - 1));
 }
 
+// src/engine/cited_files.ts
+var CITED_FILES_MAX = 8;
+var PAGE_WORD = "(?:pages?|pp?\\.?|p[\xE1a]ginas?|p[\xE1a]gs?\\.?|seiten?|trang|halaman|\u0441\u0442\u0440\\.?|\uD398\uC774\uC9C0|\uCABD|\u30DA\u30FC\u30B8|\u9875|\u9801|\u7B2C)";
+var NUMBERS = "\\d+(?:\\s*(?:[-\u2013\u2014~,\u3001&]|and|und|et|y|\uBC0F|\uC640|\uACFC)\\s*(?:pp?\\.?\\s*)?\\d+)*";
+var PAGES_RE = new RegExp("(?:^|[^\\p{L}\\p{N}])" + PAGE_WORD + "\\s*(" + NUMBERS + ")|(" + NUMBERS + ")\\s*(?:\uD398\uC774\uC9C0|\uCABD|\u30DA\u30FC\u30B8|\u9875|\u9801)", "giu");
+var PAGE_BEFORE_RE = new RegExp("(?:^|[^\\p{L}\\p{N}])" + PAGE_WORD + "\\s*" + NUMBERS + "\\s*(?:(of|in|from|de|von|di)\\s+(?:the\\s+)?(?:file\\s+)?|\\()[\"'\u201C\u2018`*_\\[(]*$", "iu");
+function plain(text) {
+  return String(text || "").normalize("NFC").replace(/\\([\\`*_{}\[\]()#+\-.!~|])/g, "$1").replace(/\s+/g, " ").toLowerCase();
+}
+function baseName(path) {
+  var segs = path.split("/").filter(Boolean);
+  return segs.length ? segs[segs.length - 1] : "";
+}
+function isWordChar(ch) {
+  return !!ch && /[\p{L}\p{N}_]/u.test(ch);
+}
+function placesOf(text, name) {
+  var out = [];
+  for (var at = text.indexOf(name); name && at !== -1; at = text.indexOf(name, at + name.length)) {
+    var before = text.charAt(at - 1), after = text.charAt(at + name.length);
+    if (isWordChar(before) || before === "-") continue;
+    if (/[a-z0-9_]/.test(after)) continue;
+    out.push(at);
+  }
+  return out;
+}
+function pagesIn(text) {
+  var out = {};
+  var m;
+  PAGES_RE.lastIndex = 0;
+  while ((m = PAGES_RE.exec(text)) !== null) {
+    var run = m[1] || m[2];
+    var part = /(\d+)(?:\s*[-–—~]\s*(?:pp?\.?\s*)?(\d+))?/g, r;
+    while ((r = part.exec(run)) !== null) {
+      var from = Number(r[1]), to = r[2] ? Number(r[2]) : from;
+      if (to < from || to - from > 500) to = from;
+      for (var n = from; n <= to; n++) out[n] = true;
+    }
+  }
+  return out;
+}
+function filesNamedInAnswer(answer, found, linked) {
+  var text = plain(answer);
+  var out = { files: [], hits: [] };
+  var i, j;
+  var paths = [];
+  var add = function(p2) {
+    if (p2 && paths.indexOf(p2) === -1) paths.push(p2);
+  };
+  for (i = 0; i < linked.length; i++) add(linked[i]);
+  for (i = 0; i < found.hits.length; i++) add(found.hits[i].path);
+  for (i = 0; i < found.files.length; i++) add(found.files[i]);
+  var names = [];
+  var byText = /* @__PURE__ */ Object.create(null);
+  var addName = function(name, p2, whole) {
+    if (!name) return;
+    if (byText[name] === void 0) {
+      byText[name] = names.length;
+      names.push({ text: name, paths: [], whole });
+    }
+    var n = names[byText[name]];
+    n.whole = n.whole || whole;
+    if (n.paths.indexOf(p2) === -1) n.paths.push(p2);
+  };
+  for (i = 0; i < paths.length; i++) {
+    var full = plain(paths[i]).replace(/^\/+/, "");
+    addName(baseName(full), paths[i], false);
+    if (full.indexOf("/") !== -1) {
+      addName(full, paths[i], true);
+      addName(encodeURI(full).toLowerCase(), paths[i], true);
+    }
+  }
+  names.sort(function(a, b) {
+    return (a.whole === b.whole ? 0 : a.whole ? -1 : 1) || b.text.length - a.text.length;
+  });
+  var left = text;
+  var places = [];
+  for (i = 0; i < names.length; i++) {
+    var len = names[i].text.length, at = placesOf(left, names[i].text);
+    for (j = 0; j < at.length; j++) {
+      places.push({ at: at[j], end: at[j] + len, paths: names[i].paths, whole: names[i].whole });
+      left = left.slice(0, at[j]) + new Array(len + 1).join("\0") + left.slice(at[j] + len);
+    }
+  }
+  places.sort(function(a, b) {
+    return a.at - b.at;
+  });
+  var byPath = linked.slice();
+  for (i = 0; i < places.length; i++) if (places[i].whole) byPath = byPath.concat(places[i].paths);
+  var order = [];
+  var said = /* @__PURE__ */ Object.create(null);
+  for (i = 0; i < places.length; i++) {
+    var start = i ? places[i - 1].end : 0;
+    var before = PAGE_BEFORE_RE.exec(left.slice(start, places[i].at));
+    var lead = before ? before[0] : "";
+    var next = i + 1 < places.length ? places[i + 1].at : left.length;
+    var after = left.slice(places[i].end, next);
+    var nextBefore = i + 1 < places.length ? PAGE_BEFORE_RE.exec(after) : null;
+    if (nextBefore && nextBefore[1]) after = after.slice(0, nextBefore.index);
+    var mine = places[i].paths;
+    var exact = mine.filter(function(p2) {
+      return byPath.indexOf(p2) !== -1;
+    });
+    if (exact.length) mine = exact;
+    for (j = 0; j < mine.length; j++) {
+      if (said[mine[j]] === void 0) {
+        said[mine[j]] = "";
+        order.push(mine[j]);
+      }
+      said[mine[j]] += " " + lead + " \n " + after;
+    }
+  }
+  for (i = 0; i < linked.length; i++) if (said[linked[i]] === void 0) {
+    said[linked[i]] = "";
+    order.push(linked[i]);
+  }
+  for (i = 0; i < order.length && i < CITED_FILES_MAX; i++) {
+    var p = order[i], pages = pagesIn(said[p]), any = false;
+    for (j = 0; j < found.hits.length; j++) {
+      var h = found.hits[j];
+      if (h.path !== p) continue;
+      if (h.sheet ? placesOf(said[p], plain(h.sheet)).length : pages[h.page]) {
+        out.hits.push(h);
+        any = true;
+      }
+    }
+    if (!any) out.files.push(p);
+  }
+  return out;
+}
+
 // src/engine/retrieval_memory.ts
 var RETRIEVAL_NOTES_MAX = 6;
 var RETRIEVAL_NOTES_TOKEN_BUDGET = 1200;
@@ -1460,7 +1591,7 @@ function pushGroup(list, value) {
   if (typeof value === "number" && isFinite(value)) pushUnique(list, String(value));
   else pushUnique(list, value);
 }
-function pushHit(list, path, page, sheet) {
+function pushHit(list, path, page, sheet, max = RETRIEVAL_NOTE_MAX_ITEMS) {
   if (typeof path !== "string" || !path.trim()) return;
   var n = typeof page === "number" ? page : Number(page);
   if (!isFinite(n) || n <= 0) return;
@@ -1469,10 +1600,15 @@ function pushHit(list, path, page, sheet) {
   for (var i = 0; i < list.length; i++) {
     if (sh ? list[i].path === path && list[i].sheet === sh : list[i].path === path && list[i].page === n) return;
   }
-  if (list.length >= RETRIEVAL_NOTE_MAX_ITEMS) return;
+  if (list.length >= max) return;
   var hit = { path: path.trim(), page: n };
   if (sh) hit.sheet = sh;
   list.push(hit);
+}
+function pushFound(found, value) {
+  if (typeof value !== "string") return;
+  var v = value.trim();
+  if (/\.[^./\s][^/]*$/.test(v) && found.files.indexOf(v) === -1) found.files.push(v);
 }
 function pathFromSrcId(value) {
   if (typeof value !== "string") return null;
@@ -1490,10 +1626,14 @@ function parseJsonLoose(value) {
     return null;
   }
 }
-function readArguments(note, args) {
+function readArguments(note, args, found) {
   if (!args || typeof args !== "object") return;
   var i;
-  for (i = 0; i < FILE_KEYS.length; i++) pushUnique(note.files, args[FILE_KEYS[i]]);
+  for (i = 0; i < FILE_KEYS.length; i++) {
+    pushUnique(note.files, args[FILE_KEYS[i]]);
+    pushFound(found, args[FILE_KEYS[i]]);
+  }
+  if (Array.isArray(args.files)) for (i = 0; i < args.files.length; i++) pushFound(found, args.files[i]);
   for (i = 0; i < TABLE_KEYS.length; i++) pushUnique(note.tables, args[TABLE_KEYS[i]]);
   for (i = 0; i < GROUP_KEYS.length; i++) pushGroup(note.accessGroups, args[GROUP_KEYS[i]]);
   if (typeof args.table === "string") pushUnique(note.tables, args.table);
@@ -1502,12 +1642,18 @@ function readArguments(note, args) {
     pushGroup(note.accessGroups, args.table.access_group);
   }
   var ref = pathFromSrcId(args.reference);
-  if (ref) pushUnique(note.files, ref);
+  if (ref) {
+    pushUnique(note.files, ref);
+    pushFound(found, ref);
+  }
   var uid = pathFromSrcId(args.unique_id);
-  if (uid && !args.condition) pushUnique(note.files, uid);
+  if (uid && !args.condition) {
+    pushUnique(note.files, uid);
+    pushFound(found, uid);
+  }
 }
 var RESULT_STRING_MAX_CHARS = 2 * 1024 * 1024;
-function readHits(note, result) {
+function readHits(note, result, found) {
   var parsed = parseJsonLoose(result);
   if (!parsed || typeof parsed !== "object") return;
   var visited = 0;
@@ -1520,7 +1666,8 @@ function readHits(note, result) {
     }
     if (typeof node.path === "string" && node.page !== void 0) {
       pushHit(note.hits, node.path, node.page, node.sheet);
-    }
+      pushHit(found.hits, node.path, node.page, node.sheet, RESULT_WALK_MAX_NODES);
+    } else pushFound(found, node.path);
     for (var k in node) {
       if (!Object.prototype.hasOwnProperty.call(node, k)) continue;
       var v = node[k];
@@ -1549,7 +1696,7 @@ function emptyNote(source) {
 function noteHasContent(note) {
   return note.files.length > 0 || note.tables.length > 0 || note.accessGroups.length > 0 || note.hits.length > 0 || note.tools.length > 0 || note.web;
 }
-function noteFromToolBlocks(body) {
+function noteFromToolBlocks(body, found) {
   if (!body || typeof body !== "object") return null;
   var note = emptyNote("tools");
   var sawTool = false;
@@ -1565,7 +1712,7 @@ function noteFromToolBlocks(body) {
         sawTool = true;
         pushUnique(note.tools, block.name);
         if (typeof block.id === "string" && typeof block.name === "string") callNames[block.id] = block.name;
-        readArguments(note, block.input);
+        readArguments(note, block.input, found);
       } else if (type === "server_tool_use" || type === "web_search_tool_use") {
         sawTool = true;
         if (isWebToolName(block.name) || type === "web_search_tool_use") note.web = true;
@@ -1573,7 +1720,7 @@ function noteFromToolBlocks(body) {
       } else if (type === "mcp_tool_result" || type === "tool_result") {
         sawTool = true;
         var name = typeof block.tool_use_id === "string" ? callNames[block.tool_use_id] : void 0;
-        if (!block.is_error && (name === void 0 || name === "searchText")) readHits(note, claudeResultText(block));
+        if (!block.is_error && (name === void 0 || name === "searchText")) readHits(note, claudeResultText(block), found);
       } else if (type === "web_search_tool_result" || type === "web_fetch_tool_result") {
         sawTool = true;
         note.web = true;
@@ -1589,8 +1736,8 @@ function noteFromToolBlocks(body) {
       if (kind === "mcp_call" || kind === "function_call") {
         sawTool = true;
         pushUnique(note.tools, item.name);
-        readArguments(note, parseJsonLoose(item.arguments) || item.arguments);
-        if (!item.error && item.name === "searchText") readHits(note, item.output);
+        readArguments(note, parseJsonLoose(item.arguments) || item.arguments, found);
+        if (!item.error && item.name === "searchText") readHits(note, item.output, found);
       } else if (kind.indexOf("web_search") === 0 || kind.indexOf("web_fetch") === 0) {
         sawTool = true;
         note.web = true;
@@ -1605,7 +1752,9 @@ function retrievalNoteFromText(text) {
   var note = emptyNote("answer");
   var link = /\]\(db:((?:[^()\n"]|\([^()\n"]*\))+)(?:"[^"\n]*")?\)/g;
   var m;
-  while ((m = link.exec(text)) !== null) pushUnique(note.files, normalizeStoredPathTarget(m[1]));
+  while ((m = link.exec(text)) !== null) {
+    pushUnique(note.files, normalizeStoredPathTarget(m[1]).replace(/#t=\d{1,6}(?:\.\d{1,3})?$/, ""));
+  }
   var src = /src::(\S+)/g;
   while ((m = src.exec(text)) !== null) {
     pushUnique(note.files, normalizeStoredPathTarget(normalizeTrailingInlineToken(m[1])));
@@ -1613,16 +1762,23 @@ function retrievalNoteFromText(text) {
   return noteHasContent(note) ? note : null;
 }
 function extractRetrievalNote(body, answerText) {
-  var fromTools = noteFromToolBlocks(body);
+  var found = { files: [], hits: [] };
+  var fromTools = noteFromToolBlocks(body, found);
   var fromText = retrievalNoteFromText(answerText);
+  var cited = filesNamedInAnswer(answerText || "", found, fromText ? fromText.files : []);
   if (!fromTools) {
-    if (fromText) return fromText;
+    if (fromText) {
+      fromText.cited = cited;
+      return fromText;
+    }
     return providerBodyWasRead(body) ? emptyNote("body") : null;
   }
   if (fromText) {
     for (var i = 0; i < fromText.files.length; i++) pushUnique(fromTools.files, fromText.files[i]);
   }
-  return noteHasContent(fromTools) ? fromTools : emptyNote("body");
+  if (!noteHasContent(fromTools)) return emptyNote("body");
+  fromTools.cited = cited;
+  return fromTools;
 }
 function providerBodyWasRead(body) {
   if (!body || typeof body !== "object") return false;
@@ -6685,13 +6841,15 @@ function isMintablePath(path) {
 }
 function citationsFor(note) {
   if (!isRetrievalNote(note)) return [];
+  var hits = note.cited ? note.cited.hits : note.hits;
+  var files = note.cited ? note.cited.files : note.files;
   var out = [];
   var hitPaths = [];
   var byPath = {};
   var sheetsByPath = {};
   var i;
-  for (i = 0; i < note.hits.length; i++) {
-    var h = note.hits[i];
+  for (i = 0; i < hits.length; i++) {
+    var h = hits[i];
     if (!h || typeof h.path !== "string" || !isMintablePath(h.path)) continue;
     if (typeof h.sheet === "string" && h.sheet) {
       if (!byPath[h.path]) {
@@ -6724,8 +6882,8 @@ function citationsFor(note) {
       out.push({ path: p, page: pages[j], label: citationLabel(p, pages[j]) });
     }
   }
-  for (i = 0; i < note.files.length; i++) {
-    var f = note.files[i];
+  for (i = 0; i < files.length; i++) {
+    var f = files[i];
     if (typeof f !== "string" || !isMintablePath(f)) continue;
     if (byPath[f]) continue;
     var dup = false;

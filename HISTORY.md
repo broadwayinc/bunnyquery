@@ -25,6 +25,16 @@ A few notes on how to read this:
 
 ---
 
+## Not published yet
+
+- **Under an answer stand only the files it used.** The links were everything the search had returned, so files the answer
+  had nothing from stood there too. Now a file is there when the answer names it or links it, with the page or sheet when
+  the answer names one. It is looked for in all results, not in the first 8. Earlier answers follow the same rule. Engine
+  only (`cited_files.ts`, `note.cited`, `citationsFor`); the widget and bunnyquery.com draw what it gives. What the model is
+  told about its earlier searches is unchanged.
+- **A link to a moment in a recording** ("[00:01:02](db:talk.mp4#t=62)") was repeated under the answer as a file named
+  "talk.mp4#t=62". It is the recording now.
+
 ## 1.31.0 (2026-12-28)
 
 - **Deleting files from the chat, with 7 days to undo.** Asked to delete files, the AI shows the exact list and asks;

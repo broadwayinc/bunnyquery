@@ -52,6 +52,30 @@ test('what an answer used is never told in its own words, so a model does not wr
     eq(E.extractClaudeText({ content: [{ type: 'text', text: 'The rent.\n\n' + fake }] }), 'The rent.');
     eq(E.extractOpenAIText({ output: [{ type: 'message', content: [{ type: 'output_text', text: 'The rent.\n\n' + fake + '\n' }] }] }).trim(), 'The rent.');
 });
+test('under an answer stand only the files it names, with the page it names', () => {
+    const H = (path, page, sheet) => ({ path, page, ...(sheet && { sheet }) });
+    const hits = [H('A/lease.pdf', 3), H('A/lease.pdf', 7), H('B/lease.pdf', 7), H('2024 lease.pdf', 2), H('old/price.pdf', 7), H('q.xlsx', 1, '총괄'), H('q.xlsx', 2, '상세'), H('계약서.pdf', 4), H('x1.pdf', 1), H('x2.pdf', 1), H('late.pdf', 9)];
+    const claude = (text) => ({ content: [{ type: 'mcp_tool_use', id: '1', name: 'searchText', input: { query: 'rent' } }, { type: 'mcp_tool_result', tool_use_id: '1', content: [{ type: 'text', text: JSON.stringify({ message: 'm', content: JSON.stringify({ hits, other_matching_files: [{ path: 'more.pdf' }] }) }) }] }, { type: 'mcp_tool_use', id: '2', name: 'readFileContent', input: { path: 'docs/read.docx' } }, { type: 'text', text }] });
+    const openai = (text) => ({ output: [{ type: 'mcp_call', name: 'searchText', arguments: '{}', output: JSON.stringify({ hits, other_matching_files: [{ path: 'more.pdf' }] }) }, { type: 'mcp_call', name: 'readFileContent', arguments: '{"path":"docs/read.docx"}', output: '' }, { type: 'message', content: [{ type: 'output_text', text }] }] });
+    for (const [text, want] of [
+        ['The rent is 5 (price.pdf, page 7).', ['old/price.pdf|price.pdf p.7']],
+        ['I found nothing about that.', []],
+        ['See 2024 lease.pdf, p. 2.', ['2024 lease.pdf|2024 lease.pdf p.2']],
+        ['[lease.pdf](db:A/lease.pdf), pages 3 and 7', ['A/lease.pdf|lease.pdf p.3', 'A/lease.pdf|lease.pdf p.7']],
+        ['[lease.pdf](db:A/lease.pdf) has 40 pages.', ['A/lease.pdf|lease.pdf']],
+        ['계약서.pdf에서 4쪽에 있습니다.', ['계약서.pdf|계약서.pdf p.4']],
+        ['계약서.pdf'.normalize('NFD') + ' 4페이지', ['계약서.pdf|계약서.pdf p.4']],
+        ['q.xlsx, sheet 총괄', ['q.xlsx|q.xlsx · 총괄']],
+        ['On page 9 of late.pdf; and **read.docx**.', ['late.pdf|late.pdf p.9', 'docs/read.docx|read.docx']],
+        ['x1.pdf (page 1), then page 9 of late.pdf', ['x1.pdf|x1.pdf p.1', 'late.pdf|late.pdf p.9']],
+        ['more.pdf matches too, xx1.pdf does not exist', ['more.pdf|more.pdf']],
+        ['[00:01:02](db:rec/talk.mp4#t=62)', ['rec/talk.mp4|talk.mp4']],
+        ['[a](db:n%20(1).pdf)', ['n (1).pdf|n (1).pdf']],
+    ]) for (const body of [claude(text), openai(text)]) eq(E.citationsFor(E.extractRetrievalNote(body, text)).map((c) => c.path + '|' + c.label), want, text);
+    // what the model is told about the turn stays all it read, and that is no "nothing was read"
+    const note = E.extractRetrievalNote(claude('Nothing.'), 'Nothing.');
+    eq(note.hits.length, 8); assert.match(E.formatRetrievalNote(note), /price\.pdf p7/); eq(E.answerUsedNoDataTool(note), false);
+});
 test('an earlier question without an answer is not asked again', () => {
     for (const platform of ['claude', 'openai', 'gemini', 'grok']) {
         const m = E.buildBoundedChatMessages({ platform, model: undefined, systemPrompt: 's', projectId: 'p', history: ['q1', 'q2', 'q3'].map((content) => ({ role: 'user', content })) }).messages;

@@ -5,8 +5,8 @@
  * the files it queried or linked and the pages searchText found a term on.
  * This module turns that note into what the two clients DRAW under an answer:
  *
- *   - a row of file chips, one per cited file (and page, when a page is
- *     known), each opening the file the way every other stored-file chip does
+ *   - a row of file chips, one per file the ANSWER names (and page, when it names
+ *     one the search returned; see cited_files.ts), not everything that was read, each opening the file the way every other stored-file chip does
  *     (the `_expired_.url` placeholder that the client's click handler mints a
  *     fresh url for; the page is in the label only, there is no deep link);
  *   - a small mark when the answer used NO data tool at all, so an answer the
@@ -66,21 +66,24 @@ function isMintablePath(path: string): boolean {
 }
 
 /**
- * The citations of one note, deduplicated and ordered: searchText hits first
- * (files in the order they were first hit, pages ascending within a file), then
- * the files the turn read or linked without a page, in the note's order. A file
+ * The citations of one note: only what its answer names (`note.cited`). A note
+ * without it (made by a host, not by extractRetrievalNote) gives all it holds.
+ * Deduplicated and ordered: files with a page or sheet first (pages ascending
+ * within a file), then the files without one, in the note's order. A file
  * that has a page hit is not repeated as a page-less chip. Empty for a null note.
  */
 export function citationsFor(note: RetrievalNote | null | undefined): Citation[] {
 	if (!isRetrievalNote(note)) return [];
+	var hits = note.cited ? note.cited.hits : note.hits;
+	var files = note.cited ? note.cited.files : note.files;
 	var out: Citation[] = [];
 	var hitPaths: string[] = [];
 	var byPath: Record<string, number[]> = {};
 	// spreadsheet hits: one chip per sheet, "file · sheet", no page (a sheet page is no place to open)
 	var sheetsByPath: Record<string, string[]> = {};
 	var i: number;
-	for (i = 0; i < note.hits.length; i++) {
-		var h: RetrievalHit = note.hits[i];
+	for (i = 0; i < hits.length; i++) {
+		var h: RetrievalHit = hits[i];
 		if (!h || typeof h.path !== 'string' || !isMintablePath(h.path)) continue;
 		if (typeof h.sheet === 'string' && h.sheet) {
 			if (!byPath[h.path]) { byPath[h.path] = []; hitPaths.push(h.path); }
@@ -105,8 +108,8 @@ export function citationsFor(note: RetrievalNote | null | undefined): Citation[]
 			out.push({ path: p, page: pages[j], label: citationLabel(p, pages[j]) });
 		}
 	}
-	for (i = 0; i < note.files.length; i++) {
-		var f = note.files[i];
+	for (i = 0; i < files.length; i++) {
+		var f = files[i];
 		if (typeof f !== 'string' || !isMintablePath(f)) continue;
 		if (byPath[f]) continue;
 		var dup = false;

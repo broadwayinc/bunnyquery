@@ -725,7 +725,8 @@ widget rather than approximately:
   the loop page until the reader genuinely gained reachable content.
 - **`citationsFor` / `citationLinkPart`** turn the retrieval note the engine keeps
   for a reply (`retrievalNoteOfAnswer`) into the file-and-page citations the
-  widget shows under an answer; `answerUsedNoDataTool` says whether a reply read
+  widget shows under an answer: only the files that answer names, and a page or
+  sheet when it names one the search returned (`note.cited`); `answerUsedNoDataTool` says whether a reply read
   no data at all.
 - **`chatActivityLine(msg, now?, lang?)`** is the progress line under a waiting
   turn: "Reading your question", "Searching your files for "oil leak"",
