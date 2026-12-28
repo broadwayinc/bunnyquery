@@ -15329,7 +15329,7 @@ Extracted content of attached office files (read inline below; do NOT fetch thei
   (function() {
     var MCP_PROD = "https://mcp.skapi.com";
     var MCP_DEV = "https://mcp-dev.broadwayinc.computer";
-    var BQ_VERSION = "1.29.0" ;
+    var BQ_VERSION = "1.30.0" ;
     var BG_INDEXING_QUEUE_SUFFIX2 = "-bg";
     var ATTACHMENT_URL_EXPIRES_SECONDS = 600;
     var GOOGLE_AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth";
