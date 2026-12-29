@@ -110,6 +110,12 @@ test('under an answer stand only the files it names, with the page it names', ()
     eq(gpt('searchText', { path: '2023년 1월.xlsx' }, gone, '**2023년 1월.xlsx** 파일을 찾지 못했습니다.'), []);
     eq(gpt('searchText', { path: '2023년 1월.xlsx' }, { hits: [] }, '2023년 1월.xlsx에는 그 내용이 없습니다.'), ['2023년 1월.xlsx']);
     eq(gpt('getRecords', { table_name: 't' }, { list: [{ reference: 'src::유통/2023년 1월.xlsx' }] }, '합계는 5원입니다 (2023년 1월.xlsx).'), ['유통/2023년 1월.xlsx']);
+    // a call that failed: what it asked for, and what its error names, is no source; a later read of it is
+    const calls = (list, text) => E.citationsFor(E.extractRetrievalNote({ content: [...list.flatMap(([name, input, out, is_error], i) => [{ type: 'mcp_tool_use', id: 'c' + i, name, input }, { type: 'mcp_tool_result', tool_use_id: 'c' + i, is_error, content: [{ type: 'text', text: typeof out === 'string' ? out : JSON.stringify(out) }] }]), { type: 'text', text }] }, text)).map((c) => c.path);
+    eq(calls([['readFileContent', { path: 'b.pdf' }, 'The file could not be read.', true]], 'b.pdf could not be read.'), []); eq(calls([['getRecords', { unique_id: 'src::b.pdf' }, 'NOT_EXISTS', true]], 'There is no b.pdf.'), []);
+    eq(calls([['postRecords', { list: [] }, '"src::c.pdf" was refused', true]], 'c.pdf was not saved.'), []); eq(calls([['searchText', { path: 'a "x" b.pdf' }, { status: 'unknown_file', message: 'No file with that storage path exists in this project ("src::a "x" b.pdf")' }]], 'a "x" b.pdf was not found'), []);
+    eq(calls([['readFileContent', { path: 'b.pdf' }, 'timeout', true], ['readFileContent', { path: 'b.pdf' }, 'the text']], 'b.pdf says 5.'), ['b.pdf']); eq(calls([['readFileContent', { path: 'b.pdf' }, 'timeout', true], ['getRecords', { table_name: 't' }, { list: [{ reference: 'src::b.pdf' }] }]], 'b.pdf says 5.'), ['b.pdf']);
+    E.extractRetrievalNote({ output: [{ type: 'mcp_call', name: 'getRecords', arguments: '{}', output: 'src::' + 'a'.repeat(2e7) }] }, 'x');
     const from = (name, result) => [{ type: 'mcp_tool_use', id: '2', name, input: {} }, { type: 'mcp_tool_result', tool_use_id: '2', content: JSON.stringify(result) }];
     eq(cited([['A/lease.pdf', 3]], '임대료는 5원입니다 (lease.pdf). 목록에 scan01.pdf가 있습니다.', from('getRecords', { list: [{ reference: 'src::A/list.xlsx', data: { file: 'lease.pdf', path: 'scan01.pdf' } }] })), ['A/lease.pdf']);
     eq(cited([], '복원할 수 있는 파일: 계약서.pdf', from('restoreFiles', { files: [{ id: '1', path: 'A/계약서.pdf' }] })), []);
