@@ -130,6 +130,12 @@ test('under an answer stand only the files it names, with the page it names', ()
     const note = E.extractRetrievalNote(claude('Nothing.'), 'Nothing.');
     eq(note.hits.length, 8); assert.match(E.formatRetrievalNote(note), /price\.pdf p7/); eq(E.answerUsedNoDataTool(note), false);
 });
+test('a question sent while the last answer is still being loaded is not refused: no message goes out empty', () => {
+    for (const platform of ['claude', 'openai', 'gemini', 'grok']) for (const gap of ['', ' \n', undefined]) {
+        const m = E.buildBoundedChatMessages({ platform, systemPrompt: 's', projectId: 'p', history: [{ role: 'user', content: 'q1' }, { role: 'assistant', content: gap, _streamPending: true }, { role: 'user', content: 'q2' }] }).messages;
+        eq(m.map((x) => x.role[0]).join(''), 'uau'); assert(m.every((x) => x.content && x.content.trim()), platform); eq(m[2].content, 'q2');
+    }
+});
 test('an earlier question without an answer is not asked again', () => {
     for (const platform of ['claude', 'openai', 'gemini', 'grok']) {
         const m = E.buildBoundedChatMessages({ platform, model: undefined, systemPrompt: 's', projectId: 'p', history: ['q1', 'q2', 'q3'].map((content) => ({ role: 'user', content })) }).messages;

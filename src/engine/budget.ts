@@ -394,6 +394,13 @@ export function applyRetrievalNotes<T extends { role: string; content: string; _
  */
 export var UNANSWERED_TURN_NOTE = '(No answer here: this message is answered in a separate reply, or its request failed. It is context only.)';
 
+/** Stands for an answer whose text the page does not have (yet): a chat just opened shows a streamed
+ *  answer before its text is there (`_streamPending`). Sent empty, Claude refuses the whole request
+ *  ("cache_control cannot be set for empty text blocks", seen 2026-12-29). */
+export var ANSWER_NOT_LOADED_NOTE = '(This was answered, but the text of the answer is not at hand here. Look the data up again if the new message needs it.)';
+/** Stands for a question without any text. */
+export var NO_TEXT_NOTE = '(No text.)';
+
 /** The turns with UNANSWERED_TURN_NOTE after every user turn directly followed by another one. */
 export function closeUnansweredTurns<T extends { role: string; content: string }>(messages: T[]): Array<T | { role: string; content: string }> {
 	var out: Array<T | { role: string; content: string }> = [];
@@ -438,6 +445,8 @@ export function buildBoundedChatMessages(options: BoundedChatOptions) {
 		// turns via the safe db-only path (forAssistant=true) so a volatile db url the
 		// model emitted doesn't get replayed into the LLM context as a dead link.
 		var sanitized = sanitizeAttachmentLinksForHistory(stripped, options.projectId, m.role !== 'user');
+		// No turn goes out empty, whatever emptied it.
+		if (!String(sanitized || '').trim()) sanitized = m.role === 'user' ? NO_TEXT_NOTE : ANSWER_NOT_LOADED_NOTE;
 		return Object.assign({}, m, { content: sanitized });
 	});
 	var turns = closeUnansweredTurns(trimmed);
