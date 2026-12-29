@@ -30,8 +30,8 @@ A few notes on how to read this:
 - **Long work is announced, whatever makes it long.** "Total revenue so far" and "read everything again and recalculate"
   worked for up to 5 minutes without a word: only the search of every page said so (mcp), and these waits are many small
   steps. The assistant now starts its reply with a sentence or two saying that it will take a few minutes, and goes on in
-  the same turn without asking (`SAY IT FIRST WHEN IT WILL TAKE LONG`). Goes with an mcp change: a total is searched to the
-  end like a list or a count.
+  the same turn without asking (`SAY IT FIRST WHEN IT WILL TAKE LONG`). Goes with an mcp change: a total
+  over several files is searched to the end like a list or a count.
 - **That sentence stays on screen on coming back.** Switching the browser tab, or leaving the chat page and opening it
   again, emptied the bubble for a moment and then typed the same text once more (each return stops the turn's reader and
   starts a new one from the first byte); on a page whose skapi-js follows each question with its own poll (older than 2.7.0)
