@@ -3869,6 +3869,8 @@ function applyRetrievalNotes(messages, latestIndex) {
   return { messages: out, notesUsed: used, noteTokens: tokens };
 }
 var UNANSWERED_TURN_NOTE = "(No answer here: this message is answered in a separate reply, or its request failed. It is context only.)";
+var ANSWER_NOT_LOADED_NOTE = "(This was answered, but the text of the answer is not at hand here. Look the data up again if the new message needs it.)";
+var NO_TEXT_NOTE = "(No text.)";
 function closeUnansweredTurns(messages) {
   var out = [];
   for (var i = 0; i < messages.length; i++) {
@@ -3899,6 +3901,7 @@ function buildBoundedChatMessages(options) {
     if (i2 === latestIndex) return m;
     var stripped = stripFileBlocksFromHistory(m.content);
     var sanitized = sanitizeAttachmentLinksForHistory(stripped, options.projectId, m.role !== "user");
+    if (!String(sanitized || "").trim()) sanitized = m.role === "user" ? NO_TEXT_NOTE : ANSWER_NOT_LOADED_NOTE;
     return Object.assign({}, m, { content: sanitized });
   });
   var turns = closeUnansweredTurns(trimmed);
@@ -17145,6 +17148,7 @@ exports.ANSWER_MODE_HINTS = ANSWER_MODE_HINTS;
 exports.ANSWER_MODE_LABELS = ANSWER_MODE_LABELS;
 exports.ANSWER_MODE_OPTIONS = ANSWER_MODE_OPTIONS;
 exports.ANSWER_MODE_SETTING_LABEL = ANSWER_MODE_SETTING_LABEL;
+exports.ANSWER_NOT_LOADED_NOTE = ANSWER_NOT_LOADED_NOTE;
 exports.BG_INDEXING_QUEUE_SUFFIX = BG_INDEXING_QUEUE_SUFFIX;
 exports.BOM = BOM;
 exports.BOM_EXTS = BOM_EXTS;
@@ -17221,6 +17225,7 @@ exports.MIN_PER_REQUEST_INPUT_CAP = MIN_PER_REQUEST_INPUT_CAP;
 exports.MIN_UPLOAD_ACCESS_LEVEL = MIN_UPLOAD_ACCESS_LEVEL;
 exports.NOT_SENT_TEXT = NOT_SENT_TEXT;
 exports.NO_DATA_TOOL_MARK = NO_DATA_TOOL_MARK;
+exports.NO_TEXT_NOTE = NO_TEXT_NOTE;
 exports.OUTPUT_TOKEN_RESERVE = OUTPUT_TOKEN_RESERVE;
 exports.OVERWRITE_QUESTION = OVERWRITE_QUESTION;
 exports.PAGE_TEXT_TABLE = PAGE_TEXT_TABLE;

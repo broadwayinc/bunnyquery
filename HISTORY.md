@@ -42,6 +42,8 @@ A few notes on how to read this:
   learned search of that file; other content does, and so does deleting it. Done by the MCP server
   (`/internal/index-reset`); the dialogs of bunnyquery.com say so now. `OVERWRITE_QUESTION.learned` has new
   words.
+- **A question sent right after opening a chat was refused by Claude** ("cache_control cannot be set for empty text
+  blocks") while the last answer was still being loaded: that answer went out as an empty message. A short note stands for it now.
 - **No link to a file that was not found**, and an answer from rows links its file with OpenAI too when the name is Korean.
 
 ## 1.32.0 (2026-12-29)

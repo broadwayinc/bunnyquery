@@ -3690,6 +3690,8 @@ Extracted content of attached office files (read inline below; do NOT fetch thei
     return { messages: out, notesUsed: used, noteTokens: tokens };
   }
   var UNANSWERED_TURN_NOTE = "(No answer here: this message is answered in a separate reply, or its request failed. It is context only.)";
+  var ANSWER_NOT_LOADED_NOTE = "(This was answered, but the text of the answer is not at hand here. Look the data up again if the new message needs it.)";
+  var NO_TEXT_NOTE = "(No text.)";
   function closeUnansweredTurns(messages) {
     var out = [];
     for (var i = 0; i < messages.length; i++) {
@@ -3720,6 +3722,7 @@ Extracted content of attached office files (read inline below; do NOT fetch thei
       if (i2 === latestIndex) return m;
       var stripped = stripFileBlocksFromHistory(m.content);
       var sanitized = sanitizeAttachmentLinksForHistory(stripped, options.projectId, m.role !== "user");
+      if (!String(sanitized || "").trim()) sanitized = m.role === "user" ? NO_TEXT_NOTE : ANSWER_NOT_LOADED_NOTE;
       return Object.assign({}, m, { content: sanitized });
     });
     var turns = closeUnansweredTurns(trimmed);
