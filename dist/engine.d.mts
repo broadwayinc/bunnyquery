@@ -2386,7 +2386,7 @@ declare function describeStoredCopy(skapi: any, service: string, storagePath: st
 declare const OVERWRITE_QUESTION: {
     readonly title: "File already exists";
     readonly hint: "Replacing it removes the old file and everything read from it. To keep both, upload the new file under another name.";
-    readonly learned: "Replacing it or reading it again also removes what search has learned about this file from people’s questions and corrections.";
+    readonly learned: "Replacing it also removes what search has learned about this file from people’s questions and corrections. Reading the old file again keeps it.";
     readonly show: "Show file";
     readonly skip: "Keep the old file";
     readonly reindex: "Read the old file again";

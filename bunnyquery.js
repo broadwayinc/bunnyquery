@@ -5756,7 +5756,7 @@ Extracted content of attached office files (read inline below; do NOT fetch thei
   var OVERWRITE_QUESTION = {
     title: "File already exists",
     hint: "Replacing it removes the old file and everything read from it. To keep both, upload the new file under another name.",
-    learned: "Replacing it or reading it again also removes what search has learned about this file from people\u2019s questions and corrections.",
+    learned: "Replacing it also removes what search has learned about this file from people\u2019s questions and corrections. Reading the old file again keeps it.",
     show: "Show file",
     skip: "Keep the old file",
     reindex: "Read the old file again",
@@ -20624,7 +20624,7 @@ Extracted content of attached office files (read inline below; do NOT fetch thei
               )
             )
           ));
-          body.push(h("p", { class: "bq-modal-desc", text: `To index the stored copies again, choose Reindex. Re-indexing also removes everything search has learned about this file from people's questions and corrections. To upload such files again instead, turn off "Skip duplicate files" in the bucket settings.` }));
+          body.push(h("p", { class: "bq-modal-desc", text: `To index the stored copies again, choose Reindex. What search has learned about this file from people's questions and corrections is kept, as long as the stored file has not changed since it was last indexed. To upload such files again instead, turn off "Skip duplicate files" in the bucket settings.` }));
           reindexBtn = h("button", { class: "btn", type: "button", onclick: function() {
             if (reindexing) return;
             reindexing = true;

@@ -37,6 +37,10 @@ A few notes on how to read this:
   starts a new one from the first byte); on a page whose skapi-js follows each question with its own poll (older than 2.7.0)
   it stayed empty until the answer went on. What was written is now kept with the turn, put into any bubble made anew for
   it, and the new reader goes on after it. Checked frame by frame (site chat test `returns`).
+- **Reading an unchanged file again keeps what search learned about it.** A Reindex, or the same file uploaded again, no
+  longer removes the learned search of that file; other content does, and so does deleting it. Done by the MCP server
+  (`/internal/index-reset`); the dialogs of the widget and bunnyquery.com say so now. `OVERWRITE_QUESTION.learned` has new
+  words.
 
 ## 1.32.0 (2026-12-29)
 
