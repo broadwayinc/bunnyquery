@@ -5,7 +5,7 @@ Changes to the widget (`bunnyquery.js` / `bunnyquery.css`) and the chat engine
 
 A few notes on how to read this:
 
-- **Published vs built.** The source tree is at **1.32.0**. The latest version on npm
+- **Published vs built.** The source tree is at **1.33.0**. The latest version on npm
   when this was written is 1.32.0. Versions that never reached npm on their own: 1.6.1, 1.6.3 and 1.6.4 (their changes shipped inside 1.6.2
   and 1.7.0) and the source bumps 1.8.7, 1.9.2, 1.9.12, 1.12.0, 1.14.0-beta.0 and
   1.15.0-beta.0. Two numbers were skipped outright and exist nowhere: 1.10.9 and 1.15.3.
@@ -25,7 +25,7 @@ A few notes on how to read this:
 
 ---
 
-## Not published yet
+## 1.33.0 (2026-12-29)
 
 - **Long work is announced, whatever makes it long.** "Total revenue so far" and "read everything again and recalculate"
   worked for up to 5 minutes without a word: only the search of every page said so (mcp), and these waits are many small
