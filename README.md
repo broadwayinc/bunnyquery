@@ -433,9 +433,11 @@ Uploading over a file that already exists prompts for skip, "reindex only", or
 overwrite. Choosing either of the latter two deletes the file's existing
 `src::<path>` index record first, and the skapi backend cascades that delete to
 the record's reference-linked children, so re-indexing **replaces** the file's
-knowledge rather than duplicating it. That includes the file's contents list, its
-search glossary and everything search has learned about it from people's
-questions and corrections, which the dialog says.
+knowledge rather than duplicating it. That includes the file's contents list and
+its search glossary. What search has learned about the file from people's
+questions and corrections is kept while the stored content is the one that was
+indexed ("reindex only", or the same file again) and removed when it was replaced
+by other content; the dialog says so.
 
 ### Files with the same content
 

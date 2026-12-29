@@ -154,7 +154,7 @@ export async function describeStoredCopy(skapi: any, service: string, storagePat
 export const OVERWRITE_QUESTION = {
 	title: 'File already exists',
 	hint: 'Replacing it removes the old file and everything read from it. To keep both, upload the new file under another name.',
-	learned: 'Replacing it or reading it again also removes what search has learned about this file from people\u2019s questions and corrections.',
+	learned: 'Replacing it also removes what search has learned about this file from people\u2019s questions and corrections. Reading the old file again keeps it.',
 	show: 'Show file',
 	skip: 'Keep the old file',
 	reindex: 'Read the old file again',
