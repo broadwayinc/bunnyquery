@@ -1314,131 +1314,313 @@
 
   // src/engine/cited_files.ts
   var CITED_FILES_MAX = 8;
-  var PAGE_WORD = "(?:pages?|pp?\\.?|p[\xE1a]ginas?|p[\xE1a]gs?\\.?|seiten?|trang|halaman|\u0441\u0442\u0440\\.?|\uD398\uC774\uC9C0|\uCABD|\u30DA\u30FC\u30B8|\u9875|\u9801|\u7B2C)";
-  var NUMBERS = "\\d+(?:\\s*(?:[-\u2013\u2014~,\u3001&]|and|und|et|y|\uBC0F|\uC640|\uACFC)\\s*(?:pp?\\.?\\s*)?\\d+)*";
-  var PAGES_RE = new RegExp("(?:^|[^\\p{L}\\p{N}])" + PAGE_WORD + "\\s*(" + NUMBERS + ")|(" + NUMBERS + ")\\s*(?:\uD398\uC774\uC9C0|\uCABD|\u30DA\u30FC\u30B8|\u9875|\u9801)", "giu");
-  var PAGE_BEFORE_RE = new RegExp("(?:^|[^\\p{L}\\p{N}])" + PAGE_WORD + "\\s*" + NUMBERS + "\\s*(?:(of|in|from|de|von|di)\\s+(?:the\\s+)?(?:file\\s+)?|\\()[\"'\u201C\u2018`*_\\[(]*$", "iu");
+  var NUM = "\\d{1,5}(?!\\d)";
+  var RANGE = NUM + "(?:\\s{0,3}[-~]\\s{0,3}" + NUM + ")?";
+  var LIST = RANGE + "(?:\\s{0,3}(?:,|\u3001|&|and|und|et|y|\uBC0F|\uC640|\uACFC)\\s{0,3}(?:and\\s{1,3})?" + RANGE + "){0,20}";
+  var START = "(^|[^\\p{L}\\p{N}])";
+  var PAGES_RE = new RegExp(
+    START + "(?:(?:pages|pgs|pp|p[\xE1a]ginas|p[\xE1a]gs|seiten|\u0441\u0442\u0440\u0430\u043D\u0438\u0446\u044B)\\.?\\s{0,3}:?\\s{0,3}(" + LIST + ")|(?:(?:page|pg|p|p[\xE1a]gina|p[\xE1a]g|seite|trang|halaman|\u0441\u0442\u0440(?:\u0430\u043D\u0438\u0446[\u0430\u0435\u044B])?|\uD398\uC774\uC9C0|\uCABD|\u30DA\u30FC\u30B8)\\.?|s\\.)\\s{0,3}(?:no\\.?|number|nr\\.?|#)?\\s{0,3}:?\\s{0,3}(" + RANGE + "(?:\\s{0,3}(?:and|&|\uC640|\uACFC)\\s{0,3}" + RANGE + "){0,20}))|(\uCD1D|\uC804\uCCB4|total|\u5171|\u5168)?\\s?(" + LIST + ")\\s?(?:\uD398\uC774\uC9C0|\uCABD|\u30DA\u30FC\u30B8|\u9875|\u9801)(?!\\s?(?:\uC911|\uBD84\uB7C9|\uBB38\uC11C|\uC9DC\uB9AC|\uB85C \uB41C|\uB85C \uAD6C\uC131))",
+    "giu"
+  );
+  var TIED_RE = /^(?:[\s\p{P}\p{S}]|sheets?|tabs?|시트|탭|pages?|of|in|from|the|file|파일|에서|의)*$/iu;
+  var OF_RE = /(?:^|[^\p{L}])(?:of|in|from)(?:[^\p{L}]|$)|의/iu;
+  var TIED_MAX = 60;
+  var SOURCE_RE = /(?:^|\n)[\s\p{P}\p{S}]*(?:sources?|files?|documents?|출처|근거|파일|문서)\s?:[\s\p{P}\p{S}]*$/iu;
+  var SHEET_BEFORE_RE = /(?:sheets?|tabs?|시트|탭)[\s"'`“(:]*$/;
+  var SHEET_AFTER_RE = /^["'`”)]*\s?(?:sheet|tab|시트|탭)/;
+  var DB_LINK_RE = /\[((?:[^\[\]\n]|\[[^\[\]\n]{0,300}\]){0,300})\]\(db:((?:[^()\n"]|\([^()\n"]*\))+)(?:"[^"\n]*")?\)/g;
+  var HAS_EXTENSION = /\.(?=[A-Za-z0-9]{1,8}$)[0-9]*[A-Za-z][A-Za-z0-9]*$/;
   function plain(text) {
-    return String(text || "").normalize("NFC").replace(/\\([\\`*_{}\[\]()#+\-.!~|])/g, "$1").replace(/\s+/g, " ").toLowerCase();
+    return String(text || "").normalize("NFC").replace(/\\([\\`*_{}\[\]()#+\-.!~|&])/g, "$1").replace(/&(amp|lt|gt|quot|#39|nbsp);/g, function(_m, e) {
+      return e === "amp" ? "&" : e === "lt" ? "<" : e === "gt" ? ">" : e === "quot" ? '"' : e === "nbsp" ? " " : "'";
+    }).replace(/[\u2010-\u2015\u2212]/g, "-").replace(/[\uff5e\u223c\u301c]/g, "~").replace(/[\u2018\u2019\u02bc]/g, "'").replace(/[\u200b\u2060\ufeff*]/g, "").replace(/[^\S\n]+/g, " ").toLowerCase();
   }
   function baseName(path) {
     var segs = path.split("/").filter(Boolean);
     return segs.length ? segs[segs.length - 1] : "";
   }
   function isWordChar(ch) {
-    return !!ch && /[\p{L}\p{N}_]/u.test(ch);
+    return !!ch && /[\p{L}\p{N}]/u.test(ch);
   }
   function placesOf(text, name) {
     var out = [];
     for (var at = text.indexOf(name); name && at !== -1; at = text.indexOf(name, at + name.length)) {
-      var before = text.charAt(at - 1), after = text.charAt(at + name.length);
-      if (isWordChar(before) || before === "-") continue;
-      if (/[a-z0-9_]/.test(after)) continue;
+      var end = at + name.length, before = text.charAt(at - 1), after = text.charAt(end);
+      if (before === "_" || before === "-") before = isWordChar(text.charAt(at - 2)) ? "x" : "";
+      if (after === "_") after = isWordChar(text.charAt(end + 1)) ? "x" : "";
+      if (isWordChar(before) || /[a-z0-9]/.test(after)) continue;
       out.push(at);
     }
     return out;
   }
-  function pagesIn(text) {
-    var out = {};
-    var m;
+  function pageItems(text) {
+    var out = [], m;
+    text = text.replace(/(\d{1,5})(\s?\/\s?\d{1,5})(?=\s?(?:페이지|쪽|ページ|页|頁))/g, function(_all, n, of) {
+      return new Array(of.length + 1).join(" ") + n;
+    });
     PAGES_RE.lastIndex = 0;
     while ((m = PAGES_RE.exec(text)) !== null) {
-      var run = m[1] || m[2];
-      var part = /(\d+)(?:\s*[-–—~]\s*(?:pp?\.?\s*)?(\d+))?/g, r;
-      while ((r = part.exec(run)) !== null) {
-        var from = Number(r[1]), to = r[2] ? Number(r[2]) : from;
-        if (to < from || to - from > 500) to = from;
-        for (var n = from; n <= to; n++) out[n] = true;
-      }
+      if (m[4]) continue;
+      var ranges = [], part = /(\d+)(?:\s*[-~]\s*(\d+))?/g, r;
+      while ((r = part.exec(m[2] || m[3] || m[5])) !== null) ranges.push([Number(r[1]), Number(r[2] || r[1])]);
+      out.push({ at: m.index + (m[1] ? m[1].length : 0), end: m.index + m[0].length, pages: ranges });
     }
     return out;
   }
-  function filesNamedInAnswer(answer, found, linked) {
-    var text = plain(answer);
-    var out = { files: [], hits: [] };
-    var i, j;
-    var paths = [];
-    var add = function(p2) {
-      if (p2 && paths.indexOf(p2) === -1) paths.push(p2);
-    };
-    for (i = 0; i < linked.length; i++) add(linked[i]);
-    for (i = 0; i < found.hits.length; i++) add(found.hits[i].path);
-    for (i = 0; i < found.files.length; i++) add(found.files[i]);
-    var names = [];
-    var byText = /* @__PURE__ */ Object.create(null);
-    var addName = function(name, p2, whole) {
-      if (!name) return;
-      if (byText[name] === void 0) {
-        byText[name] = names.length;
-        names.push({ text: name, paths: [], whole });
-      }
-      var n = names[byText[name]];
-      n.whole = n.whole || whole;
-      if (n.paths.indexOf(p2) === -1) n.paths.push(p2);
-    };
-    for (i = 0; i < paths.length; i++) {
-      var full = plain(paths[i]).replace(/^\/+/, "");
-      addName(baseName(full), paths[i], false);
-      if (full.indexOf("/") !== -1) {
-        addName(full, paths[i], true);
-        addName(encodeURI(full).toLowerCase(), paths[i], true);
-      }
-    }
-    names.sort(function(a, b) {
-      return (a.whole === b.whole ? 0 : a.whole ? -1 : 1) || b.text.length - a.text.length;
+  function sheetItems(text, sheets) {
+    var out = [], i;
+    var names = sheets.map(function(sheet) {
+      return { sheet, name: plain(sheet).trim() };
+    }).sort(function(a, b) {
+      return b.name.length - a.name.length;
     });
-    var left = text;
-    var places = [];
     for (i = 0; i < names.length; i++) {
-      var len = names[i].text.length, at = placesOf(left, names[i].text);
-      for (j = 0; j < at.length; j++) {
-        places.push({ at: at[j], end: at[j] + len, paths: names[i].paths, whole: names[i].whole });
-        left = left.slice(0, at[j]) + new Array(len + 1).join("\0") + left.slice(at[j] + len);
+      var name = names[i].name, at = placesOf(text, name);
+      for (var j = 0; j < at.length; j++) {
+        var end = at[j] + name.length;
+        var said = SHEET_BEFORE_RE.test(text.slice(Math.max(0, at[j] - 12), at[j])) || SHEET_AFTER_RE.test(text.slice(end, end + 10));
+        if (!said && (name.length < 2 || /^\d+$/.test(name))) continue;
+        out.push({ at: at[j], end, sheet: names[i].sheet, said });
+        text = text.slice(0, at[j]) + new Array(name.length + 1).join("\0") + text.slice(end);
       }
     }
+    out.sort(function(a, b) {
+      return a.at - b.at;
+    });
+    for (i = 1; i < out.length; i++) if (out[i - 1].said && /^["'`”]*\s?(?:,|&|and|와|과|및)\s?["'`“]*$/.test(text.slice(out[i - 1].end, out[i].at))) out[i].said = true;
+    return out;
+  }
+  function pagesInTables(text) {
+    if (text.indexOf("|") === -1) return text;
+    var lines = text.split("\n"), col = -1;
+    for (var i = 0; i < lines.length; i++) {
+      if (lines[i].indexOf("|") === -1) {
+        col = -1;
+        continue;
+      }
+      if (i + 1 < lines.length && /^[\s|:-]*-[\s|:-]*$/.test(lines[i + 1])) {
+        col = -1;
+        var head = lines[i].split("|");
+        for (var h = 0; h < head.length; h++) if (/^\s*(?:pages?|p\.?|pp\.?|seiten?|p[áa]ginas?|페이지|쪽|ページ|页码?|頁)\s*$/.test(head[h])) col = h;
+        i++;
+        continue;
+      }
+      if (col === -1) continue;
+      var cells = lines[i].split("|");
+      if (cells[col] && /^\s*\d[\d\s,~-]*$/.test(cells[col])) {
+        cells[col] = " pages " + cells[col].trim() + " ";
+        lines[i] = cells.join("|");
+      }
+    }
+    return lines.join("\n");
+  }
+  function isNamed(h, x) {
+    return h.sheet ? x.sheet === h.sheet : !!x.pages && x.pages.some(function(r) {
+      return h.page >= r[0] && h.page <= r[1];
+    });
+  }
+  function filesNamedInAnswer(answer, found) {
+    var out = { files: [], hits: [] };
+    var i, j, k;
+    if (!answer) return out;
+    var known = /* @__PURE__ */ Object.create(null), paths = [];
+    var hitsOf = /* @__PURE__ */ Object.create(null);
+    var sheets = [];
+    var know = function(p) {
+      var key = p.normalize("NFC");
+      if (known[key] === void 0) {
+        known[key] = p;
+        paths.push(p);
+      }
+      return known[key];
+    };
+    for (i = 0; i < found.hits.length; i++) {
+      var hit = found.hits[i], hp = know(hit.path);
+      (hitsOf[hp] = hitsOf[hp] || []).push(hit);
+      if (hit.sheet && sheets.indexOf(hit.sheet) === -1) sheets.push(hit.sheet);
+    }
+    for (i = 0; i < found.files.length; i++) know(found.files[i]);
+    if (found.maybe && found.maybe.length) {
+      var certain = /* @__PURE__ */ Object.create(null);
+      for (i = 0; i < paths.length; i++) certain[baseName(paths[i]).normalize("NFC")] = true;
+      for (i = 0; i < found.maybe.length; i++) if (!certain[baseName(found.maybe[i]).normalize("NFC")]) know(found.maybe[i]);
+    }
+    var filesAt = function(written) {
+      var key = written.normalize("NFC");
+      if (known[key] !== void 0) return [known[key]];
+      var ends = paths.filter(function(p) {
+        var n = p.normalize("NFC");
+        return n.length > key.length && n.slice(-key.length - 1) === "/" + key;
+      });
+      return ends.length ? ends : [written];
+    };
+    var links = [];
+    var mark = function(p, label2) {
+      links.push({ paths: p, label: label2 });
+      return "" + (links.length - 1) + "";
+    };
+    var text = answer.replace(/[\u0000-\u0002]/g, "").replace(DB_LINK_RE, function(_all, label2, target) {
+      var p = normalizeStoredPathTarget(target).replace(/#t=\d{1,6}(?:\.\d{1,3})?$/, "");
+      return p ? mark(filesAt(p), label2) : label2;
+    });
+    if (text.indexOf("src::") !== -1) {
+      text = text.replace(/([`"'])src::([^`"'\n\u0001]+)\1/g, function(all, q, p) {
+        p = normalizeStoredPathTarget(p);
+        return known[p.normalize("NFC")] !== void 0 || HAS_EXTENSION.test(p) && !/^https?:/i.test(p) ? q + mark(filesAt(p), "") + q : all;
+      });
+      var byLength = paths.slice().sort(function(a, b) {
+        return b.length - a.length;
+      });
+      var seenIds = 0;
+      text = text.replace(/src::([^\n\u0001]{1,400})/g, function(all, rest) {
+        if (++seenIds > 500) return all;
+        var line = rest.normalize("NFC"), pieces2 = line.split("src::"), done = "";
+        for (var n = 0; n < pieces2.length; n++) {
+          var piece = pieces2[n], hitPath = "";
+          for (var b = 0; b < byLength.length && !hitPath; b++) if (piece.indexOf(byLength[b].normalize("NFC")) === 0) hitPath = byLength[b];
+          if (hitPath) {
+            done += mark([hitPath], "") + piece.slice(hitPath.normalize("NFC").length);
+            continue;
+          }
+          var word = normalizeTrailingInlineToken((/^\S+/.exec(piece) || [""])[0]);
+          done += HAS_EXTENSION.test(word) && !/^https?:/i.test(word) ? mark(filesAt(normalizeStoredPathTarget(word)), "") + piece.slice(word.length) : piece;
+        }
+        return done;
+      });
+    }
+    text = pagesInTables(plain(text));
+    var places = [], m, markRe = /\u0001(\d+)\u0002/g;
+    while ((m = markRe.exec(text)) !== null) {
+      var link = links[Number(m[1])], label = pagesInTables(plain(link.label));
+      places.push({ at: m.index, end: m.index + m[0].length, paths: link.paths, exact: true, items: pageItems(label).concat(sheetItems(label, sheets)) });
+    }
+    var blank = function(s) {
+      return new Array(s.length + 1).join("\0");
+    };
+    text = text.replace(markRe, blank);
+    var byName = /* @__PURE__ */ Object.create(null);
+    for (i = 0; i < paths.length; i++) {
+      var base = plain(baseName(paths[i])).trim();
+      if (base) (byName[base] = byName[base] || []).push(paths[i]);
+    }
+    var names = Object.keys(byName).sort(function(a, b) {
+      return b.length - a.length;
+    });
+    for (i = 0; i < names.length; i++) {
+      var at = placesOf(text, names[i]);
+      if (!at.length) continue;
+      var pieces = [], from = 0;
+      for (j = 0; j < at.length; j++) {
+        var end = at[j] + names[i].length, mine = byName[names[i]], exact = false;
+        if (text.charAt(at[j] - 1) === "/" && /[^\s\u0000"'`(\[]/.test(text.charAt(at[j] - 2)) && !names.some(function(n) {
+          return text.slice(Math.max(0, at[j] - 1 - n.length), at[j] - 1) === n;
+        })) {
+          var best = 0, depth = mine.map(function(p) {
+            var dirs = plain(p).split("/").filter(Boolean).slice(0, -1), tail = "", n = 0;
+            while (n < dirs.length) {
+              tail = dirs[dirs.length - 1 - n] + "/" + tail;
+              if (text.slice(Math.max(0, at[j] - tail.length), at[j]) !== tail) break;
+              n++;
+            }
+            best = Math.max(best, n);
+            return n;
+          });
+          mine = best ? mine.filter(function(_p, n) {
+            return depth[n] === best;
+          }) : [];
+          exact = true;
+        }
+        if (mine.length) places.push({ at: at[j], end, paths: mine, exact, items: [] });
+        pieces.push(text.slice(from, at[j]), blank(names[i]));
+        from = end;
+      }
+      text = pieces.join("") + text.slice(from);
+    }
+    if (!places.length) return out;
     places.sort(function(a, b) {
       return a.at - b.at;
     });
-    var byPath = linked.slice();
-    for (i = 0; i < places.length; i++) if (places[i].whole) byPath = byPath.concat(places[i].paths);
-    var order = [];
-    var said = /* @__PURE__ */ Object.create(null);
+    var sure = /* @__PURE__ */ Object.create(null);
+    for (i = 0; i < places.length; i++) if (places[i].exact) places[i].paths.forEach(function(p) {
+      sure[p] = true;
+    });
     for (i = 0; i < places.length; i++) {
-      var start = i ? places[i - 1].end : 0;
-      var before = PAGE_BEFORE_RE.exec(left.slice(start, places[i].at));
-      var lead = before ? before[0] : "";
-      var next = i + 1 < places.length ? places[i + 1].at : left.length;
-      var after = left.slice(places[i].end, next);
-      var nextBefore = i + 1 < places.length ? PAGE_BEFORE_RE.exec(after) : null;
-      if (nextBefore && nextBefore[1]) after = after.slice(0, nextBefore.index);
-      var mine = places[i].paths;
-      var exact = mine.filter(function(p2) {
-        return byPath.indexOf(p2) !== -1;
+      if (places[i].exact || places[i].paths.length < 2) continue;
+      var named = places[i].paths.filter(function(p) {
+        return sure[p];
       });
-      if (exact.length) mine = exact;
-      for (j = 0; j < mine.length; j++) {
-        if (said[mine[j]] === void 0) {
-          said[mine[j]] = "";
-          order.push(mine[j]);
-        }
-        said[mine[j]] += " " + lead + " \n " + after;
-      }
+      if (named.length) places[i].paths = named;
     }
-    for (i = 0; i < linked.length; i++) if (said[linked[i]] === void 0) {
-      said[linked[i]] = "";
-      order.push(linked[i]);
+    var items = pageItems(text).concat(sheetItems(text, sheets)).sort(function(a, b) {
+      return a.at - b.at;
+    });
+    var tied = function(a, b) {
+      if (b < a || b - a > TIED_MAX) return null;
+      var s = text.slice(a, b);
+      return TIED_RE.test(s) ? s : null;
+    };
+    var has = function(pl2, it2) {
+      return pl2.paths.some(function(p) {
+        return (hitsOf[p] || []).some(function(h) {
+          return isNamed(h, it2);
+        });
+      });
+    };
+    var itemAfter = function(pl2, i2) {
+      for (var n = i2 + 1; n < items.length; n++) if (items[n].at >= pl2.end) return tied(pl2.end, items[n].at) !== null;
+      return false;
+    };
+    for (i = 0, k = -1; i < items.length; i++) {
+      var it = items[i];
+      while (k + 1 < places.length && places[k + 1].at < it.at) k++;
+      var prev = places[k], next = places[k + 1], owner = prev || next;
+      if (prev && next) {
+        var behind = tied(prev.end, it.at), ahead = tied(it.end, next.at);
+        if (ahead !== null && ahead.indexOf("\n") !== -1) ahead = null;
+        var lineAt = text.lastIndexOf("\n", it.at - 1) + 1, lineEnd2 = text.indexOf("\n", it.at);
+        var above = prev.at < lineAt, sameLine = lineEnd2 === -1 || next.at < lineEnd2;
+        if (above && sameLine && (/^\s*\|/.test(text.slice(lineAt, lineAt + 20)) || behind === null || !itemAfter(next, i))) owner = next;
+        else if (ahead !== null && OF_RE.test(ahead)) owner = next;
+        else if (behind !== null && ahead !== null && /[,;\n]/.test(behind) && /^[ "'`]*$/.test(ahead)) owner = next;
+        else if (behind === null && ahead !== null && !(itemAfter(next, i) && !/\(\s*$/.test(ahead))) owner = next;
+        else if (behind === null && above && !sameLine && SOURCE_RE.test(text.slice(Math.max(0, next.at - 40), next.at))) owner = next;
+        var other = owner === prev ? next : prev;
+        if (!has(owner, it) && has(other, it) && (it.sheet || tied(owner === prev ? prev.end : it.end, owner === prev ? it.at : next.at) === null)) owner = other;
+      }
+      owner.items.push(it);
+    }
+    var order = [], shown = /* @__PURE__ */ Object.create(null);
+    for (i = 0; i < places.length; i++) {
+      var pl = places[i];
+      if (pl.items.some(function(x) {
+        return !!x.said;
+      })) pl.items = pl.items.filter(function(x) {
+        return !x.sheet || x.said;
+      });
+      var hitsNamed = pl.paths.map(function(p) {
+        return (hitsOf[p] || []).filter(function(h) {
+          return pl.items.some(function(x) {
+            return isNamed(h, x);
+          });
+        });
+      });
+      var told = pl.paths.length > 1 && hitsNamed.some(function(h) {
+        return h.length > 0;
+      });
+      for (j = 0; j < pl.paths.length; j++) {
+        if (told && !hitsNamed[j].length) continue;
+        var path = pl.paths[j];
+        if (!shown[path]) {
+          shown[path] = [];
+          order.push(path);
+        }
+        for (k = 0; k < hitsNamed[j].length; k++) if (shown[path].indexOf(hitsNamed[j][k]) === -1) shown[path].push(hitsNamed[j][k]);
+      }
     }
     for (i = 0; i < order.length && i < CITED_FILES_MAX; i++) {
-      var p = order[i], pages = pagesIn(said[p]), any = false;
-      for (j = 0; j < found.hits.length; j++) {
-        var h = found.hits[j];
-        if (h.path !== p) continue;
-        if (h.sheet ? placesOf(said[p], plain(h.sheet)).length : pages[h.page]) {
-          out.hits.push(h);
-          any = true;
-        }
-      }
-      if (!any) out.files.push(p);
+      var room = CITED_FILES_MAX - out.hits.length, list = shown[order[i]];
+      if (list.length && room > 0) out.hits = out.hits.concat(list.slice(0, room));
+      else out.files.push(order[i]);
     }
     return out;
   }
@@ -1482,10 +1664,23 @@
     if (sh) hit.sheet = sh;
     list.push(hit);
   }
-  function pushFound(found, value) {
+  function pushFound(list, value) {
     if (typeof value !== "string") return;
     var v = value.trim();
-    if (/\.[^./\s][^/]*$/.test(v) && found.files.indexOf(v) === -1) found.files.push(v);
+    if (/\.[^./\s][^/]*$/.test(v) && !/^https?:/i.test(v)) list.push(v);
+  }
+  function readFound(found, result, tool) {
+    if (typeof result !== "string") return;
+    if (tool === "restoreFiles" && !/"restored\\{0,4}"\s*:/.test(result)) return;
+    var re = /src::([^"\\\n]+)|"(?:path|file|storage_path)\\{0,4}"\s{0,3}:\s{0,3}\\{0,4}"([^"\\\n]+)/g, m;
+    var seen = /* @__PURE__ */ Object.create(null);
+    while ((m = re.exec(result)) !== null) {
+      if (m[2] && tool === "getRecords") continue;
+      if (seen[m[0]]) continue;
+      seen[m[0]] = true;
+      if (m[1]) pushFound(found.files, m[1]);
+      else pushFound(found.maybe || (found.maybe = []), m[2]);
+    }
   }
   function pathFromSrcId(value) {
     if (typeof value !== "string") return null;
@@ -1508,9 +1703,9 @@
     var i;
     for (i = 0; i < FILE_KEYS.length; i++) {
       pushUnique(note.files, args[FILE_KEYS[i]]);
-      pushFound(found, args[FILE_KEYS[i]]);
+      pushFound(found.files, args[FILE_KEYS[i]]);
     }
-    if (Array.isArray(args.files)) for (i = 0; i < args.files.length; i++) pushFound(found, args.files[i]);
+    if (Array.isArray(args.files)) for (i = 0; i < args.files.length; i++) pushFound(found.files, args.files[i]);
     for (i = 0; i < TABLE_KEYS.length; i++) pushUnique(note.tables, args[TABLE_KEYS[i]]);
     for (i = 0; i < GROUP_KEYS.length; i++) pushGroup(note.accessGroups, args[GROUP_KEYS[i]]);
     if (typeof args.table === "string") pushUnique(note.tables, args.table);
@@ -1521,12 +1716,12 @@
     var ref = pathFromSrcId(args.reference);
     if (ref) {
       pushUnique(note.files, ref);
-      pushFound(found, ref);
+      pushFound(found.files, ref);
     }
     var uid = pathFromSrcId(args.unique_id);
     if (uid && !args.condition) {
       pushUnique(note.files, uid);
-      pushFound(found, uid);
+      pushFound(found.files, uid);
     }
   }
   var RESULT_STRING_MAX_CHARS = 2 * 1024 * 1024;
@@ -1544,7 +1739,7 @@
       if (typeof node.path === "string" && node.page !== void 0) {
         pushHit(note.hits, node.path, node.page, node.sheet);
         pushHit(found.hits, node.path, node.page, node.sheet, RESULT_WALK_MAX_NODES);
-      } else pushFound(found, node.path);
+      } else pushFound(found.files, node.path);
       for (var k in node) {
         if (!Object.prototype.hasOwnProperty.call(node, k)) continue;
         var v = node[k];
@@ -1597,6 +1792,7 @@
         } else if (type === "mcp_tool_result" || type === "tool_result") {
           sawTool = true;
           var name = typeof block.tool_use_id === "string" ? callNames[block.tool_use_id] : void 0;
+          if (!block.is_error) readFound(found, claudeResultText(block), typeof block.tool_use_id === "string" ? callNames[block.tool_use_id] : void 0);
           if (!block.is_error && (name === void 0 || name === "searchText")) readHits(note, claudeResultText(block), found);
         } else if (type === "web_search_tool_result" || type === "web_fetch_tool_result") {
           sawTool = true;
@@ -1614,6 +1810,7 @@
           sawTool = true;
           pushUnique(note.tools, item.name);
           readArguments(note, parseJsonLoose(item.arguments) || item.arguments, found);
+          if (!item.error) readFound(found, item.output, item.name);
           if (!item.error && item.name === "searchText") readHits(note, item.output, found);
         } else if (kind.indexOf("web_search") === 0 || kind.indexOf("web_fetch") === 0) {
           sawTool = true;
@@ -1632,18 +1829,9 @@
     while ((m = link.exec(text)) !== null) {
       pushUnique(note.files, normalizeStoredPathTarget(m[1]).replace(/#t=\d{1,6}(?:\.\d{1,3})?$/, ""));
     }
-    var src = /([`"'])src::([^`"'\n]+)\1|src::(\S+)((?: [^\n,;|()\[\]`"']*?\.[A-Za-z0-9]{1,8}(?![A-Za-z0-9.]))?)/g;
+    var src = /([`"'])src::([^`"'\n]+)\1|src::(\S+)/g;
     while ((m = src.exec(text)) !== null) {
-      if (m[2]) {
-        pushUnique(note.files, normalizeStoredPathTarget(m[2]));
-        continue;
-      }
-      if (m[4] && !/\.[^./]+$/.test(normalizeTrailingInlineToken(m[3]))) {
-        pushUnique(note.files, normalizeStoredPathTarget(m[3] + m[4]));
-        continue;
-      }
-      src.lastIndex = m.index + 5 + m[3].length;
-      pushUnique(note.files, normalizeStoredPathTarget(normalizeTrailingInlineToken(m[3])));
+      pushUnique(note.files, normalizeStoredPathTarget(m[2] || normalizeTrailingInlineToken(m[3])));
     }
     return noteHasContent(note) ? note : null;
   }
@@ -1651,7 +1839,7 @@
     var found = { files: [], hits: [] };
     var fromTools = noteFromToolBlocks(body, found);
     var fromText = retrievalNoteFromText(answerText);
-    var cited = filesNamedInAnswer(answerText || "", found, fromText ? fromText.files : []);
+    var cited = filesNamedInAnswer(answerText || "", found);
     if (!fromTools) {
       if (fromText) {
         fromText.cited = cited;
@@ -1685,7 +1873,7 @@
     if (note.tables.length) parts.push("tables " + note.tables.join(", "));
     if (note.accessGroups.length) parts.push("access_group " + note.accessGroups.join(", "));
     if (note.hits.length) {
-      var byFile = {};
+      var byFile = /* @__PURE__ */ Object.create(null);
       var order = [];
       for (var i = 0; i < note.hits.length; i++) {
         var h = note.hits[i];
@@ -1695,7 +1883,7 @@
         }
         byFile[h.path].push(h.page);
       }
-      var sheetsOf = {};
+      var sheetsOf = /* @__PURE__ */ Object.create(null);
       for (var s2 = 0; s2 < note.hits.length; s2++) {
         var hs = note.hits[s2];
         if (hs.sheet) {
@@ -1751,7 +1939,7 @@ FILES IN ANOTHER LANGUAGE. The files may be written in another language than the
 WHEN THE DATA DOES NOT HAVE IT, SAY SO. Once you have searched the way these rules require (in the files' language too) and nothing answers the question, tell the user plainly, in their language, that this project's data does not contain it, and say what you searched (the tables, files or terms) so they can tell missing data from a missed search. Do not answer from memory instead, and do not turn a missing answer into a general explanation of the topic. Offer what would let you answer it: ${canUpload === false ? `another name or file to look under, or asking the project's owner to add it` : `the document to upload, or another name or file to look under`}.
 A CODE, NUMBER OR EXACT QUOTE THAT searchText DID NOT FIND (an identifier or a quote, not a topic or how-to question, which follows FILES IN ANOTHER LANGUAGE first): when it answers search_complete with no hit, and what its message says was NOT searched has been checked as it says (the skipped_without_page_text files; the records ONLY when the value could be a spreadsheet cell or a row, and then with ONE filtered getRecords on that value, never by paging through a whole table), keep the answer short. The text read from photos, scans and other images IS in the page text searchText covered, so a code, serial or phrase asked about a photo needs no records read: say plainly that it was not found, name what was searched (the file, and its pages when you searched only some of them, or files_searched files and total_pages_searched pages), and when a recently uploaded file or a photo should hold it, suggest ${reindexHint}, since small or handwritten characters can be misread at indexing. Never present a different file as the match, and never guess the value.
 KEEP WHAT THE DATA SAYS APART FROM WHAT YOU WORKED OUT. A total you computed, a comparison, a trend, an interpretation or a recommendation is yours, not the data's: label it as such ("calculated from...", "this suggests...") and name the rows or files it was made from. Never present an estimate, an assumption or an inference as something the data states.
-NAME THE FILES YOU USED. The files your answer names are the ones the user gets as its sources, and no others are shown. So every answer that takes a fact from files names each of them by its full file name with the extension, or links it, also when the user asks for a short answer or for a number of sentences (then put the names in parentheses after the fact, or on one last line). A tenant, a floor, a title or "the contract" is not a file name. When it took facts from more than eight files, name the most important ones and say how many there are in all. Do not name a file as a source when you took nothing from it.
+NAME THE FILES YOU USED. The files your answer names are the ones the user gets as its sources, and no others are shown. So every answer that takes a fact from files names each of them by its full file name with the extension, or links it, also when the user asks for a short answer or for a number of sentences (then put the names in parentheses after the fact, or on one last line). A tenant, a floor, a title or "the contract" is not a file name. In a list or a table, name the file of every row. Only when one statement rests on more than eight files (a total over many), name the most important ones and say how many there are in all. Do not name a file as a source when you took nothing from it.
 These rules govern every claim about the project's data. They do not limit the About BunnyQuery section (answer product questions from it), a greeting, or text the user explicitly asks you to write.`;
     const webRule = webAccess ? `WEB ACCESS IS ON for this project: when the user asks for something that is not in the project's data, you may search the web for it, but every such fact must be marked as coming from the web (name the site, as a link to the page it came from), kept apart from what the project's data says, and never used to fill in or complete a document's content or a record. This is the one exception to the four sources named above.` : `This chat has no web tool: the web is never a source here.`;
     const documentRules = `DOCUMENTS (a contract, a report, a manual, a letter, any uploaded file the user asks about the content of): when the user NAMED a file (its file name; a document title, a quote or a code they mention is NOT a file name: searchText finds those inside the files), first find its storage path by its "src::" record (see WHERE INDEXED CONTENT LIVES) using the name the user used, then find the page with searchText and that path. A spreadsheet's sheets are page text too: a hit names its sheet and rows, and the row itself is a record (its unique_id is the hit's row_id_prefix plus the row number); a spreadsheet indexed before 2026-11-25 has no page text, so read its rows instead (readFileContent, or its records). When they did not name a file, your FIRST call is searchText without a path: no table list, no file lookup before it. Never list or look up files (getUniqueId on "src::") to find out whether a document, quote or title exists before searching: searchText's hits name the file, and a search that finds nothing says what it could not cover. Either way follow searchText's description to the end, including asking the user once, after quick results, before it searches all files. QUOTE THE EXACT TEXT it returned and CITE THE FILE AND THE PAGE ("report.pdf, page 7"), or for a hit with "sheet" THE FILE AND THE SHEET ("quote.xlsx, sheet \uCD1D\uAD04"), never a sheet page's number; never present a paraphrase as a quote. A file with no page text is read with readFileContent instead and cited by its file name. In a long file (a manual, a book), when a search of the whole file gives too many hits or none that fit, call getFileOutline and search the chapter that fits with searchText page_from and page_to. When the user asks about the content of the documents, pass searchText "question": that question in the user's own words, without names or personal details that are not about the documents. Leave "question" out for anything else.
@@ -5752,8 +5940,8 @@ Extracted content of attached office files (read inline below; do NOT fetch thei
     var files = note.cited ? note.cited.files : note.files;
     var out = [];
     var hitPaths = [];
-    var byPath = {};
-    var sheetsByPath = {};
+    var byPath = /* @__PURE__ */ Object.create(null);
+    var sheetsByPath = /* @__PURE__ */ Object.create(null);
     var i;
     for (i = 0; i < hits.length; i++) {
       var h = hits[i];
@@ -15517,7 +15705,7 @@ Extracted content of attached office files (read inline below; do NOT fetch thei
   (function() {
     var MCP_PROD = "https://mcp.skapi.com";
     var MCP_DEV = "https://mcp-dev.broadwayinc.computer";
-    var BQ_VERSION = "1.31.0" ;
+    var BQ_VERSION = "1.32.0" ;
     var BG_INDEXING_QUEUE_SUFFIX2 = "-bg";
     var ATTACHMENT_URL_EXPIRES_SECONDS = 600;
     var GOOGLE_AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth";

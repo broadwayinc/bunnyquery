@@ -78,9 +78,9 @@ export function citationsFor(note: RetrievalNote | null | undefined): Citation[]
 	var files = note.cited ? note.cited.files : note.files;
 	var out: Citation[] = [];
 	var hitPaths: string[] = [];
-	var byPath: Record<string, number[]> = {};
+	var byPath: Record<string, number[]> = Object.create(null);
 	// spreadsheet hits: one chip per sheet, "file · sheet", no page (a sheet page is no place to open)
-	var sheetsByPath: Record<string, string[]> = {};
+	var sheetsByPath: Record<string, string[]> = Object.create(null);
 	var i: number;
 	for (i = 0; i < hits.length; i++) {
 		var h: RetrievalHit = hits[i];

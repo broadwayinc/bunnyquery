@@ -71,9 +71,44 @@ test('under an answer stand only the files it names, with the page it names', ()
         ['more.pdf matches too, xx1.pdf does not exist', ['more.pdf|more.pdf']],
         ['[00:01:02](db:rec/talk.mp4#t=62)', ['rec/talk.mp4|talk.mp4']],
         ['To delete: `2층 나래무역.pdf` (path: `src::2층 나래무역.pdf`)', ['2층 나래무역.pdf|2층 나래무역.pdf']],
-        ['Path: src::2층 나래무역.pdf is one, src::b.pdf and src::c.pdf are others.', ['2층 나래무역.pdf|2층 나래무역.pdf', 'b.pdf|b.pdf', 'c.pdf|c.pdf']],
+        ['Path: src::2층 나래무역.pdf is one, src::b.pdf and src::c.pdf are others.', ['b.pdf|b.pdf', 'c.pdf|c.pdf']],
         ['[a](db:n%20(1).pdf)', ['n (1).pdf|n (1).pdf']],
     ]) for (const body of [claude(text), openai(text)]) eq(E.citationsFor(E.extractRetrievalNote(body, text)).map((c) => c.path + '|' + c.label), want, text);
+    // the review before 1.32.0: hits given as "path page" or "path/sheet name"
+    const cited = (list, text, extra = []) => E.citationsFor(E.extractRetrievalNote({ content: [{ type: 'mcp_tool_use', id: '1', name: 'searchText', input: {} }, { type: 'mcp_tool_result', tool_use_id: '1', content: [{ type: 'text', text: JSON.stringify({ hits: list.map(([path, page, sheet]) => H(path, page, sheet)) }) }] }, ...extra, { type: 'text', text }] }, text)).map((c) => c.path.normalize('NFC') + (c.label.normalize('NFC').split(c.path.normalize('NFC').split('/').pop())[1] || ''));
+    const ab = [['a.pdf', 3], ['a.pdf', 7], ['b.pdf', 7]], both = ['a.pdf p.3', 'b.pdf p.7'], xl = [['q.xlsx', 1, '총괄'], ['q.xlsx', 2, '상세'], ['r.xlsx', 1, '상세']], wrong = [], one = [['lease.pdf', 2], ['lease.pdf', 3], ['lease.pdf', 7]];
+    for (const [list, text, want] of [
+        [one, 'lease.pdf: P20261229000012345', ['lease.pdf']], [[['合同.pdf', 3], ['合同.pdf', 7]], '合同.pdf（第440301202312345678号）', ['合同.pdf']],
+        [ab, '[page 3](db:a.pdf) and the deposit 10 [page 7](db:b.pdf)', both], [ab, '보증금 [3쪽](db:a.pdf), 월세 [7쪽](db:b.pdf)', both],
+        [ab, '1. Rent\n- Source: a.pdf\n- Page: 3\n2. Deposit\n- Page 7, b.pdf', both], [ab, 'a.pdf, page 3; page 7, b.pdf', both],
+        [ab, 'Page 3 (a.pdf): x. 7쪽(b.pdf): y', both], [ab, 'a.pdf, page 3 says x. Deposit is on page 7 (b.pdf).', both], [ab, 'a.pdf p.3, b.pdf p.7', both],
+        [ab, 'a.pdf page 3 (b.pdf page 7)', both], [ab, '3쪽의 a.pdf', ['a.pdf p.3']], [ab, 'The rent is on page 3.\nSource: a.pdf', ['a.pdf p.3']],
+        [ab, '| File | Page |\n|---|---|\n| a.pdf | 3 |\n| b.pdf | 7 |', both], [ab, '| Page | File |\n|---|---|\n| 3 | a.pdf |\n| 7 | b.pdf |', both],
+        [xl, 'In the 총괄 sheet of q.xlsx it is 5; the 상세 sheet of r.xlsx says 6.', ['q.xlsx · 총괄', 'r.xlsx · 상세']], [[['q.xlsx', 1, '1'], ['q.xlsx', 2, '2']], 'q.xlsx, sheet 2: total 1 item', ['q.xlsx · 2']],
+        [one, '_lease.pdf, page 3_', ['lease.pdf p.3']], [[['2024-03 lease.pdf', 3]], '2024\u201103 lease.pdf, page 3', ['2024-03 lease.pdf p.3']],
+        [[["Bob's lease.pdf", 3]], 'Bob\u2019s lease.pdf p.3', ["Bob's lease.pdf p.3"]], [[['R&D plan.pdf', 3]], 'R&amp;D plan.pdf', ['R&D plan.pdf']],
+        [one, 'The id starts with "src::" and then the path of report.pdf', []], [one, 'src::https://ex.com/policy and also report.pdf', []], [[['임대차 계약서 (2층).pdf', 1]], 'src::임대차 계약서 (2층).pdf 입니다', ['임대차 계약서 (2층).pdf']],
+        [[['2024.03.15 계약서.pdf', 1]], '- src::2024.03.15 계약서.pdf', ['2024.03.15 계약서.pdf']], [[['合同.pdf', 3], ['合同.pdf', 7]], '根据《合同.pdf》第3条，押金为两个月（第7页）。', ['合同.pdf p.7']],
+        [one, 'lease.pdf, page 7, 2 months of deposit', ['lease.pdf p.7']], [[['계약서.pdf', 3], ['계약서.pdf', 12]], '계약서.pdf (총 12페이지) 3페이지', ['계약서.pdf p.3']],
+        ...['page no. 3', 'Pg. 3', 'page **3**', '(page: 3)', 'S. 3', 'страница 3'].map((p) => [one, 'lease.pdf ' + p, ['lease.pdf p.3']]), [[['A/2nd floor (1).pdf', 3]], '[Rent](db:A/2nd%20floor%20%281%29.pdf), page 3', ['A/2nd floor (1).pdf p.3']],
+        [[['A/lease.pdf', 3], ['B/lease.pdf', 7]], 'lease.pdf, page 3', ['A/lease.pdf p.3']], [[['R/2023/lease.pdf', 3], ['R/2024/lease.pdf', 3]], '2024/lease.pdf, page 3', ['R/2024/lease.pdf p.3']],
+        [[['A/lease.pdf', 3]], 'In `B/lease.pdf` the rent is 5.', []], [[['A/lease.pdf', 3]], '[lease.pdf](db:lease.pdf), page 3', ['A/lease.pdf p.3']], [[['계약서.pdf'.normalize('NFD'), 4]], '[계약서.pdf](db:계약서.pdf) 4쪽', ['계약서.pdf p.4']],
+        [ab, '- 3쪽: 월세 5 (a.pdf)\n- 7쪽: 보증금 6 (b.pdf)', both], [ab, 'Rent 5 (p. 3).\nSource: a.pdf\n\nDeposit 10 (p. 7).\nSource: b.pdf', both], [ab, '월세 5 (3쪽)\n출처: a.pdf\n\n보증금 10 (7쪽)\n출처: b.pdf', both],
+        [[...ab, ['b.pdf', 9], ['c.pdf', 9]], 'p.3 a.pdf, p.7 b.pdf, p.9 c.pdf', [...both, 'c.pdf p.9']], [ab, '## a.pdf\n\nRent (page 3)\n\n## b.pdf\n\nDeposit (page 7)', both], [ab, 'Source: a.pdf\nPage: 3\nSource: b.pdf\nPage: 7', both],
+        [[['q.xlsx', 1, '매출'], ['q.xlsx', 2, '요약']], '2024년 매출은 5원입니다 (q.xlsx, 시트 요약).', ['q.xlsx · 요약']], [[['q.xlsx', 1, '매출'], ['q.xlsx', 2, '매출 상세']], 'q.xlsx, sheet 매출 상세', ['q.xlsx · 매출 상세']],
+        [[['q.xlsx', 1, '매출'], ['q.xlsx', 2, '요약']], 'q.xlsx, sheets 매출 and 요약', ['q.xlsx · 매출', 'q.xlsx · 요약']], [[['q.xlsx', 1, '매출']], '매출 (q.xlsx)', ['q.xlsx · 매출']],
+        [[['부속합의서.pdf', 1], ['계약서.pdf', 1]], '출처: 계약서.pdf/부속합의서.pdf', ['계약서.pdf', '부속합의서.pdf']], [[['계약(2023)/lease.pdf', 3], ['계약(2024)/lease.pdf', 3]], '`계약(2024)/lease.pdf`, 3쪽', ['계약(2024)/lease.pdf p.3']],
+        [one, 'lease.pdf 3\uff5e5쪽', ['lease.pdf p.3']], [[['lease.pdf', 3], ['lease.pdf', 40]], 'lease.pdf는 40페이지 문서입니다. 임대료는 3페이지에 있습니다.', ['lease.pdf p.3']], [[['lease.pdf', 3], ['lease.pdf', 12]], 'lease.pdf (3/12페이지)', ['lease.pdf p.3']], [one, 'lease.pdf page 3 and 7', ['lease.pdf p.3', 'lease.pdf p.7']],
+        [Array.from({ length: 50 }, (_, i) => ['m.pdf', i + 10]), 'm.pdf, pages 10-60', Array.from({ length: 8 }, (_, i) => 'm.pdf p.' + (i + 10))],
+    ]) { const got = cited(list, text); if (JSON.stringify(got) !== JSON.stringify(want)) wrong.push([text, got, want]); }
+    eq(wrong, []);
+    const rows = [{ type: 'mcp_tool_use', id: '2', name: 'getRecords', input: {} }, { type: 'mcp_tool_result', tool_use_id: '2', content: [{ type: 'text', text: JSON.stringify({ message: 'm', content: JSON.stringify({ list: [{ reference: 'src::A/q.xlsx' }] }) }) }] }];
+    eq(cited(one, 'The total is 5 (calculated from q.xlsx, sheet 총괄).', rows), ['A/q.xlsx']);
+    const from = (name, result) => [{ type: 'mcp_tool_use', id: '2', name, input: {} }, { type: 'mcp_tool_result', tool_use_id: '2', content: JSON.stringify(result) }];
+    eq(cited([['A/lease.pdf', 3]], '임대료는 5원입니다 (lease.pdf). 목록에 scan01.pdf가 있습니다.', from('getRecords', { list: [{ reference: 'src::A/list.xlsx', data: { file: 'lease.pdf', path: 'scan01.pdf' } }] })), ['A/lease.pdf']);
+    eq(cited([], '복원할 수 있는 파일: 계약서.pdf', from('restoreFiles', { files: [{ id: '1', path: 'A/계약서.pdf' }] })), []);
+    eq(cited([], 'The sum is 5 (sales.xlsx).', from('queryGrid', { file: 'A/sales.xlsx' })), ['A/sales.xlsx']);
+    const long = Array.from({ length: 1500 }, (_, i) => `| [f${i}.pdf](db:d/f${i}.pdf) | p.${i} |`).join('\n'), t0 = Date.now(); cited(one, long); cited(one, 'src::a '.repeat(10000)); cited(one, '['.repeat(20000)); cited(one, 'p.' + '1, '.repeat(20000)); cited(one, '1, '.repeat(12000) + '쪽'); cited(one, 'page' + '\n'.repeat(3000)); cited(one, 'x', from('getRecords', '\\'.repeat(20000))); assert(Date.now() - t0 < 1500, 'slow: ' + (Date.now() - t0));
     // what the model is told about the turn stays all it read, and that is no "nothing was read"
     const note = E.extractRetrievalNote(claude('Nothing.'), 'Nothing.');
     eq(note.hits.length, 8); assert.match(E.formatRetrievalNote(note), /price\.pdf p7/); eq(E.answerUsedNoDataTool(note), false);

@@ -121,10 +121,28 @@ function pushHit(list: RetrievalHit[], path: unknown, page: unknown, sheet?: unk
 }
 
 /** A file for the answer to name: every one, and only what looks like a file, not a folder. */
-function pushFound(found: FoundFiles, value: unknown): void {
+function pushFound(list: string[], value: unknown): void {
 	if (typeof value !== 'string') return;
 	var v = value.trim();
-	if (/\.[^./\s][^/]*$/.test(v) && found.files.indexOf(v) === -1) found.files.push(v);
+	if (/\.[^./\s][^/]*$/.test(v) && !/^https?:/i.test(v)) list.push(v);
+}
+
+/** The files a tool's result names (a row's "reference": "src::<path>", "file": "<path>"),
+ *  whatever the tool: an answer from rows names its file as one from a page does. */
+function readFound(found: FoundFiles, result: unknown, tool: string | undefined): void {
+	if (typeof result !== 'string') return;
+	// restoreFiles lists what is deleted until it says it restored something
+	if (tool === 'restoreFiles' && !/"restored\\{0,4}"\s*:/.test(result)) return;
+	var re = /src::([^"\\\n]+)|"(?:path|file|storage_path)\\{0,4}"\s{0,3}:\s{0,3}\\{0,4}"([^"\\\n]+)/g, m: RegExpExecArray | null;
+	var seen: Record<string, true> = Object.create(null);
+	while ((m = re.exec(result)) !== null) {
+		// a record may have a column called "file"
+		if (m[2] && tool === 'getRecords') continue;
+		if (seen[m[0]]) continue;
+		seen[m[0]] = true;
+		if (m[1]) pushFound(found.files, m[1]);
+		else pushFound(found.maybe || (found.maybe = []), m[2]);
+	}
 }
 
 /** A storage path out of a src:: id, or null when the value is not one. */
@@ -148,9 +166,9 @@ function readArguments(note: RetrievalNote, args: any, found: FoundFiles): void 
 	var i: number;
 	for (i = 0; i < FILE_KEYS.length; i++) {
 		pushUnique(note.files, args[FILE_KEYS[i]]);
-		pushFound(found, args[FILE_KEYS[i]]);
+		pushFound(found.files, args[FILE_KEYS[i]]);
 	}
-	if (Array.isArray(args.files)) for (i = 0; i < args.files.length; i++) pushFound(found, args.files[i]);
+	if (Array.isArray(args.files)) for (i = 0; i < args.files.length; i++) pushFound(found.files, args.files[i]);
 	for (i = 0; i < TABLE_KEYS.length; i++) pushUnique(note.tables, args[TABLE_KEYS[i]]);
 	for (i = 0; i < GROUP_KEYS.length; i++) pushGroup(note.accessGroups, args[GROUP_KEYS[i]]);
 	// `table` is either a name or { name, access_group }.
@@ -162,10 +180,10 @@ function readArguments(note: RetrievalNote, args: any, found: FoundFiles): void 
 	// A reference or unique_id of the form src::<path> names a file. A bare
 	// "src::" (the file-listing prefix query) names none.
 	var ref = pathFromSrcId(args.reference);
-	if (ref) { pushUnique(note.files, ref); pushFound(found, ref); }
+	if (ref) { pushUnique(note.files, ref); pushFound(found.files, ref); }
 	var uid = pathFromSrcId(args.unique_id);
 	// with a condition it is the start of names being looked for, not a file
-	if (uid && !args.condition) { pushUnique(note.files, uid); pushFound(found, uid); }
+	if (uid && !args.condition) { pushUnique(note.files, uid); pushFound(found.files, uid); }
 }
 
 /** Collect { path, page } pairs out of a tool RESULT, bounded. */
@@ -186,7 +204,7 @@ function readHits(note: RetrievalNote, result: any, found: FoundFiles): void {
 		if (typeof node.path === 'string' && node.page !== undefined) {
 			pushHit(note.hits, node.path, node.page, node.sheet);
 			pushHit(found.hits, node.path, node.page, node.sheet, RESULT_WALK_MAX_NODES);
-		} else pushFound(found, node.path);
+		} else pushFound(found.files, node.path);
 		for (var k in node) {
 			if (!Object.prototype.hasOwnProperty.call(node, k)) continue;
 			var v = node[k];
@@ -256,6 +274,7 @@ function noteFromToolBlocks(body: any, found: FoundFiles): RetrievalNote | null 
 			} else if (type === 'mcp_tool_result' || type === 'tool_result') {
 				sawTool = true;
 				var name = typeof block.tool_use_id === 'string' ? callNames[block.tool_use_id] : undefined;
+				if (!block.is_error) readFound(found, claudeResultText(block), typeof block.tool_use_id === 'string' ? callNames[block.tool_use_id] : undefined);
 				if (!block.is_error && (name === undefined || name === 'searchText')) readHits(note, claudeResultText(block), found);
 			} else if (type === 'web_search_tool_result' || type === 'web_fetch_tool_result') {
 				sawTool = true;
@@ -275,6 +294,7 @@ function noteFromToolBlocks(body: any, found: FoundFiles): RetrievalNote | null 
 				sawTool = true;
 				pushUnique(note.tools, item.name);
 				readArguments(note, parseJsonLoose(item.arguments) || item.arguments, found);
+				if (!item.error) readFound(found, item.output, item.name);
 				if (!item.error && item.name === 'searchText') readHits(note, item.output, found);
 			} else if (kind.indexOf('web_search') === 0 || kind.indexOf('web_fetch') === 0) {
 				sawTool = true;
@@ -312,15 +332,11 @@ export function retrievalNoteFromText(text: string | null | undefined): Retrieva
 	// src::<token>, read exactly as classifyInlineLink reads it: the token runs to
 	// whitespace and normalizeTrailingInlineToken drops sentence punctuation and
 	// unmatched wrappers while keeping a balanced `(1)` inside the name.
-	// A name with spaces is read to its closing mark (`src::2nd floor.pdf`), or else to its
-	// extension: cut at the space it was a link to a file that does not exist.
-	var src = /([`"'])src::([^`"'\n]+)\1|src::(\S+)((?: [^\n,;|()\[\]`"']*?\.[A-Za-z0-9]{1,8}(?![A-Za-z0-9.]))?)/g;
+	// A name in quotes or backticks is read to the closing mark: cut at its first space it
+	// was a file that does not exist.
+	var src = /([`"'])src::([^`"'\n]+)\1|src::(\S+)/g;
 	while ((m = src.exec(text)) !== null) {
-		if (m[2]) { pushUnique(note.files, normalizeStoredPathTarget(m[2])); continue; }
-		if (m[4] && !/\.[^./]+$/.test(normalizeTrailingInlineToken(m[3]))) { pushUnique(note.files, normalizeStoredPathTarget(m[3] + m[4])); continue; }
-		// the name ended within the first word: read on right after it
-		src.lastIndex = m.index + 5 + m[3].length;
-		pushUnique(note.files, normalizeStoredPathTarget(normalizeTrailingInlineToken(m[3])));
+		pushUnique(note.files, normalizeStoredPathTarget(m[2] || normalizeTrailingInlineToken(m[3])));
 	}
 	return noteHasContent(note) ? note : null;
 }
@@ -334,7 +350,7 @@ export function extractRetrievalNote(body: any, answerText?: string | null): Ret
 	var found: FoundFiles = { files: [], hits: [] };
 	var fromTools = noteFromToolBlocks(body, found);
 	var fromText = retrievalNoteFromText(answerText);
-	var cited = filesNamedInAnswer(answerText || '', found, fromText ? fromText.files : []);
+	var cited = filesNamedInAnswer(answerText || '', found);
 	if (!fromTools) {
 		if (fromText) { fromText.cited = cited; return fromText; }
 		// A provider body that was read and holds NO tool use at all is a fact worth
@@ -390,7 +406,7 @@ export function formatRetrievalNote(note: RetrievalNote | null | undefined): str
 	if (note.accessGroups.length) parts.push('access_group ' + note.accessGroups.join(', '));
 	if (note.hits.length) {
 		// Grouped per file: "report.pdf p3, p7".
-		var byFile: Record<string, number[]> = {};
+		var byFile: Record<string, number[]> = Object.create(null);
 		var order: string[] = [];
 		for (var i = 0; i < note.hits.length; i++) {
 			var h = note.hits[i];
@@ -398,7 +414,7 @@ export function formatRetrievalNote(note: RetrievalNote | null | undefined): str
 			byFile[h.path].push(h.page);
 		}
 		// A spreadsheet hit is named by its sheet: its page number is no place a reader can open.
-		var sheetsOf: Record<string, string[]> = {};
+		var sheetsOf: Record<string, string[]> = Object.create(null);
 		for (var s2 = 0; s2 < note.hits.length; s2++) {
 			var hs = note.hits[s2];
 			if (hs.sheet) {

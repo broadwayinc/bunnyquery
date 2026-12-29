@@ -1186,8 +1186,8 @@ declare function platformApiUrl(value: any): string;
  *
  * The links under an answer used to be everything the search returned, so files the
  * answer never used stood there too (2026-12-28). The provider does not say what an
- * answer was based on; the prompt has the model cite the file and the page, so what
- * the answer names is what is shown.
+ * answer was based on; the prompt has the model name the files it used, so what the
+ * answer names is what is shown.
  *
  * Pure text matching. A page or a sheet is given only when the search returned it AND
  * the answer names it: a number in the text alone ("40 pages") never becomes a page.
@@ -1199,6 +1199,8 @@ type FoundFiles = {
         page: number;
         sheet?: string;
     }>;
+    /** Named under a "file" or "path" key: used only when no file of that name is known for sure. */
+    maybe?: string[];
 };
 
 /**

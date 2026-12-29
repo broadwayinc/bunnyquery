@@ -5,8 +5,8 @@ Changes to the widget (`bunnyquery.js` / `bunnyquery.css`) and the chat engine
 
 A few notes on how to read this:
 
-- **Published vs built.** The source tree is at **1.31.0**. The latest version on npm
-  when this was written is 1.30.0. Versions that never reached npm on their own: 1.6.1, 1.6.3 and 1.6.4 (their changes shipped inside 1.6.2
+- **Published vs built.** The source tree is at **1.32.0**. The latest version on npm
+  when this was written is 1.31.0. Versions that never reached npm on their own: 1.6.1, 1.6.3 and 1.6.4 (their changes shipped inside 1.6.2
   and 1.7.0) and the source bumps 1.8.7, 1.9.2, 1.9.12, 1.12.0, 1.14.0-beta.0 and
   1.15.0-beta.0. Two numbers were skipped outright and exist nowhere: 1.10.9 and 1.15.3.
 - **Gap between 1.8.0 and 1.10.0.** Versions 1.8.1 to 1.9.12 shipped without
@@ -25,7 +25,7 @@ A few notes on how to read this:
 
 ---
 
-## Not published yet
+## 1.32.0 (2026-12-29)
 
 - **Under an answer stand only the files it used.** The links were everything the search had returned, so files the answer
   had nothing from stood there too. Now a file is there when the answer names it or links it, with the page or sheet when
@@ -35,6 +35,10 @@ A few notes on how to read this:
 - **The assistant names every file it used, in a short answer too.** Asked for two sentences, Claude gave the rents of five
   leases without a file name, which would have left the answer without links. The prompt now says that the files named are
   the sources shown (`NAME THE FILES YOU USED`).
+- **An answer from rows links its file too** (`getRecords`, `queryGrid`): only search results were looked at before.
+- **The page goes to the file it is said of**, in the usual orders of Korean and English ("page 7 of b.pdf", "7쪽 (b.pdf)",
+  a link with the page as its label, a table with a page column), and a name counts with curly quotes, italics or another
+  hyphen. Two files of one name in two folders are told apart by the folder or the page the answer gives.
 - **A stored path with a space** ("src::2층 나래무역.pdf") was cut at the space and shown as a link to a file "2층".
 - **A link to a moment in a recording** ("[00:01:02](db:talk.mp4#t=62)") was repeated under the answer as a file named
   "talk.mp4#t=62". It is the recording now.
