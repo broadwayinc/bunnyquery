@@ -2140,8 +2140,15 @@ export class ChatSession {
 		// make: a cut can shorten the safe prefix (a '[' arrives, a url starts), and
 		// repainting shorter would have the answer visibly retreat. What was painted
 		// was safe when it was painted, so it stays until there is MORE to show.
-		if (next.length <= st.painted.length) return;
-		var prev = st.painted;
+		//
+		// EXCEPT INTO A NEW BUBBLE. The chat was left and opened again (or its list was
+		// replaced) while the turn ran: the bubble is a fresh, empty "Thinking..." and
+		// what this stream already wrote ("This will take a few minutes...") is not in
+		// it. It is put back whole, or it would be missing until the answer grows.
+		var fresh = !!st.painted && !msg.content && !msg._streaming;
+		if (next.length <= st.painted.length && !fresh) return;
+		if (fresh && next.length < st.painted.length) next = st.painted;
+		var prev = fresh ? '' : st.painted;
 		st.painted = next;
 
 		// TYPE THE NEW TEXT IN, DO NOT JUMP TO IT.
@@ -2166,7 +2173,7 @@ export class ChatSession {
 		// gating on "is this the first paint" gets both of those wrong, because they are
 		// the same paint. Only the size tells them apart.
 		var grew = next.length - prev.length;
-		var animate = grew > 0 && grew <= LIVE_TYPE_MAX_STEP;
+		var animate = !fresh && grew > 0 && grew <= LIVE_TYPE_MAX_STEP;
 
 		if (animate) {
 			// IDENTITY, NOT INDEX. typewriteIntoIndex re-finds its bubble by _localId
@@ -2595,6 +2602,11 @@ export class ChatSession {
 			// watching (reconciler plan, section 3 item 7): the page's copy is an empty
 			// placeholder, and taking it blanked the answer until the next chunk.
 			if (local && inc.role === 'assistant' && inc.isPending && !tomb[id]) adoptLiveTextIntoRunningRow(inc, local);
+			// No local copy to take it from (the chat was left and opened again): the stream
+			// that is still being read has the text.
+			var live = this.liveStreams && this.liveStreams[id];
+			if (live && !live.ended && live.painted && inc.role === 'assistant' && inc.isPending && !inc.isBackgroundTask && !inc.content && !tomb[id] &&
+				(loadKey === undefined || live.ownerKey === loadKey)) { inc.content = live.painted; inc._streaming = true; }
 		}
 		// A STALE PAGE NEVER REOPENS A SETTLED ITEM. The status index a page is read from
 		// can lag the row, so a page fetched just after a turn settled can still show it

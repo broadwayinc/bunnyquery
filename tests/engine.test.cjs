@@ -374,6 +374,9 @@ test('every send of one message carries the same mark, the next message another,
         eq(t.length, 4, platform + ' ' + urls); assert.match(t[0], /^[\w-]{6,64}$/); eq(t[1], t[0], platform + ': sent again'); assert.notEqual(t[2], t[0]); eq(t[3], null);
     }
 });
+test('the assistant says that long work takes long, before it starts and without asking, on every client', () => {
+    for (const client of ['console', 'widget']) for (const canUpload of [true, false]) assert.match(E.buildChatSystemPrompt({ projectId: 'p', serviceName: 'B', canUpload, client }), /SAY IT FIRST WHEN IT WILL TAKE LONG[^\n]*BEFORE your first tool call[^\n]*close the chat and come back[^\n]*never ask whether to start[^\n]*never end your turn/);
+});
 test('text that stops growing is not called writing; new text is again', () => {
     const say = (text, t) => E.noteChatActivity('w1', { text, writing: true, toolCalls: [] }, t), at = (t) => E.chatActivityLine({ _serverItemId: 'w1' }, t, 'en');
     say('This will take a while.', 1000); eq(at(2000), 'Writing the answer'); eq(at(5000), 'Working on it'); eq(at(9000), 'Going through your data');

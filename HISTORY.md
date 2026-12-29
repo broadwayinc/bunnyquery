@@ -25,6 +25,18 @@ A few notes on how to read this:
 
 ---
 
+## Not published yet
+
+- **Long work is announced, whatever makes it long.** "Total revenue so far" and "read everything again and recalculate"
+  worked for up to 5 minutes without a word: only the search of every page said so (mcp), and these waits are many small
+  steps. The assistant now starts its reply with a sentence or two saying that it will take a few minutes, and goes on in
+  the same turn without asking (`SAY IT FIRST WHEN IT WILL TAKE LONG`). Goes with an mcp change: a total is searched to the
+  end like a list or a count.
+- **That sentence is still there on coming back.** On a page whose skapi-js follows each question with its own poll (older
+  than 2.7.0), leaving the chat and opening it again emptied the bubble until the answer went on: the stream paints only
+  what is new. It now fills the new bubble with what it already wrote. With a newer skapi-js, bunnyquery.com included, the
+  text was already kept, after a reload too; all of it is checked now (site chat test `returns`).
+
 ## 1.32.0 (2026-12-29)
 
 - **Under an answer stand only the files it used.** The links were everything the search had returned, so files the answer

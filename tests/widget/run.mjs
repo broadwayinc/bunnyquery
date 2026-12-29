@@ -11,6 +11,10 @@ s.getConnectionInfo=async()=>({service:'svc1',owner:'own1',ai_agent:'claude#clau
 s.forwardRequest=async(f,o)=>{const u=String(o.url);if(/index-reset/.test(u)){if(o.data.probe){out.push('probe');return{recreate:true}}out.push(o.queue?'queued reset':'reset');return o.queue?{id:'r'}:{path:o.data.path,removed:1}}
  out.push((JSON.stringify(o.data).includes('storage path')?'index':'chat'));return{id:'x'+out.length,status:'pending',poll:(o)=>new Promise((done)=>{if(o&&o.onStream)window.turn={say:(e)=>o.onStream('event: '+e.type+'\\ndata: '+JSON.stringify(e)+'\\n\\n',++window.seq,'socket'),done}})}};window.seq=0;s.forwardRequestFinalize=async()=>({});s.forwardRequestStream=async()=>({chunks:[]});
 s.postRecord=async(f,c)=>{out.push('post '+String(c.unique_id||c.record_id).split('::')[0]);if(c.index&&c.index.name==='bq_upload')recs.unshift({...JSON.parse(JSON.stringify(c)),uploaded:Date.now(),user_id:'u1'});return{record_id:'r'}};s.deleteRecords=async c=>{out.push('delete '+String(c.unique_id).split('::')[0]);return'ok'};
+if(q.get('running')){const at=Date.now()-60000,id=(BigInt(at)*2000000n).toString(32).toUpperCase().padStart(13,'0')+':0000000000001',ev=[{type:'message_start',message:{role:'assistant',content:[]}},{type:'content_block_start',index:0,content_block:{type:'text',text:''}},{type:'content_block_delta',index:0,delta:{type:'text_delta',text:'This will take a few minutes. You can close the chat and come back.'}},{type:'content_block_stop',index:0},{type:'content_block_start',index:1,content_block:{type:'mcp_tool_use',id:'t1',name:'searchText',input:{}}}];
+ const hist=s.forwardRequestHistory,follow=(o)=>{const p=new Promise(()=>{setTimeout(()=>o&&o.onStream&&ev.forEach((e,i)=>o.onStream('event: '+e.type+'\\ndata: '+JSON.stringify(e)+'\\n\\n',i+1,'poll')),200)});p.stop=()=>{};return p};
+ s.forwardRequestHistory=async(p,o={})=>{const r=await hist(p,o);if(!p.status&&!o.fetchMore)r.list.unshift({id,created:at,updated:at,status:'running',stream:true,request_body:{messages:[{role:'user',content:'Add up every file'}]},poll:follow});return r};
+ s.forwardRequestStatus=async(l)=>({list:l.map(()=>({id,status:'running',stream:true}))});s.forwardRequestRead=async()=>({id,status:'running',stream:true});s.forwardRequestStream=(i,o)=>follow(o)}
 const real=s.util.request;s.util.request=async(u,d)=>{if(u==='get-signed-url'){if(d.request==='get-db'){out.push('url '+d.contentType);return{url:'x/y'}}if(d.check_existence)throw Object.assign(new Error('File already exists.'),{code:'EXISTS'});out.push('upload '+d.contentType);return{url:'http://w.test/store',fields:{}}}return real(u,d)};
 BunnyQuery.init(s,'c',{mcpBaseUrl:'http://w.test/mcp'})</script>`;
 const b = await chromium.launch({ executablePath: process.env.CHROME || process.env.HOME + '/.cache/ms-playwright/chromium-1140/chrome-linux/chrome' });
@@ -48,6 +52,15 @@ const T = {
         await say(start(2, { type: 'mcp_tool_result', tool_use_id: 't1', content: [] }), { type: 'content_block_stop', index: 2 }, start(3, { type: 'text', text: '' }), text(3, 'The total is 42.'), { type: 'content_block_stop', index: 3 }, { type: 'message_delta', delta: { stop_reason: 'end_turn' } }, { type: 'message_stop' }); await p.waitForTimeout(400);
         await p.evaluate(() => turn.done({ status: 'resolved', id: 'x1', in_queue: 0 })); await p.waitForTimeout(3500); const over = await look();
         return [/^This will/.test(working.text) && /Searching your files for "settlement"|Checking every page/.test(working.line) && working.moving && working.stop && writing.moving && /42/.test(over.text) && !over.line && !over.stop && !p.errs.length, { writing, working, over }, p.errs];
+    },
+    async 'a reload while the answer is being worked on: "this will take a few minutes" is still there'() {
+        const got = [];
+        for (const width of [900, 390]) {
+            // the turn as the server has it: running, its text so far in the chunk store
+            const p = await open('n=0&chats=1&lag=50&running=1', width); await p.waitForSelector('[data-row-key]'); await p.waitForFunction(() => /This will take/.test(document.querySelector('.bq-messages').innerText), null, { timeout: 8000 }).catch(() => {}); await p.waitForTimeout(1500);
+            got.push([await p.evaluate(() => { const b = [...document.querySelectorAll('.bq-message.is-assistant')].pop(), w = b.querySelector('.bq-working'); return { text: b.innerText.replace(/\s+/g, ' ').trim(), line: w ? w.querySelector('.bq-activity-text').innerText : '' }; }), p.errs.length]); await p.close();
+        }
+        return [got.every(([g, e]) => /^This will take a few minutes/.test(g.text) && g.line && !e), got, []];
     },
     async 'indexing is not in the chat, and nothing of it is read'() { const got = []; for (const q of ['n=5000&chats=2&lag=60', 'n=5000&chats=2&lag=60&who=u2', 'n=300&work=100&chats=2&lag=60']) { const p = await open(q); await p.waitForSelector('[data-row-key]'); await p.waitForTimeout(1200); const s = await seen(p); got.push([s.rows, s.messages, s.pages, s.atEnd, await p.evaluate(() => /index/i.test(document.querySelector('.bq-messages').innerText)), p.errs.length]); await p.close(); } return [got.every((g) => JSON.stringify(g) === '[4,4,0,true,false,0]'), got, []]; },
     async 'files sent earlier are one line each, where they were sent, that opens to their names'() {
