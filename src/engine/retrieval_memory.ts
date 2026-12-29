@@ -127,21 +127,28 @@ function pushFound(list: string[], value: unknown): void {
 	if (/\.[^./\s][^/]*$/.test(v) && !/^https?:/i.test(v)) list.push(v);
 }
 
+/** OpenAI hands results over with every Korean letter as an escape. */
+function unescaped(name: string): string {
+	return name.indexOf('\\') === -1 ? name : name.replace(/\\{1,4}u([0-9a-fA-F]{4})/g, function (_all, hex) { return String.fromCharCode(parseInt(hex, 16)); });
+}
+
 /** The files a tool's result names (a row's "reference": "src::<path>", "file": "<path>"),
  *  whatever the tool: an answer from rows names its file as one from a page does. */
 function readFound(found: FoundFiles, result: unknown, tool: string | undefined): void {
 	if (typeof result !== 'string') return;
+	var no: RegExpExecArray | null, none = /No file with that storage path exists[^"]{0,60}"src::((?:[^"\\\n]|\\{1,4}u[0-9a-fA-F]{4})+)/g;
+	while ((no = none.exec(result)) !== null) (found.absent || (found.absent = [])).push(unescaped(no[1]).trim());
 	// restoreFiles lists what is deleted until it says it restored something
 	if (tool === 'restoreFiles' && !/"restored\\{0,4}"\s*:/.test(result)) return;
-	var re = /src::([^"\\\n]+)|"(?:path|file|storage_path)\\{0,4}"\s{0,3}:\s{0,3}\\{0,4}"([^"\\\n]+)/g, m: RegExpExecArray | null;
+	var re = /src::((?:[^"\\\n]|\\{1,4}u[0-9a-fA-F]{4})+)|"(?:path|file|storage_path)\\{0,4}"\s{0,3}:\s{0,3}\\{0,4}"((?:[^"\\\n]|\\{1,4}u[0-9a-fA-F]{4})+)/g, m: RegExpExecArray | null;
 	var seen: Record<string, true> = Object.create(null);
 	while ((m = re.exec(result)) !== null) {
 		// a record may have a column called "file"
 		if (m[2] && tool === 'getRecords') continue;
 		if (seen[m[0]]) continue;
 		seen[m[0]] = true;
-		if (m[1]) pushFound(found.files, m[1]);
-		else pushFound(found.maybe || (found.maybe = []), m[2]);
+		if (m[1]) pushFound(found.files, unescaped(m[1]));
+		else pushFound(found.maybe || (found.maybe = []), unescaped(m[2]));
 	}
 }
 
@@ -274,7 +281,7 @@ function noteFromToolBlocks(body: any, found: FoundFiles): RetrievalNote | null 
 			} else if (type === 'mcp_tool_result' || type === 'tool_result') {
 				sawTool = true;
 				var name = typeof block.tool_use_id === 'string' ? callNames[block.tool_use_id] : undefined;
-				if (!block.is_error) readFound(found, claudeResultText(block), typeof block.tool_use_id === 'string' ? callNames[block.tool_use_id] : undefined);
+				readFound(found, claudeResultText(block), typeof block.tool_use_id === 'string' ? callNames[block.tool_use_id] : undefined);
 				if (!block.is_error && (name === undefined || name === 'searchText')) readHits(note, claudeResultText(block), found);
 			} else if (type === 'web_search_tool_result' || type === 'web_fetch_tool_result') {
 				sawTool = true;
@@ -294,7 +301,7 @@ function noteFromToolBlocks(body: any, found: FoundFiles): RetrievalNote | null 
 				sawTool = true;
 				pushUnique(note.tools, item.name);
 				readArguments(note, parseJsonLoose(item.arguments) || item.arguments, found);
-				if (!item.error) readFound(found, item.output, item.name);
+				readFound(found, item.output || (typeof item.error === 'string' ? item.error : ''), item.name);
 				if (!item.error && item.name === 'searchText') readHits(note, item.output, found);
 			} else if (kind.indexOf('web_search') === 0 || kind.indexOf('web_fetch') === 0) {
 				sawTool = true;

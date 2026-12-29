@@ -17,6 +17,8 @@ export type FoundFiles = {
 	hits: Array<{ path: string; page: number; sheet?: string }>;
 	/** Named under a "file" or "path" key: used only when no file of that name is known for sure. */
 	maybe?: string[];
+	/** Tried by the model, and answered with "no such file": never linked. */
+	absent?: string[];
 };
 
 /** At most this many files, and this many pages or sheets, are linked under one answer. */
@@ -328,6 +330,11 @@ export function filesNamedInAnswer(answer: string, found: FoundFiles): FoundFile
 			if (!shown[path]) { shown[path] = []; order.push(path); }
 			for (k = 0; k < hitsNamed[j].length; k++) if (shown[path].indexOf(hitsNamed[j][k]) === -1) shown[path].push(hitsNamed[j][k]);
 		}
+	}
+	if (found.absent && found.absent.length) {
+		var absent: Record<string, true> = Object.create(null);
+		for (i = 0; i < found.absent.length; i++) absent[found.absent[i].normalize('NFC')] = true;
+		order = order.filter(function (p) { return !absent[p.normalize('NFC')] || !!hitsOf[p]; });
 	}
 	for (i = 0; i < order.length && i < CITED_FILES_MAX; i++) {
 		var room = CITED_FILES_MAX - out.hits.length, list = shown[order[i]];

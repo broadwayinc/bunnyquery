@@ -436,8 +436,9 @@ the record's reference-linked children, so re-indexing **replaces** the file's
 knowledge rather than duplicating it. That includes the file's contents list and
 its search glossary. What search has learned about the file from people's
 questions and corrections is kept while the stored content is the one that was
-indexed ("reindex only", or the same file again) and removed when it was replaced
-by other content; the dialog says so.
+indexed ("reindex only") and removed when it was replaced by other content; the
+dialog says so. When someone other than the project's owner reindexes, the MCP
+server can keep other people's part only while it holds the owner's session.
 
 ### Files with the same content
 

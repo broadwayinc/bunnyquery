@@ -5623,7 +5623,7 @@ import {
                         h("p", { class: "bq-upload-error-heading", text: "already uploaded (same name and content)" }),
                         h("ul", { class: "bq-upload-error-files" },
                             duplicates.map(function (d) { return h("li", { text: d.label, translate: "no" }); })))));
-                body.push(h("p", { class: "bq-modal-desc", text: "To index the stored copies again, choose Reindex. What search has learned about this file from people's questions and corrections is kept, as long as the stored file has not changed since it was last indexed. To upload such files again instead, turn off \"Skip duplicate files\" in the bucket settings." }));
+                body.push(h("p", { class: "bq-modal-desc", text: "To index the stored copies again, choose Reindex. To upload such files again instead, turn off \"Skip duplicate files\" in the bucket settings." }));
                 reindexBtn = h("button", { class: "btn", type: "button", onclick: function () {
                     if (reindexing) return;
                     reindexing = true;
