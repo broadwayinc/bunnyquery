@@ -312,9 +312,15 @@ export function retrievalNoteFromText(text: string | null | undefined): Retrieva
 	// src::<token>, read exactly as classifyInlineLink reads it: the token runs to
 	// whitespace and normalizeTrailingInlineToken drops sentence punctuation and
 	// unmatched wrappers while keeping a balanced `(1)` inside the name.
-	var src = /src::(\S+)/g;
+	// A name with spaces is read to its closing mark (`src::2nd floor.pdf`), or else to its
+	// extension: cut at the space it was a link to a file that does not exist.
+	var src = /([`"'])src::([^`"'\n]+)\1|src::(\S+)((?: [^\n,;|()\[\]`"']*?\.[A-Za-z0-9]{1,8}(?![A-Za-z0-9.]))?)/g;
 	while ((m = src.exec(text)) !== null) {
-		pushUnique(note.files, normalizeStoredPathTarget(normalizeTrailingInlineToken(m[1])));
+		if (m[2]) { pushUnique(note.files, normalizeStoredPathTarget(m[2])); continue; }
+		if (m[4] && !/\.[^./]+$/.test(normalizeTrailingInlineToken(m[3]))) { pushUnique(note.files, normalizeStoredPathTarget(m[3] + m[4])); continue; }
+		// the name ended within the first word: read on right after it
+		src.lastIndex = m.index + 5 + m[3].length;
+		pushUnique(note.files, normalizeStoredPathTarget(normalizeTrailingInlineToken(m[3])));
 	}
 	return noteHasContent(note) ? note : null;
 }

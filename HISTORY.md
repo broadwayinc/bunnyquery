@@ -32,6 +32,10 @@ A few notes on how to read this:
   the answer names one. It is looked for in all results, not in the first 8. Earlier answers follow the same rule. Engine
   only (`cited_files.ts`, `note.cited`, `citationsFor`); the widget and bunnyquery.com draw what it gives. What the model is
   told about its earlier searches is unchanged.
+- **The assistant names every file it used, in a short answer too.** Asked for two sentences, Claude gave the rents of five
+  leases without a file name, which would have left the answer without links. The prompt now says that the files named are
+  the sources shown (`NAME THE FILES YOU USED`).
+- **A stored path with a space** ("src::2층 나래무역.pdf") was cut at the space and shown as a link to a file "2층".
 - **A link to a moment in a recording** ("[00:01:02](db:talk.mp4#t=62)") was repeated under the answer as a file named
   "talk.mp4#t=62". It is the recording now.
 

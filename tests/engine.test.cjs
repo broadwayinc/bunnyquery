@@ -70,6 +70,8 @@ test('under an answer stand only the files it names, with the page it names', ()
         ['x1.pdf (page 1), then page 9 of late.pdf', ['x1.pdf|x1.pdf p.1', 'late.pdf|late.pdf p.9']],
         ['more.pdf matches too, xx1.pdf does not exist', ['more.pdf|more.pdf']],
         ['[00:01:02](db:rec/talk.mp4#t=62)', ['rec/talk.mp4|talk.mp4']],
+        ['To delete: `2층 나래무역.pdf` (path: `src::2층 나래무역.pdf`)', ['2층 나래무역.pdf|2층 나래무역.pdf']],
+        ['Path: src::2층 나래무역.pdf is one, src::b.pdf and src::c.pdf are others.', ['2층 나래무역.pdf|2층 나래무역.pdf', 'b.pdf|b.pdf', 'c.pdf|c.pdf']],
         ['[a](db:n%20(1).pdf)', ['n (1).pdf|n (1).pdf']],
     ]) for (const body of [claude(text), openai(text)]) eq(E.citationsFor(E.extractRetrievalNote(body, text)).map((c) => c.path + '|' + c.label), want, text);
     // what the model is told about the turn stays all it read, and that is no "nothing was read"
@@ -81,6 +83,9 @@ test('an earlier question without an answer is not asked again', () => {
         const m = E.buildBoundedChatMessages({ platform, model: undefined, systemPrompt: 's', projectId: 'p', history: ['q1', 'q2', 'q3'].map((content) => ({ role: 'user', content })) }).messages;
         eq(m.map((x) => x.role[0]).join(''), 'uauau', platform);
     }
+});
+test('the assistant is told to name every file it used, in a short answer too', () => {
+    assert.match(E.buildChatSystemPrompt({ projectId: 'p', serviceName: 'B', canUpload: true, client: 'console' }), /NAME THE FILES YOU USED[^\n]*short answer/);
 });
 test('the assistant names no setting that is gone', () => {
     const p = E.buildChatSystemPrompt({ projectId: 'p', serviceName: 'B', canUpload: true, client: 'console' });
