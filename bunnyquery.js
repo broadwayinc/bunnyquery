@@ -1681,19 +1681,45 @@
       return String.fromCharCode(parseInt(hex, 16));
     });
   }
-  function readFound(found, result, tool) {
-    if (typeof result !== "string") return;
-    var no, none = /No file with that storage path exists[^"]{0,60}"src::((?:[^"\\\n]|\\{1,4}u[0-9a-fA-F]{4})+)/g;
-    while ((no = none.exec(result)) !== null) (found.absent || (found.absent = [])).push(unescaped(no[1]).trim());
-    if (tool === "restoreFiles" && !/"restored\\{0,4}"\s*:/.test(result)) return;
-    var re = /src::((?:[^"\\\n]|\\{1,4}u[0-9a-fA-F]{4})+)|"(?:path|file|storage_path)\\{0,4}"\s{0,3}:\s{0,3}\\{0,4}"((?:[^"\\\n]|\\{1,4}u[0-9a-fA-F]{4})+)/g, m;
+  function pathsAsked(args) {
+    if (!args || typeof args !== "object") return [];
+    return FILE_KEYS.map(function(k) {
+      return args[k];
+    }).concat([pathFromSrcId(args.reference), args.condition ? null : pathFromSrcId(args.unique_id)]).filter(function(p) {
+      return typeof p === "string" && !!p.trim();
+    }).map(function(p) {
+      return p.trim().replace(/^src::/, "");
+    });
+  }
+  function readFound(found, result, tool, args, failed) {
+    if (typeof result !== "string") result = "";
+    var text = result, asked = pathsAsked(args), i, m;
+    var gone = function(p) {
+      (found.absent || (found.absent = [])).push(p);
+    };
+    var there = function(p) {
+      if (found.absent) found.absent = found.absent.filter(function(a) {
+        return a !== p;
+      });
+    };
+    if (failed || text.indexOf("No file with that storage path exists") !== -1) {
+      for (i = 0; i < asked.length; i++) gone(asked[i]);
+      var none = /No file with that storage path exists[^"]{0,60}"src::((?:[^"\\\n]|\\{1,4}u[0-9a-fA-F]{4}){1,1200})/g;
+      while ((m = none.exec(text)) !== null) gone(unescaped(m[1]).trim());
+      return;
+    }
+    for (i = 0; i < asked.length; i++) there(asked[i]);
+    if (tool === "restoreFiles" && !/"restored\\{0,4}"\s*:/.test(text)) return;
+    var re = /src::((?:[^"\\\n]|\\{1,4}u[0-9a-fA-F]{4}){1,1200})|"(?:path|file|storage_path)\\{0,4}"\s{0,3}:\s{0,3}\\{0,4}"((?:[^"\\\n]|\\{1,4}u[0-9a-fA-F]{4}){1,1200})/g;
     var seen = /* @__PURE__ */ Object.create(null);
-    while ((m = re.exec(result)) !== null) {
+    while ((m = re.exec(text)) !== null) {
       if (m[2] && tool === "getRecords") continue;
       if (seen[m[0]]) continue;
       seen[m[0]] = true;
-      if (m[1]) pushFound(found.files, unescaped(m[1]));
-      else pushFound(found.maybe || (found.maybe = []), unescaped(m[2]));
+      if (m[1]) {
+        pushFound(found.files, unescaped(m[1]));
+        there(unescaped(m[1]).trim());
+      } else pushFound(found.maybe || (found.maybe = []), unescaped(m[2]));
     }
   }
   function pathFromSrcId(value) {
@@ -1789,7 +1815,7 @@
     var i;
     var content = body.content;
     if (Array.isArray(content)) {
-      var callNames = {};
+      var callNames = {}, callArgs = {};
       for (i = 0; i < content.length; i++) {
         var block = content[i];
         if (!block || typeof block !== "object") continue;
@@ -1797,7 +1823,10 @@
         if (type === "mcp_tool_use" || type === "tool_use") {
           sawTool = true;
           pushUnique(note.tools, block.name);
-          if (typeof block.id === "string" && typeof block.name === "string") callNames[block.id] = block.name;
+          if (typeof block.id === "string" && typeof block.name === "string") {
+            callNames[block.id] = block.name;
+            callArgs[block.id] = block.input;
+          }
           readArguments(note, block.input, found);
         } else if (type === "server_tool_use" || type === "web_search_tool_use") {
           sawTool = true;
@@ -1806,7 +1835,7 @@
         } else if (type === "mcp_tool_result" || type === "tool_result") {
           sawTool = true;
           var name = typeof block.tool_use_id === "string" ? callNames[block.tool_use_id] : void 0;
-          readFound(found, claudeResultText(block), typeof block.tool_use_id === "string" ? callNames[block.tool_use_id] : void 0);
+          readFound(found, claudeResultText(block), name, callArgs[String(block.tool_use_id)], !!block.is_error);
           if (!block.is_error && (name === void 0 || name === "searchText")) readHits(note, claudeResultText(block), found);
         } else if (type === "web_search_tool_result" || type === "web_fetch_tool_result") {
           sawTool = true;
@@ -1823,8 +1852,9 @@
         if (kind === "mcp_call" || kind === "function_call") {
           sawTool = true;
           pushUnique(note.tools, item.name);
-          readArguments(note, parseJsonLoose(item.arguments) || item.arguments, found);
-          readFound(found, item.output || (typeof item.error === "string" ? item.error : ""), item.name);
+          var given = parseJsonLoose(item.arguments) || item.arguments;
+          readArguments(note, given, found);
+          readFound(found, item.output || (typeof item.error === "string" ? item.error : ""), item.name, given, !!item.error);
           if (!item.error && item.name === "searchText") readHits(note, item.output, found);
         } else if (kind.indexOf("web_search") === 0 || kind.indexOf("web_fetch") === 0) {
           sawTool = true;
