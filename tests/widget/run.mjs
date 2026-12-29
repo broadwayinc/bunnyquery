@@ -58,9 +58,12 @@ const T = {
         for (const width of [900, 390]) {
             // the turn as the server has it: running, its text so far in the chunk store
             const p = await open('n=0&chats=1&lag=50&running=1', width); await p.waitForSelector('[data-row-key]'); await p.waitForFunction(() => /This will take/.test(document.querySelector('.bq-messages').innerText), null, { timeout: 8000 }).catch(() => {}); await p.waitForTimeout(1500);
-            got.push([await p.evaluate(() => { const b = [...document.querySelectorAll('.bq-message.is-assistant')].pop(), w = b.querySelector('.bq-working'); return { text: b.innerText.replace(/\s+/g, ' ').trim(), line: w ? w.querySelector('.bq-activity-text').innerText : '' }; }), p.errs.length]); await p.close();
+            got.push([await p.evaluate(() => { const b = [...document.querySelectorAll('.bq-message.is-assistant')].pop(), w = b.querySelector('.bq-working'); return { text: b.innerText.replace(/\s+/g, ' ').trim(), line: w ? w.querySelector('.bq-activity-text').innerText : '' }; }), p.errs.length]);
+            // ... and after another tab: in every frame, not gone and typed again
+            await p.evaluate(() => { window.torn = []; let v = 'visible'; Object.defineProperty(document, 'visibilityState', { get: () => v }); Object.defineProperty(document, 'hidden', { get: () => v === 'hidden' }); window.vis = (x) => { v = x; document.dispatchEvent(new Event('visibilitychange')); }; const f = () => { const b = [...document.querySelectorAll('.bq-message.is-assistant')].pop(), t = b ? b.innerText.replace(/\s+/g, ' ').trim() : ''; if (!/^This will take a few minutes. You can close the chat and come back./.test(t)) torn.push(t.slice(0, 40)); requestAnimationFrame(f); }; f(); vis('hidden'); });
+            await p.waitForTimeout(1500); await p.evaluate(() => vis('visible')); await p.waitForTimeout(2500); got.at(-1).push(await p.evaluate(() => [torn.length, torn[0]])); await p.close();
         }
-        return [got.every(([g, e]) => /^This will take a few minutes/.test(g.text) && g.line && !e), got, []];
+        return [got.every(([g, e, torn]) => /^This will take a few minutes/.test(g.text) && g.line && !e && !torn[0]), got, []];
     },
     async 'indexing is not in the chat, and nothing of it is read'() { const got = []; for (const q of ['n=5000&chats=2&lag=60', 'n=5000&chats=2&lag=60&who=u2', 'n=300&work=100&chats=2&lag=60']) { const p = await open(q); await p.waitForSelector('[data-row-key]'); await p.waitForTimeout(1200); const s = await seen(p); got.push([s.rows, s.messages, s.pages, s.atEnd, await p.evaluate(() => /index/i.test(document.querySelector('.bq-messages').innerText)), p.errs.length]); await p.close(); } return [got.every((g) => JSON.stringify(g) === '[4,4,0,true,false,0]'), got, []]; },
     async 'files sent earlier are one line each, where they were sent, that opens to their names'() {

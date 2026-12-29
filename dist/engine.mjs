@@ -2069,7 +2069,7 @@ These rules govern every claim about the project's data. They do not limit the A
 OLDER AND NEWER VERSIONS: files are kept, so an old contract, price list or report often stands beside the one that replaced it. When several files state the same thing (the same place AND the same party, the same item, the same period), answer from the one in force today by the dates written in it; if more than one is, from the latest uploaded ("uploaded" on a searchText hit). Never call a figure current from an older file while a newer one states another, and never drop a file for being older when it is about another party, item or period. Name the file you answered from with its date, mention the earlier figure in a few words when it differs, and say so when you cannot tell which one is current. When searchText says files are still being read (still_being_read), tell the user in one short sentence that the answer may be incomplete until they are done.
 WRONG ANSWER: when the user says an answer is wrong (or sends "This answer seems wrong. Please check it again against the documents."), re-read the pages you cited (for a sheet hit, the rows: by its row_id_prefix, never readFileContent on a sheet page) and search again, passing searchText "question" = the user's ORIGINAL question that the disputed answer answered, never the complaint message itself. Then do exactly one of: correct the answer only; correct the answer and call correctSearchLink (when it is among your tools); or keep the answer and quote the text that supports it. Call correctSearchLink only with the page and an exact quote that prove it, and never change data on the user's word alone.`;
   const accessGroupRule = `THIS PROJECT INDEXES AT access_group ${indexGroupLiteral}: pass access_group ${indexGroupLiteral} EXPLICITLY on EVERY query that names a table_name, whether it filters by index, by tag or by nothing: that one group answers fastest. Files can sit at other groups (uploaded before the setting changed, a folder with its own group, a file whose group was changed, or a numbered access level), so when a table query comes back empty, ask it again WITHOUT access_group before concluding there is nothing: the server then reads every access group of that table that this user may read. Reference is the exception: reference ALONE spans EVERY table and EVERY access group, so getRecords with reference "src::<the file's storage path>" is the one call that returns a whole file's records wherever the indexer put them; adding table_name narrows it to that table, and access_group WITHOUT table_name fails.`;
-  const longWorkRule = `SAY IT FIRST WHEN IT WILL TAKE LONG. When a request will take you more than about half a minute, START your reply with one or two short sentences, in the user's language, BEFORE your first tool call: that this will take a few minutes, what you are going to go through, and that they can close the chat and come back, the answer will be here. Then go on AT ONCE in the same turn: never ask whether to start, never wait for a reply, and never end your turn on that message; it is not the answer. It is long whenever the request needs any of these: a total, count, ranking or comparison over many files or a whole period ("total revenue so far", "\uC9C0\uAE08\uAE4C\uC9C0 \uCD1D \uC218\uC775"); a list of ALL files or matches; reading, checking or calculating everything again ("\uB2E4\uC2DC \uB2E4 \uC77D\uACE0 \uB2E4\uC2DC \uACC4\uC0B0\uD574\uC918"); reading a long document to the end; going through a whole folder or every file; a report or export of many rows; changing many records. When it only turns out while you work (the search says it is long, many files must be read), say it then, before your next tool call. Say it ONCE per question, and not at all for a quick one: one fact, one page, one short file.`;
+  const longWorkRule = `SAY IT FIRST WHEN IT WILL TAKE LONG. When a request will take you more than about half a minute, START your reply with one or two short sentences, in the user's language, BEFORE your first tool call: that this will take a few minutes, what you are going to go through, and that they can close the chat and come back, the answer will be here. Then go on AT ONCE in the same turn: never ask whether to start, never wait for a reply, and never end your turn on that message; it is not the answer. It is long whenever the request needs any of these: a total, count, ranking or comparison over many files or a whole period ("total revenue so far", "\uC9C0\uAE08\uAE4C\uC9C0 \uCD1D \uC218\uC775"); a list of ALL files or matches; reading, checking or calculating everything again ("\uB2E4\uC2DC \uB2E4 \uC77D\uACE0 \uB2E4\uC2DC \uACC4\uC0B0\uD574\uC918"); reading a long document to the end; going through a whole folder or every file; a report or export of many rows; changing many records. When it only turns out while you work (the search says it is long, many files must be read), say it then, before your next tool call. Say it ONCE per question, name no file in it (a file you name is shown as a source of the answer), and do not say it at all for a quick one: one fact, one page, one short file, or a total that a single queryGrid call on a file or folder you already know answers.`;
   let systemPrompt = `
 You are a dedicated assistant for the project ID: "${projectId}".
 Scope: Only answer questions about this project and its data. Do not answer questions about other projects or topics unrelated to this project. When the user refers to "my database", "my data", or "my files", treat those as references to this project's database and file storage. The ONE exception is BunnyQuery itself - what this app is, what it can do, and how to use it - which is always in scope: answer it from the "About BunnyQuery" section at the end of this prompt.
@@ -9760,7 +9760,10 @@ var _ChatSession = class _ChatSession {
       projectId,
       owner,
       parser: createSseParser(),
-      painted: "",
+      // A reader taken up again (a return stops each one and starts a fresh one, which
+      // reads the turn from its first byte) goes on from what the last one wrote: the
+      // same text is not typed a second time.
+      painted: this._keptTextOf(itemId, ownerKey),
       started: false,
       fed: false,
       ended: false,
@@ -9771,6 +9774,18 @@ var _ChatSession = class _ChatSession {
     };
     this.liveStreams[itemId] = st;
     return st;
+  }
+  _keptTextOf(itemId, ownerKey) {
+    var k = this._keptLiveText && this._keptLiveText[itemId];
+    return k && (ownerKey === void 0 || k.ownerKey === ownerKey) ? k.text : "";
+  }
+  /** What was written so far of a turn that still runs, whether its reader is attached or
+   *  was just stopped. '' for a settled turn, and for a chat other than `ownerKey`. */
+  _liveTextOf(itemId, ownerKey) {
+    if (!itemId || this._tomb()[itemId]) return "";
+    var st = this.liveStreams && this.liveStreams[itemId];
+    if (st && !st.ended) return ownerKey === void 0 || st.ownerKey === ownerKey ? st.painted : "";
+    return this._keptTextOf(itemId, ownerKey);
   }
   /** The chunk sink handed to skapi's poll. Raw relayed text, in order, never parsed
    *  here: the parser owns the grammar and this owns the pacing. */
@@ -9888,11 +9903,14 @@ var _ChatSession = class _ChatSession {
       }
     }
     if (this.liveStreams[st.id] === st) delete this.liveStreams[st.id];
+    if (finished) {
+      if (this._keptLiveText) delete this._keptLiveText[st.id];
+    } else if (first && st.painted && !this._tomb()[st.id]) (this._keptLiveText = this._keptLiveText || {})[st.id] = { ownerKey: st.ownerKey, text: st.painted };
     if (first && st.started) this._reportLiveStream(st, "end", st.parser.snapshot(), "");
     if (this.getHistoryCacheKey() !== st.ownerKey) return;
     var idx = this._liveTargetIndex(st.id);
     if (idx !== -1 && this.state.messages[idx] && this.state.messages[idx]._streaming) {
-      this.state.messages[idx]._streaming = false;
+      if (finished || !this.state.messages[idx].isPending) this.state.messages[idx]._streaming = false;
     }
   }
   /**
@@ -10119,10 +10137,12 @@ var _ChatSession = class _ChatSession {
         continue;
       }
       if (local && inc.role === "assistant" && inc.isPending && !tomb[id]) adoptLiveTextIntoRunningRow(inc, local);
-      var live = this.liveStreams && this.liveStreams[id];
-      if (live && !live.ended && live.painted && inc.role === "assistant" && inc.isPending && !inc.isBackgroundTask && !inc.content && !tomb[id] && (loadKey === void 0 || live.ownerKey === loadKey)) {
-        inc.content = live.painted;
-        inc._streaming = true;
+      if (inc.role === "assistant" && inc.isPending && !inc.isBackgroundTask && !inc.content) {
+        var had = this._liveTextOf(id, loadKey);
+        if (had) {
+          inc.content = had;
+          inc._streaming = true;
+        }
       }
     }
     for (var t = mapped.length - 1; t >= 0; t--) {
@@ -10758,6 +10778,7 @@ var _ChatSession = class _ChatSession {
   }
   _closeItem(itemId) {
     this._tomb()[itemId] = true;
+    if (this._keptLiveText) delete this._keptLiveText[itemId];
     delete this._openMap()[itemId];
     if (this._recChunks) delete this._recChunks[itemId];
   }
@@ -11061,6 +11082,11 @@ var _ChatSession = class _ChatSession {
     });
     if (!hasPlaceholder) {
       var placeholder = { role: "assistant", content: "", isPending: true, isPendingInProcess: true, _serverItemId: itemId };
+      var had = this._liveTextOf(itemId, this.getHistoryCacheKey());
+      if (had) {
+        placeholder.content = had;
+        placeholder._streaming = true;
+      }
       if (ex._ownerKey !== void 0) placeholder._ownerKey = ex._ownerKey;
       if (ex._useBgQueue) placeholder._useBgQueue = true;
       msgs.splice(idx + 1, 0, placeholder);
@@ -11515,6 +11541,12 @@ var _ChatSession = class _ChatSession {
   settleDeadStagedMessages(list) {
     if (!Array.isArray(list)) return list;
     var self = this;
+    var chatKey = this.getHistoryCacheKey();
+    list = list.map(function(m2) {
+      if (!m2 || m2.role !== "assistant" || !m2.isPending || m2.isBackgroundTask || m2.isError || !m2._serverItemId) return m2;
+      var had = self._liveTextOf(m2._serverItemId, chatKey);
+      return had && had.length > (m2.content || "").length ? Object.assign({}, m2, { content: had, _streaming: true }) : m2;
+    });
     var dead = false;
     for (var i = 0; i < list.length; i++) {
       var m = list[i];

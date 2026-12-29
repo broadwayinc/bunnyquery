@@ -32,10 +32,11 @@ A few notes on how to read this:
   steps. The assistant now starts its reply with a sentence or two saying that it will take a few minutes, and goes on in
   the same turn without asking (`SAY IT FIRST WHEN IT WILL TAKE LONG`). Goes with an mcp change: a total is searched to the
   end like a list or a count.
-- **That sentence is still there on coming back.** On a page whose skapi-js follows each question with its own poll (older
-  than 2.7.0), leaving the chat and opening it again emptied the bubble until the answer went on: the stream paints only
-  what is new. It now fills the new bubble with what it already wrote. With a newer skapi-js, bunnyquery.com included, the
-  text was already kept, after a reload too; all of it is checked now (site chat test `returns`).
+- **That sentence stays on screen on coming back.** Switching the browser tab, or leaving the chat page and opening it
+  again, emptied the bubble for a moment and then typed the same text once more (each return stops the turn's reader and
+  starts a new one from the first byte); on a page whose skapi-js follows each question with its own poll (older than 2.7.0)
+  it stayed empty until the answer went on. What was written is now kept with the turn, put into any bubble made anew for
+  it, and the new reader goes on after it. Checked frame by frame (site chat test `returns`).
 
 ## 1.32.0 (2026-12-29)
 

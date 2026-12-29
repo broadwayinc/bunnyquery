@@ -2064,7 +2064,10 @@ export class ChatSession {
 			projectId: projectId,
 			owner: owner,
 			parser: createSseParser(),
-			painted: '',
+			// A reader taken up again (a return stops each one and starts a fresh one, which
+			// reads the turn from its first byte) goes on from what the last one wrote: the
+			// same text is not typed a second time.
+			painted: this._keptTextOf(itemId, ownerKey),
 			started: false,
 			fed: false,
 			ended: false,
@@ -2075,6 +2078,23 @@ export class ChatSession {
 		};
 		this.liveStreams[itemId] = st;
 		return st;
+	}
+
+	/** What a stopped reader had written of a turn that still runs, by item id. */
+	private _keptLiveText?: { [itemId: string]: { ownerKey: string; text: string } };
+
+	private _keptTextOf(itemId: string, ownerKey: string | undefined): string {
+		var k = this._keptLiveText && this._keptLiveText[itemId];
+		return k && (ownerKey === undefined || k.ownerKey === ownerKey) ? k.text : '';
+	}
+
+	/** What was written so far of a turn that still runs, whether its reader is attached or
+	 *  was just stopped. '' for a settled turn, and for a chat other than `ownerKey`. */
+	private _liveTextOf(itemId: string, ownerKey: string | undefined): string {
+		if (!itemId || this._tomb()[itemId]) return '';
+		var st = this.liveStreams && this.liveStreams[itemId];
+		if (st && !st.ended) return ownerKey === undefined || st.ownerKey === ownerKey ? st.painted : '';
+		return this._keptTextOf(itemId, ownerKey);
 	}
 
 	/** The chunk sink handed to skapi's poll. Raw relayed text, in order, never parsed
@@ -2251,6 +2271,10 @@ export class ChatSession {
 			}
 		}
 		if (this.liveStreams[st.id] === st) delete this.liveStreams[st.id];
+		// Stopped, not over: the turn may still run, so its text is kept for the next reader
+		// and for a bubble made anew meanwhile (_adoptLocalAnswers).
+		if (finished) { if (this._keptLiveText) delete this._keptLiveText[st.id]; }
+		else if (first && st.painted && !this._tomb()[st.id]) (this._keptLiveText = this._keptLiveText || {})[st.id] = { ownerKey: st.ownerKey, text: st.painted };
 		// Told BEFORE the ownerKey check below, and only when a 'start' was reported:
 		// a host that drew a "thinking..." or "querying..." row off this stream has to
 		// learn it is over even when the reader has moved to another chat, and telling
@@ -2262,7 +2286,9 @@ export class ChatSession {
 		if (this.getHistoryCacheKey() !== st.ownerKey) return;
 		var idx = this._liveTargetIndex(st.id);
 		if (idx !== -1 && this.state.messages[idx] && this.state.messages[idx]._streaming) {
-			this.state.messages[idx]._streaming = false;
+			// Only stopped: the text stays on screen over its progress line. Without the mark
+			// the bubble is drawn as an empty "Thinking..." until the next reader's first text.
+			if (finished || !this.state.messages[idx].isPending) this.state.messages[idx]._streaming = false;
 		}
 	}
 
@@ -2603,10 +2629,11 @@ export class ChatSession {
 			// placeholder, and taking it blanked the answer until the next chunk.
 			if (local && inc.role === 'assistant' && inc.isPending && !tomb[id]) adoptLiveTextIntoRunningRow(inc, local);
 			// No local copy to take it from (the chat was left and opened again): the stream
-			// that is still being read has the text.
-			var live = this.liveStreams && this.liveStreams[id];
-			if (live && !live.ended && live.painted && inc.role === 'assistant' && inc.isPending && !inc.isBackgroundTask && !inc.content && !tomb[id] &&
-				(loadKey === undefined || live.ownerKey === loadKey)) { inc.content = live.painted; inc._streaming = true; }
+			// that is still being read has the text, or the one a return just stopped had it.
+			if (inc.role === 'assistant' && inc.isPending && !inc.isBackgroundTask && !inc.content) {
+				var had = this._liveTextOf(id, loadKey);
+				if (had) { inc.content = had; inc._streaming = true; }
+			}
 		}
 		// A STALE PAGE NEVER REOPENS A SETTLED ITEM. The status index a page is read from
 		// can lag the row, so a page fetched just after a turn settled can still show it
@@ -3452,6 +3479,7 @@ export class ChatSession {
 
 	private _closeItem(itemId: string): void {
 		this._tomb()[itemId] = true;
+		if (this._keptLiveText) delete this._keptLiveText[itemId];
 		delete this._openMap()[itemId];
 		if (this._recChunks) delete this._recChunks[itemId];
 	}
@@ -3779,6 +3807,8 @@ export class ChatSession {
 		var hasPlaceholder = msgs.some(function (m) { return !!m && m.role === 'assistant' && m._serverItemId === itemId && !!m.isPending; });
 		if (!hasPlaceholder) {
 			var placeholder: ChatMessage = { role: 'assistant', content: '', isPending: true, isPendingInProcess: true, _serverItemId: itemId };
+			var had = this._liveTextOf(itemId, this.getHistoryCacheKey());
+			if (had) { placeholder.content = had; placeholder._streaming = true; }
 			if (ex._ownerKey !== undefined) placeholder._ownerKey = ex._ownerKey;
 			if (ex._useBgQueue) placeholder._useBgQueue = true;
 			msgs.splice(idx + 1, 0, placeholder);
@@ -4247,6 +4277,15 @@ export class ChatSession {
 	settleDeadStagedMessages(list: ChatMessage[]): ChatMessage[] {
 		if (!Array.isArray(list)) return list;
 		var self = this;
+		// Both clients restore a chat's cached list through here. The cache was written when
+		// the turn was sent: what the answer wrote since is put into its bubble, or a chat
+		// opened again showed the question with an empty "Thinking..." until its page came.
+		var chatKey = this.getHistoryCacheKey();
+		list = list.map(function (m) {
+			if (!m || m.role !== 'assistant' || !m.isPending || m.isBackgroundTask || m.isError || !m._serverItemId) return m;
+			var had = self._liveTextOf(m._serverItemId, chatKey);
+			return had && had.length > (m.content || '').length ? Object.assign({}, m, { content: had, _streaming: true }) : m;
+		});
 		var dead = false;
 		for (var i = 0; i < list.length; i++) {
 			var m = list[i];

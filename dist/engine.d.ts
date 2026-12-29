@@ -6269,6 +6269,12 @@ declare class ChatSession {
      * to. The live read stays only as the fallback for a caller with nothing pinned.
      */
     private _beginLiveStream;
+    /** What a stopped reader had written of a turn that still runs, by item id. */
+    private _keptLiveText?;
+    private _keptTextOf;
+    /** What was written so far of a turn that still runs, whether its reader is attached or
+     *  was just stopped. '' for a settled turn, and for a chat other than `ownerKey`. */
+    private _liveTextOf;
     /** The chunk sink handed to skapi's poll. Raw relayed text, in order, never parsed
      *  here: the parser owns the grammar and this owns the pacing. */
     private _feedLiveStream;
