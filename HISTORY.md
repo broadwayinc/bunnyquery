@@ -31,16 +31,18 @@ A few notes on how to read this:
   worked for up to 5 minutes without a word: only the search of every page said so (mcp), and these waits are many small
   steps. The assistant now starts its reply with a sentence or two saying that it will take a few minutes, and goes on in
   the same turn without asking (`SAY IT FIRST WHEN IT WILL TAKE LONG`). Goes with an mcp change: a total
-  over several files is searched to the end like a list or a count.
+  over several files is searched to the end like a list or a count. And it does not give up on a total because no column
+  is called what the user called it: it takes the columns that mean it and says which.
 - **That sentence stays on screen on coming back.** Switching the browser tab, or leaving the chat page and opening it
   again, emptied the bubble for a moment and then typed the same text once more (each return stops the turn's reader and
   starts a new one from the first byte); on a page whose skapi-js follows each question with its own poll (older than 2.7.0)
   it stayed empty until the answer went on. What was written is now kept with the turn, put into any bubble made anew for
   it, and the new reader goes on after it. Checked frame by frame (site chat test `returns`).
-- **Reading an unchanged file again keeps what search learned about it.** A Reindex, or the same file uploaded again, no
-  longer removes the learned search of that file; other content does, and so does deleting it. Done by the MCP server
-  (`/internal/index-reset`); the dialogs of the widget and bunnyquery.com say so now. `OVERWRITE_QUESTION.learned` has new
+- **Reading an unchanged file again keeps what search learned about it.** A Reindex no longer removes the
+  learned search of that file; other content does, and so does deleting it. Done by the MCP server
+  (`/internal/index-reset`); the dialogs of bunnyquery.com say so now. `OVERWRITE_QUESTION.learned` has new
   words.
+- **No link to a file that was not found**, and an answer from rows links its file with OpenAI too when the name is Korean.
 
 ## 1.32.0 (2026-12-29)
 

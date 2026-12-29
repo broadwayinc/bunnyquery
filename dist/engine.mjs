@@ -1740,6 +1740,13 @@ function filesNamedInAnswer(answer, found) {
       for (k = 0; k < hitsNamed[j].length; k++) if (shown[path].indexOf(hitsNamed[j][k]) === -1) shown[path].push(hitsNamed[j][k]);
     }
   }
+  if (found.absent && found.absent.length) {
+    var absent = /* @__PURE__ */ Object.create(null);
+    for (i = 0; i < found.absent.length; i++) absent[found.absent[i].normalize("NFC")] = true;
+    order = order.filter(function(p) {
+      return !absent[p.normalize("NFC")] || !!hitsOf[p];
+    });
+  }
   for (i = 0; i < order.length && i < CITED_FILES_MAX; i++) {
     var room = CITED_FILES_MAX - out.hits.length, list = shown[order[i]];
     if (list.length && room > 0) out.hits = out.hits.concat(list.slice(0, room));
@@ -1792,17 +1799,24 @@ function pushFound(list, value) {
   var v = value.trim();
   if (/\.[^./\s][^/]*$/.test(v) && !/^https?:/i.test(v)) list.push(v);
 }
+function unescaped(name) {
+  return name.indexOf("\\") === -1 ? name : name.replace(/\\{1,4}u([0-9a-fA-F]{4})/g, function(_all, hex) {
+    return String.fromCharCode(parseInt(hex, 16));
+  });
+}
 function readFound(found, result, tool) {
   if (typeof result !== "string") return;
+  var no, none = /No file with that storage path exists[^"]{0,60}"src::((?:[^"\\\n]|\\{1,4}u[0-9a-fA-F]{4})+)/g;
+  while ((no = none.exec(result)) !== null) (found.absent || (found.absent = [])).push(unescaped(no[1]).trim());
   if (tool === "restoreFiles" && !/"restored\\{0,4}"\s*:/.test(result)) return;
-  var re = /src::([^"\\\n]+)|"(?:path|file|storage_path)\\{0,4}"\s{0,3}:\s{0,3}\\{0,4}"([^"\\\n]+)/g, m;
+  var re = /src::((?:[^"\\\n]|\\{1,4}u[0-9a-fA-F]{4})+)|"(?:path|file|storage_path)\\{0,4}"\s{0,3}:\s{0,3}\\{0,4}"((?:[^"\\\n]|\\{1,4}u[0-9a-fA-F]{4})+)/g, m;
   var seen = /* @__PURE__ */ Object.create(null);
   while ((m = re.exec(result)) !== null) {
     if (m[2] && tool === "getRecords") continue;
     if (seen[m[0]]) continue;
     seen[m[0]] = true;
-    if (m[1]) pushFound(found.files, m[1]);
-    else pushFound(found.maybe || (found.maybe = []), m[2]);
+    if (m[1]) pushFound(found.files, unescaped(m[1]));
+    else pushFound(found.maybe || (found.maybe = []), unescaped(m[2]));
   }
 }
 function pathFromSrcId(value) {
@@ -1915,7 +1929,7 @@ function noteFromToolBlocks(body, found) {
       } else if (type === "mcp_tool_result" || type === "tool_result") {
         sawTool = true;
         var name = typeof block.tool_use_id === "string" ? callNames[block.tool_use_id] : void 0;
-        if (!block.is_error) readFound(found, claudeResultText(block), typeof block.tool_use_id === "string" ? callNames[block.tool_use_id] : void 0);
+        readFound(found, claudeResultText(block), typeof block.tool_use_id === "string" ? callNames[block.tool_use_id] : void 0);
         if (!block.is_error && (name === void 0 || name === "searchText")) readHits(note, claudeResultText(block), found);
       } else if (type === "web_search_tool_result" || type === "web_fetch_tool_result") {
         sawTool = true;
@@ -1933,7 +1947,7 @@ function noteFromToolBlocks(body, found) {
         sawTool = true;
         pushUnique(note.tools, item.name);
         readArguments(note, parseJsonLoose(item.arguments) || item.arguments, found);
-        if (!item.error) readFound(found, item.output, item.name);
+        readFound(found, item.output || (typeof item.error === "string" ? item.error : ""), item.name);
         if (!item.error && item.name === "searchText") readHits(note, item.output, found);
       } else if (kind.indexOf("web_search") === 0 || kind.indexOf("web_fetch") === 0) {
         sawTool = true;
@@ -2069,7 +2083,7 @@ These rules govern every claim about the project's data. They do not limit the A
 OLDER AND NEWER VERSIONS: files are kept, so an old contract, price list or report often stands beside the one that replaced it. When several files state the same thing (the same place AND the same party, the same item, the same period), answer from the one in force today by the dates written in it; if more than one is, from the latest uploaded ("uploaded" on a searchText hit). Never call a figure current from an older file while a newer one states another, and never drop a file for being older when it is about another party, item or period. Name the file you answered from with its date, mention the earlier figure in a few words when it differs, and say so when you cannot tell which one is current. When searchText says files are still being read (still_being_read), tell the user in one short sentence that the answer may be incomplete until they are done.
 WRONG ANSWER: when the user says an answer is wrong (or sends "This answer seems wrong. Please check it again against the documents."), re-read the pages you cited (for a sheet hit, the rows: by its row_id_prefix, never readFileContent on a sheet page) and search again, passing searchText "question" = the user's ORIGINAL question that the disputed answer answered, never the complaint message itself. Then do exactly one of: correct the answer only; correct the answer and call correctSearchLink (when it is among your tools); or keep the answer and quote the text that supports it. Call correctSearchLink only with the page and an exact quote that prove it, and never change data on the user's word alone.`;
   const accessGroupRule = `THIS PROJECT INDEXES AT access_group ${indexGroupLiteral}: pass access_group ${indexGroupLiteral} EXPLICITLY on EVERY query that names a table_name, whether it filters by index, by tag or by nothing: that one group answers fastest. Files can sit at other groups (uploaded before the setting changed, a folder with its own group, a file whose group was changed, or a numbered access level), so when a table query comes back empty, ask it again WITHOUT access_group before concluding there is nothing: the server then reads every access group of that table that this user may read. Reference is the exception: reference ALONE spans EVERY table and EVERY access group, so getRecords with reference "src::<the file's storage path>" is the one call that returns a whole file's records wherever the indexer put them; adding table_name narrows it to that table, and access_group WITHOUT table_name fails.`;
-  const longWorkRule = `SAY IT FIRST WHEN IT WILL TAKE LONG. When a request will take you more than about half a minute, START your reply with one or two short sentences, in the user's language, BEFORE your first tool call: that this will take a few minutes, what you are going to go through, and that they can close the chat and come back, the answer will be here. Then go on AT ONCE in the same turn: never ask whether to start, never wait for a reply, and never end your turn on that message; it is not the answer. It is long whenever the request needs any of these: a total, count, ranking or comparison over many files or a whole period ("total revenue so far", "\uC9C0\uAE08\uAE4C\uC9C0 \uCD1D \uC218\uC775"); a list of ALL files or matches; reading, checking or calculating everything again ("\uB2E4\uC2DC \uB2E4 \uC77D\uACE0 \uB2E4\uC2DC \uACC4\uC0B0\uD574\uC918"); reading a long document to the end; going through a whole folder or every file; a report or export of many rows; changing many records. When it only turns out while you work (the search says it is long, many files must be read), say it then, before your next tool call. Say it ONCE per question, name no file in it (a file you name is shown as a source of the answer), and do not say it at all for a quick one: one fact, one page, one short file, or a total that a single queryGrid call on a file or folder you already know answers.`;
+  const longWorkRule = `SAY IT FIRST WHEN IT WILL TAKE LONG. When a request will take you more than about half a minute, START your reply with one or two short sentences, in the user's language, BEFORE your first tool call: that this will take a few minutes, what you are going to go through, and that they can close the chat and come back, the answer will be here. Then go on AT ONCE in the same turn: never ask whether to start, never wait for a reply, and never end your turn on that message; it is not the answer. Work until you have the answer: a total is not "could not be calculated" because no column or sheet carries the user's word. Money stands under other names (for "\uC720\uD1B5\uC218\uC775": \uC815\uC0B0\uAE08\uC561, \uC9C0\uAE09\uC561, \uB9E4\uCD9C, Amount, Net Revenue): look at the column names of the files found, take the ones that mean it, calculate (queryGrid when it is among your tools), and say in the answer which files and columns you used. It is long whenever the request needs any of these: a total, count, ranking or comparison over many files or a whole period ("total revenue so far", "\uC9C0\uAE08\uAE4C\uC9C0 \uCD1D \uC218\uC775"); a list of ALL files or matches; reading, checking or calculating everything again ("\uB2E4\uC2DC \uB2E4 \uC77D\uACE0 \uB2E4\uC2DC \uACC4\uC0B0\uD574\uC918"); reading a long document to the end; going through a whole folder or every file; a report or export of many rows; changing many records. When it only turns out while you work (the search says it is long, many files must be read), say it then, before your next tool call. Say it ONCE per question, name no file in it (a file you name is shown as a source of the answer), and do not say it at all for a quick one: one fact, one page, one short file, or a total that a single queryGrid call on a file or folder you already know answers.`;
   let systemPrompt = `
 You are a dedicated assistant for the project ID: "${projectId}".
 Scope: Only answer questions about this project and its data. Do not answer questions about other projects or topics unrelated to this project. When the user refers to "my database", "my data", or "my files", treat those as references to this project's database and file storage. The ONE exception is BunnyQuery itself - what this app is, what it can do, and how to use it - which is always in scope: answer it from the "About BunnyQuery" section at the end of this prompt.
@@ -6857,7 +6871,7 @@ async function describeStoredCopy(skapi, service, storagePath, linkOf) {
 var OVERWRITE_QUESTION = {
   title: "File already exists",
   hint: "Replacing it removes the old file and everything read from it. To keep both, upload the new file under another name.",
-  learned: "Replacing it also removes what search has learned about this file from people\u2019s questions and corrections. Reading the old file again keeps it.",
+  learned: "Replacing it also removes what search has learned about this file from people\u2019s questions and corrections.",
   show: "Show file",
   skip: "Keep the old file",
   reindex: "Read the old file again",
