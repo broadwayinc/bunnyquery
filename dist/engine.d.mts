@@ -1203,6 +1203,8 @@ type FoundFiles = {
     maybe?: string[];
     /** Tried by the model, and answered with "no such file": never linked. */
     absent?: string[];
+    /** Read or returned by a call that worked: never absent, whatever failed on it besides. */
+    read?: string[];
 };
 
 /**

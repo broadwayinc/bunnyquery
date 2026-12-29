@@ -19,6 +19,8 @@ export type FoundFiles = {
 	maybe?: string[];
 	/** Tried by the model, and answered with "no such file": never linked. */
 	absent?: string[];
+	/** Read or returned by a call that worked: never absent, whatever failed on it besides. */
+	read?: string[];
 };
 
 /** At most this many files, and this many pages or sheets, are linked under one answer. */
@@ -334,6 +336,7 @@ export function filesNamedInAnswer(answer: string, found: FoundFiles): FoundFile
 	if (found.absent && found.absent.length) {
 		var absent: Record<string, true> = Object.create(null);
 		for (i = 0; i < found.absent.length; i++) absent[found.absent[i].normalize('NFC')] = true;
+		for (i = 0; found.read && i < found.read.length; i++) delete absent[found.read[i].normalize('NFC')];
 		order = order.filter(function (p) { return !absent[p.normalize('NFC')] || !!hitsOf[p]; });
 	}
 	for (i = 0; i < order.length && i < CITED_FILES_MAX; i++) {

@@ -1745,6 +1745,7 @@ function filesNamedInAnswer(answer, found) {
   if (found.absent && found.absent.length) {
     var absent = /* @__PURE__ */ Object.create(null);
     for (i = 0; i < found.absent.length; i++) absent[found.absent[i].normalize("NFC")] = true;
+    for (i = 0; found.read && i < found.read.length; i++) delete absent[found.read[i].normalize("NFC")];
     order = order.filter(function(p) {
       return !absent[p.normalize("NFC")] || !!hitsOf[p];
     });
@@ -1823,11 +1824,15 @@ function readFound(found, result, tool, args, failed) {
     (found.absent || (found.absent = [])).push(p);
   };
   var there = function(p) {
-    if (found.absent) found.absent = found.absent.filter(function(a) {
-      return a !== p;
-    });
+    (found.read || (found.read = [])).push(p);
   };
+  if (tool === "queryGrid" && text.indexOf("No indexed spreadsheet matches") !== -1) failed = true;
   if (failed || text.indexOf("No file with that storage path exists") !== -1) {
+    if (args && Array.isArray(args.files)) asked = asked.concat(args.files.filter(function(f) {
+      return typeof f === "string";
+    }).map(function(f) {
+      return f.trim().replace(/^(src::|db:)/, "");
+    }));
     for (i = 0; i < asked.length; i++) gone(asked[i]);
     var none = /No file with that storage path exists[^"]{0,60}"src::((?:[^"\\\n]|\\{1,4}u[0-9a-fA-F]{4}){1,1200})/g;
     while ((m = none.exec(text)) !== null) gone(unescaped(m[1]).trim());
@@ -1844,7 +1849,10 @@ function readFound(found, result, tool, args, failed) {
     if (m[1]) {
       pushFound(found.files, unescaped(m[1]));
       there(unescaped(m[1]).trim());
-    } else pushFound(found.maybe || (found.maybe = []), unescaped(m[2]));
+    } else {
+      pushFound(found.maybe || (found.maybe = []), unescaped(m[2]));
+      there(unescaped(m[2]).trim());
+    }
   }
 }
 function pathFromSrcId(value) {

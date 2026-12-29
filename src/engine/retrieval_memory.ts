@@ -147,10 +147,14 @@ function readFound(found: FoundFiles, result: unknown, tool: string | undefined,
 	if (typeof result !== 'string') result = '';
 	var text = result as string, asked = pathsAsked(args), i: number, m: RegExpExecArray | null;
 	var gone = function (p: string): void { (found.absent || (found.absent = [])).push(p); };
-	var there = function (p: string): void { if (found.absent) found.absent = found.absent.filter(function (a) { return a !== p; }); };
+	// Read well once, a file is a source whatever fails on it before or after: the next part
+	// timing out, a second calculation with a wrong column.
+	var there = function (p: string): void { (found.read || (found.read = [])).push(p); };
+	if (tool === 'queryGrid' && text.indexOf('No indexed spreadsheet matches') !== -1) failed = true;
 	if (failed || text.indexOf('No file with that storage path exists') !== -1) {
 		// The call found no such file, or failed: what it asked for is no source. An error may name
 		// other files too (a refused write): none of them was read.
+		if (args && Array.isArray(args.files)) asked = asked.concat(args.files.filter(function (f: any) { return typeof f === 'string'; }).map(function (f: string) { return f.trim().replace(/^(src::|db:)/, ''); }));
 		for (i = 0; i < asked.length; i++) gone(asked[i]);
 		var none = /No file with that storage path exists[^"]{0,60}"src::((?:[^"\\\n]|\\{1,4}u[0-9a-fA-F]{4}){1,1200})/g;
 		while ((m = none.exec(text)) !== null) gone(unescaped(m[1]).trim());
@@ -167,7 +171,7 @@ function readFound(found: FoundFiles, result: unknown, tool: string | undefined,
 		if (seen[m[0]]) continue;
 		seen[m[0]] = true;
 		if (m[1]) { pushFound(found.files, unescaped(m[1])); there(unescaped(m[1]).trim()); }
-		else pushFound(found.maybe || (found.maybe = []), unescaped(m[2]));
+		else { pushFound(found.maybe || (found.maybe = []), unescaped(m[2])); there(unescaped(m[2]).trim()); }
 	}
 }
 
