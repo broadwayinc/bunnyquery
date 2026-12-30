@@ -12,6 +12,7 @@ if [ -d "$site/tests/pages" ]; then
   run "site: Files page" "$site/tests/pages/serve.sh" files 4762 "" "$bq/dist/engine.mjs"
   [ -f "$site/tests/pages/files/search.mjs" ] && RUN=search run "site: Files page, search and folder details" "$site/tests/pages/serve.sh" files 4764 "" "$bq/dist/engine.mjs"
   [ -f "$site/tests/pages/files/stick.mjs" ] && RUN=stick run "site: Files page, the open folder stays in view" "$site/tests/pages/serve.sh" files 4765 "" "$bq/dist/engine.mjs"
+  [ -d "$site/tests/pages/email" ] && run "site: Email page" "$site/tests/pages/serve.sh" email 4766 "" "$bq/dist/engine.mjs"
   [ -d "$site/tests/pages/news" ] && run "site: new-answer dot" "$site/tests/pages/serve.sh" news 4763 "" "$bq/dist/engine.mjs"
 fi
 [ -f "$sdk/tests/paging.cjs" ] && run "skapi-js: lists" node "$sdk/tests/paging.cjs"
