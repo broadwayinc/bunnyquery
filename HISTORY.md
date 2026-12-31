@@ -25,6 +25,12 @@ A few notes on how to read this:
 
 ---
 
+## Not published yet
+
+- MCP server only, live without a new version: **"is there a ...?" in a large bucket ends at the first search that finds
+  it.** It had gone on through all 14,900 pages for 6 minutes with the file as its first hit: the reply gave two opposite
+  rules. Tags are asked at once, and a file is no longer opened for one word in the name of its folder.
+
 ## 1.33.1 (2026-12-31)
 
 - **The assistant sends synonyms and translations with its first search**, instead of one search after another ("임대차 만료",
