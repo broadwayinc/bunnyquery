@@ -5,8 +5,8 @@ Changes to the widget (`bunnyquery.js` / `bunnyquery.css`) and the chat engine
 
 A few notes on how to read this:
 
-- **Published vs built.** The source tree is at **1.33.0**. The latest version on npm
-  when this was written is 1.33.0. Versions that never reached npm on their own: 1.6.1, 1.6.3 and 1.6.4 (their changes shipped inside 1.6.2
+- **Published vs built.** The source tree is at **1.33.1**. The latest version on npm
+  when this was written is 1.33.1. Versions that never reached npm on their own: 1.6.1, 1.6.3 and 1.6.4 (their changes shipped inside 1.6.2
   and 1.7.0) and the source bumps 1.8.7, 1.9.2, 1.9.12, 1.12.0, 1.14.0-beta.0 and
   1.15.0-beta.0. Two numbers were skipped outright and exist nowhere: 1.10.9 and 1.15.3.
 - **Gap between 1.8.0 and 1.10.0.** Versions 1.8.1 to 1.9.12 shipped without
@@ -24,6 +24,13 @@ A few notes on how to read this:
   and the dashboard's `bunnyquery` dependency is bumped.
 
 ---
+
+## 1.33.1 (2026-12-31)
+
+- **The assistant sends synonyms and translations with its first search**, instead of one search after another ("임대차 만료",
+  then "계약기간", then "lease expiry"): the prompt says so. Goes with the MCP server of the same day, which searches a
+  bucket of up to 6 MB of text whole and at once. A question over 238 pages had taken 13 searches and 3 minutes.
+- **What is said in recordings is found by searchText**: the prompt no longer says that it is not. Prompt only.
 
 ## 1.33.0 (2026-12-29)
 
