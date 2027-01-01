@@ -34,6 +34,8 @@ A few notes on how to read this:
   time instead of one after another, 12,700 pages in 31 s instead of 171 s. When the quick look does not answer, the
   assistant says so, says how many pages it goes through and how long that takes, and goes on without asking.
 - The prompt says the same as the MCP server: no question to the user between the quick look and the whole search.
+- **What is found is told at once** (MCP server, live): "what is there about X?" gives the facts of the first search with
+  their files, then says that the search goes on, and adds what each further step brings. Before, only a notice came first.
 
 ## 1.33.1 (2026-12-31)
 
