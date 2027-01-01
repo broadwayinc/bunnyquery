@@ -9,6 +9,7 @@ run "engine" node "$bq/tests/engine.test.cjs"
 run "widget" node "$bq/tests/widget/run.mjs"
 if [ -d "$site/tests/pages" ]; then
   run "site: chat" "$site/tests/pages/serve.sh" chat 4761 "" "$bq/dist/engine.mjs"
+  [ -f "$site/tests/pages/chat/keyboard.mjs" ] && RUN=keyboard run "site: the phone keyboard covers no text box" "$site/tests/pages/serve.sh" chat 4767 "" "$bq/dist/engine.mjs"
   run "site: Files page" "$site/tests/pages/serve.sh" files 4762 "" "$bq/dist/engine.mjs"
   [ -f "$site/tests/pages/files/search.mjs" ] && RUN=search run "site: Files page, search and folder details" "$site/tests/pages/serve.sh" files 4764 "" "$bq/dist/engine.mjs"
   [ -f "$site/tests/pages/files/stick.mjs" ] && RUN=stick run "site: Files page, the open folder stays in view" "$site/tests/pages/serve.sh" files 4765 "" "$bq/dist/engine.mjs"
