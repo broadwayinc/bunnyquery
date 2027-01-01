@@ -30,6 +30,10 @@ A few notes on how to read this:
 - MCP server only, live without a new version: **"is there a ...?" in a large bucket ends at the first search that finds
   it.** It had gone on through all 14,900 pages for 6 minutes with the file as its first hit: the reply gave two opposite
   rules. Tags are asked at once, and a file is no longer opened for one word in the name of its folder.
+- **A search of every page is about five times as fast, and is announced with its time** (MCP server, live): 8 requests at a
+  time instead of one after another, 12,700 pages in 31 s instead of 171 s. When the quick look does not answer, the
+  assistant says so, says how many pages it goes through and how long that takes, and goes on without asking.
+- The prompt says the same as the MCP server: no question to the user between the quick look and the whole search.
 
 ## 1.33.1 (2026-12-31)
 
