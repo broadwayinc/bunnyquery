@@ -149,6 +149,7 @@ import {
     // The sentence under a waiting turn ("Searching your files for ..."). Worded in
     // the engine so this widget and agent.vue say the same thing.
     chatActivityLine,
+    stopResponseLabel,
     extractLastUserTextFromRequest,
     mapHistoryListToMessages,
     isTurnSubmitting,
@@ -4535,12 +4536,12 @@ import {
         return text;
     }
 
-    // The × of a turn being answered, and what went wrong with the last click on it.
+    // "Stop response" under the line of a turn being answered, and what went wrong with the last click on it.
     function appendStopWait(row, msg, idx) {
         var waitDisabled = !session.canCancelPendingReply(msg);
         var stopWaitBtn = h("button", {
-            class: "bq-cancel-wait-btn" + (waitDisabled ? " is-disabled" : ""),
-            type: "button", title: "Stop waiting for this reply", "aria-label": "Stop waiting for this reply", html: "&times;",
+            class: "bq-stop-btn" + (waitDisabled ? " is-disabled" : ""),
+            type: "button", "aria-disabled": waitDisabled ? "true" : null, text: stopResponseLabel(msg, activityLang()),
         });
         if (!waitDisabled) {
             var sent = false;
@@ -5120,8 +5121,12 @@ import {
         markOwnScroll();
         chatScrollAnchor.preserve(function () {
             var newEl = buildMessageEl(CS.messages[idx], idx);
+            // "Stop response" reached with the keyboard stays reached while the text grows.
+            var onStop = document.activeElement && oldEl.contains(document.activeElement) && document.activeElement.classList.contains("bq-stop-btn");
             oldEl.parentNode.replaceChild(newEl, oldEl);
             CS.messageEls[idx] = newEl;
+            var stopEl = onStop ? newEl.querySelector(".bq-stop-btn") : null;
+            if (stopEl) stopEl.focus({ preventScroll: true });
             // INSIDE the bracket, for the same reason as renderMessages: preserve()
             // measures the moment this callback returns, and a freshly built bubble's
             // previews are src-less (0px) until hydration gives them one back.

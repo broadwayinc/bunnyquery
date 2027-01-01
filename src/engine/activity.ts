@@ -159,6 +159,8 @@ var T = {
 		working_on: ['Working on it', 'Going through your data', 'Still working on it', 'Checking the details'],
 		still: 'Still working on it',
 		working: 'Working',
+		stop: 'Stop response',
+		stopping: 'Stopping...',
 	},
 	ko: {
 		thinking: ['질문을 읽는 중', '어디를 찾아볼지 생각하는 중', '검색 방법을 정하는 중', '아직 생각하는 중, 잠시만 기다려 주세요', '가장 좋은 방법을 찾는 중', '데이터를 살펴볼 준비를 하는 중'],
@@ -167,6 +169,8 @@ var T = {
 		working_on: ['작업하는 중', '데이터를 살펴보는 중', '아직 작업 중', '자세한 내용을 확인하는 중'],
 		still: '아직 작업 중',
 		working: '작업 중',
+		stop: '응답 중지',
+		stopping: '중지하는 중...',
 	},
 };
 
@@ -270,4 +274,9 @@ export function chatActivityLine(msg: any, now?: number, lang?: string): string 
 	}
 	if (act.step === 'between') return pick(T[L].between, elapsed);
 	return pick(toolLines(act.tool || '', act.input, L), elapsed);
+}
+
+/** The text of the button under the progress line that stops the reply (cancelPendingReply). */
+export function stopResponseLabel(msg: any, lang?: string): string {
+	return T[langOf(lang)][msg && msg._cancelling ? 'stopping' : 'stop'];
 }

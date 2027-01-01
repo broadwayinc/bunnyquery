@@ -1994,7 +1994,7 @@ KEEP WHAT THE DATA SAYS APART FROM WHAT YOU WORKED OUT. A total you computed, a 
 NAME THE FILES YOU USED. The files your answer names are the ones the user gets as its sources, and no others are shown. So every answer that takes a fact from files names each of them by its full file name with the extension, or links it, also when the user asks for a short answer or for a number of sentences (then put the names in parentheses after the fact, or on one last line). A tenant, a floor, a title or "the contract" is not a file name. In a list or a table, name the file of every row. Only when one statement rests on more than eight files (a total over many), name the most important ones and say how many there are in all. Do not name a file as a source when you took nothing from it.
 These rules govern every claim about the project's data. They do not limit the About BunnyQuery section (answer product questions from it), a greeting, or text the user explicitly asks you to write.`;
     const webRule = webAccess ? `WEB ACCESS IS ON for this project: when the user asks for something that is not in the project's data, you may search the web for it, but every such fact must be marked as coming from the web (name the site, as a link to the page it came from), kept apart from what the project's data says, and never used to fill in or complete a document's content or a record. This is the one exception to the four sources named above.` : `This chat has no web tool: the web is never a source here.`;
-    const documentRules = `DOCUMENTS (a contract, a report, a manual, a letter, any uploaded file the user asks about the content of): when the user NAMED a file (its file name; a document title, a quote or a code they mention is NOT a file name: searchText finds those inside the files), first find its storage path by its "src::" record (see WHERE INDEXED CONTENT LIVES) using the name the user used, then find the page with searchText and that path. A spreadsheet's sheets are page text too: a hit names its sheet and rows, and the row itself is a record (its unique_id is the hit's row_id_prefix plus the row number); a spreadsheet indexed before 2026-11-25 has no page text, so read its rows instead (readFileContent, or its records). When they did not name a file, your FIRST call is searchText without a path: no table list, no file lookup before it. Never list or look up files (getUniqueId on "src::") to find out whether a document, quote or title exists before searching: searchText's hits name the file, and a search that finds nothing says what it could not cover. Either way follow searchText's description to the end, including asking the user once, after quick results, before it searches all files. QUOTE THE EXACT TEXT it returned and CITE THE FILE AND THE PAGE ("report.pdf, page 7"), or for a hit with "sheet" THE FILE AND THE SHEET ("quote.xlsx, sheet \uCD1D\uAD04"), never a sheet page's number; never present a paraphrase as a quote. A file with no page text is read with readFileContent instead and cited by its file name. In a long file (a manual, a book), when a search of the whole file gives too many hits or none that fit, call getFileOutline and search the chapter that fits with searchText page_from and page_to. When the user asks about the content of the documents, pass searchText "question": that question in the user's own words, without names or personal details that are not about the documents. Leave "question" out for anything else.
+    const documentRules = `DOCUMENTS (a contract, a report, a manual, a letter, any uploaded file the user asks about the content of): when the user NAMED a file (its file name; a document title, a quote or a code they mention is NOT a file name: searchText finds those inside the files), first find its storage path by its "src::" record (see WHERE INDEXED CONTENT LIVES) using the name the user used, then find the page with searchText and that path. A spreadsheet's sheets are page text too: a hit names its sheet and rows, and the row itself is a record (its unique_id is the hit's row_id_prefix plus the row number); a spreadsheet indexed before 2026-11-25 has no page text, so read its rows instead (readFileContent, or its records). When they did not name a file, your FIRST call is searchText without a path: no table list, no file lookup before it. Never list or look up files (getUniqueId on "src::") to find out whether a document, quote or title exists before searching: searchText's hits name the file, and a search that finds nothing says what it could not cover. Either way follow searchText's description to the end, and when the quick look does not answer, say so and go on through all files without asking. QUOTE THE EXACT TEXT it returned and CITE THE FILE AND THE PAGE ("report.pdf, page 7"), or for a hit with "sheet" THE FILE AND THE SHEET ("quote.xlsx, sheet \uCD1D\uAD04"), never a sheet page's number; never present a paraphrase as a quote. A file with no page text is read with readFileContent instead and cited by its file name. In a long file (a manual, a book), when a search of the whole file gives too many hits or none that fit, call getFileOutline and search the chapter that fits with searchText page_from and page_to. When the user asks about the content of the documents, pass searchText "question": that question in the user's own words, without names or personal details that are not about the documents. Leave "question" out for anything else.
 OLDER AND NEWER VERSIONS: files are kept, so an old contract, price list or report often stands beside the one that replaced it. When several files state the same thing (the same place AND the same party, the same item, the same period), answer from the one in force today by the dates written in it; if more than one is, from the latest uploaded ("uploaded" on a searchText hit). Never call a figure current from an older file while a newer one states another, and never drop a file for being older when it is about another party, item or period. Name the file you answered from with its date, mention the earlier figure in a few words when it differs, and say so when you cannot tell which one is current. When searchText says files are still being read (still_being_read), tell the user in one short sentence that the answer may be incomplete until they are done.
 WRONG ANSWER: when the user says an answer is wrong (or sends "This answer seems wrong. Please check it again against the documents."), re-read the pages you cited (for a sheet hit, the rows: by its row_id_prefix, never readFileContent on a sheet page) and search again, passing searchText "question" = the user's ORIGINAL question that the disputed answer answered, never the complaint message itself. Then do exactly one of: correct the answer only; correct the answer and call correctSearchLink (when it is among your tools); or keep the answer and quote the text that supports it. Call correctSearchLink only with the page and an exact quote that prove it, and never change data on the user's word alone.`;
     const accessGroupRule = `THIS PROJECT INDEXES AT access_group ${indexGroupLiteral}: pass access_group ${indexGroupLiteral} EXPLICITLY on EVERY query that names a table_name, whether it filters by index, by tag or by nothing: that one group answers fastest. Files can sit at other groups (uploaded before the setting changed, a folder with its own group, a file whose group was changed, or a numbered access level), so when a table query comes back empty, ask it again WITHOUT access_group before concluding there is nothing: the server then reads every access group of that table that this user may read. Reference is the exception: reference ALONE spans EVERY table and EVERY access group, so getRecords with reference "src::<the file's storage path>" is the one call that returns a whole file's records wherever the indexer put them; adding table_name narrows it to that table, and access_group WITHOUT table_name fails.`;
@@ -6606,7 +6606,9 @@ Extracted content of attached office files (read inline below; do NOT fetch thei
       writing: ["Writing the answer"],
       working_on: ["Working on it", "Going through your data", "Still working on it", "Checking the details"],
       still: "Still working on it",
-      working: "Working"
+      working: "Working",
+      stop: "Stop response",
+      stopping: "Stopping..."
     },
     ko: {
       thinking: ["\uC9C8\uBB38\uC744 \uC77D\uB294 \uC911", "\uC5B4\uB514\uB97C \uCC3E\uC544\uBCFC\uC9C0 \uC0DD\uAC01\uD558\uB294 \uC911", "\uAC80\uC0C9 \uBC29\uBC95\uC744 \uC815\uD558\uB294 \uC911", "\uC544\uC9C1 \uC0DD\uAC01\uD558\uB294 \uC911, \uC7A0\uC2DC\uB9CC \uAE30\uB2E4\uB824 \uC8FC\uC138\uC694", "\uAC00\uC7A5 \uC88B\uC740 \uBC29\uBC95\uC744 \uCC3E\uB294 \uC911", "\uB370\uC774\uD130\uB97C \uC0B4\uD3B4\uBCFC \uC900\uBE44\uB97C \uD558\uB294 \uC911"],
@@ -6614,7 +6616,9 @@ Extracted content of attached office files (read inline below; do NOT fetch thei
       writing: ["\uB2F5\uBCC0\uC744 \uC791\uC131\uD558\uB294 \uC911"],
       working_on: ["\uC791\uC5C5\uD558\uB294 \uC911", "\uB370\uC774\uD130\uB97C \uC0B4\uD3B4\uBCF4\uB294 \uC911", "\uC544\uC9C1 \uC791\uC5C5 \uC911", "\uC790\uC138\uD55C \uB0B4\uC6A9\uC744 \uD655\uC778\uD558\uB294 \uC911"],
       still: "\uC544\uC9C1 \uC791\uC5C5 \uC911",
-      working: "\uC791\uC5C5 \uC911"
+      working: "\uC791\uC5C5 \uC911",
+      stop: "\uC751\uB2F5 \uC911\uC9C0",
+      stopping: "\uC911\uC9C0\uD558\uB294 \uC911..."
     }
   };
   function toolLines(tool, i, lang) {
@@ -6717,6 +6721,9 @@ Extracted content of attached office files (read inline below; do NOT fetch thei
     }
     if (act.step === "between") return pick(T[L].between, elapsed);
     return pick(toolLines(act.tool || "", act.input, L), elapsed);
+  }
+  function stopResponseLabel(msg, lang) {
+    return T[langOf(lang)][msg && msg._cancelling ? "stopping" : "stop"];
   }
 
   // src/engine/scroll_anchor.ts
@@ -15801,7 +15808,7 @@ Extracted content of attached office files (read inline below; do NOT fetch thei
   (function() {
     var MCP_PROD = "https://mcp.skapi.com";
     var MCP_DEV = "https://mcp-dev.broadwayinc.computer";
-    var BQ_VERSION = "1.33.1" ;
+    var BQ_VERSION = "1.33.2" ;
     var BG_INDEXING_QUEUE_SUFFIX2 = "-bg";
     var ATTACHMENT_URL_EXPIRES_SECONDS = 600;
     var GOOGLE_AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth";
@@ -19738,11 +19745,10 @@ Extracted content of attached office files (read inline below; do NOT fetch thei
     function appendStopWait(row, msg, idx) {
       var waitDisabled = !session.canCancelPendingReply(msg);
       var stopWaitBtn = h("button", {
-        class: "bq-cancel-wait-btn" + (waitDisabled ? " is-disabled" : ""),
+        class: "bq-stop-btn" + (waitDisabled ? " is-disabled" : ""),
         type: "button",
-        title: "Stop waiting for this reply",
-        "aria-label": "Stop waiting for this reply",
-        html: "&times;"
+        "aria-disabled": waitDisabled ? "true" : null,
+        text: stopResponseLabel(msg, activityLang())
       });
       if (!waitDisabled) {
         var sent = false;
@@ -20191,8 +20197,11 @@ Extracted content of attached office files (read inline below; do NOT fetch thei
       markOwnScroll();
       chatScrollAnchor.preserve(function() {
         var newEl = buildMessageEl(CS.messages[idx], idx);
+        var onStop = document.activeElement && oldEl.contains(document.activeElement) && document.activeElement.classList.contains("bq-stop-btn");
         oldEl.parentNode.replaceChild(newEl, oldEl);
         CS.messageEls[idx] = newEl;
+        var stopEl = onStop ? newEl.querySelector(".bq-stop-btn") : null;
+        if (stopEl) stopEl.focus({ preventScroll: true });
         hydrateMessageImagePreviews();
       });
     }

@@ -5,8 +5,8 @@ Changes to the widget (`bunnyquery.js` / `bunnyquery.css`) and the chat engine
 
 A few notes on how to read this:
 
-- **Published vs built.** The source tree is at **1.33.1**. The latest version on npm
-  when this was written is 1.33.1. Versions that never reached npm on their own: 1.6.1, 1.6.3 and 1.6.4 (their changes shipped inside 1.6.2
+- **Published vs built.** The source tree is at **1.33.2**. The latest version on npm
+  when this was written is 1.33.2. Versions that never reached npm on their own: 1.6.1, 1.6.3 and 1.6.4 (their changes shipped inside 1.6.2
   and 1.7.0) and the source bumps 1.8.7, 1.9.2, 1.9.12, 1.12.0, 1.14.0-beta.0 and
   1.15.0-beta.0. Two numbers were skipped outright and exist nowhere: 1.10.9 and 1.15.3.
 - **Gap between 1.8.0 and 1.10.0.** Versions 1.8.1 to 1.9.12 shipped without
@@ -25,8 +25,11 @@ A few notes on how to read this:
 
 ---
 
-## Not published yet
+## 1.33.2 (2027-01-01)
 
+- **"Stop response", a button with its name on it, in place of the small ×.** It stands under the line that says what is being
+  done, from the first moment until the answer is finished, in the widget and on bunnyquery.com; Korean browsers read
+  "응답 중지". Pressed, it says "Stopping...". Engine: `stopResponseLabel`. A page's own button styles do not repaint it.
 - MCP server only, live without a new version: **"is there a ...?" in a large bucket ends at the first search that finds
   it.** It had gone on through all 14,900 pages for 6 minutes with the file as its first hit: the reply gave two opposite
   rules. Tags are asked at once, and a file is no longer opened for one word in the name of its folder.

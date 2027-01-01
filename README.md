@@ -69,11 +69,11 @@ release-by-release changelog is [HISTORY.md](HISTORY.md).
   send are a single line where they were sent ("3 files uploaded") that opens to
   their names, and a question sent with them is answered once they are read. How
   each file is doing, its steps, and Stop are on the Files page of bunnyquery.com.
-- **Stop waiting**: a reply that is taking too long can be given up on. The
-  "Thinking" bubble carries a small x that cancels the running request on the
-  server, marks the question as cancelled, and lets the next message go out
+- **Stop response**: a reply can be stopped at any moment. Under the line that
+  says what is being done stands a "Stop response" button (Korean: "응답 중지")
+  that cancels the running request on the server, marks the question as cancelled, and lets the next message go out
   at once instead of queueing behind it. A message still waiting in the queue
-  has the same control on its own bubble.
+  has a small x on its own bubble.
 - **Attachment parser plugins**: register a client-side parser so the widget
   extracts text in the browser from formats the model can't otherwise read, and
   indexes it directly. See [Attachment parser plugins](#attachment-parser-plugins).
@@ -744,7 +744,8 @@ widget rather than approximately:
   bubble, as a `span.bq-activity-text` next to
   the `.bq-loader`, which `chat.css` draws as a pulsing dot in front of the sentence. A turn that does not stream shows the thinking sentences,
   timed from when the bubble was first drawn.
-- **`ChatSession.cancelPendingReply(msg, idx)`** is the "stop waiting" control:
+- **`ChatSession.cancelPendingReply(msg, idx)`** is the "Stop response" control
+  (`stopResponseLabel(msg, lang?)` gives its words):
   handed the pending assistant bubble, it cancels the running request on the
   server, marks the question cancelled and promotes the next queued message.
   `cancelQueuedMessage` does the same for a message still in the queue.

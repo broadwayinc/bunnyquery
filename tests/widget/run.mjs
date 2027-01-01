@@ -18,21 +18,21 @@ if(q.get('running')){const at=Date.now()-60000,id=(BigInt(at)*2000000n).toString
 const real=s.util.request;s.util.request=async(u,d)=>{if(u==='get-signed-url'){if(d.request==='get-db'){out.push('url '+d.contentType);return{url:'x/y'}}if(d.check_existence)throw Object.assign(new Error('File already exists.'),{code:'EXISTS'});out.push('upload '+d.contentType);return{url:'http://w.test/store',fields:{}}}return real(u,d)};
 BunnyQuery.init(s,'c',{mcpBaseUrl:'http://w.test/mcp'})</script>`;
 const b = await chromium.launch({ executablePath: process.env.CHROME || process.env.HOME + '/.cache/ms-playwright/chromium-1140/chrome-linux/chrome' });
-const open = async (q, width = 900) => {
-    const p = await b.newPage({ viewport: { width, height: 800 } }); p.errs = [];
+const open = async (q, width = 900, ctx = null) => {
+    const p = ctx ? await ctx.newPage() : await b.newPage({ viewport: { width, height: 800 } }); p.errs = [];
     p.on('pageerror', (e) => p.errs.push(String(e).slice(0, 200)));
     await p.route('**/*', (r) => { const u = new URL(r.request().url()); if (u.hostname !== 'w.test') return r.abort(); if (files[u.pathname]) return r.fulfill({ body: files[u.pathname], contentType: u.pathname.endsWith('css') ? 'text/css' : 'text/javascript' }); if (u.pathname === '/') return r.fulfill({ body: html, contentType: 'text/html' }); return r.fulfill({ status: u.pathname === '/store' ? 200 : 404, body: '{}' }); });
     await p.goto('http://w.test/?' + q); return p;
 };
 const seen = (p) => p.evaluate(() => { const x = document.querySelector('.bq-messages'); const k = [...x.querySelectorAll('[data-row-key]')]; return { rows: k.length, messages: k.filter((e) => /(question|answer) \d/.test(e.innerText)).length, atEnd: Math.round(x.scrollHeight - x.scrollTop - x.clientHeight) < 5, pages: calls.filter((c) => c.k === 'page').length }; });
 const T = {
-    async 'the × stops the answer while its text is being typed, once, with a mouse and with a finger'() {
+    async 'Stop response stops the answer while its text is being typed, once, with a mouse and with a finger'() {
         const got = [];
         for (const touch of [false, false, false, true, true]) {
             const p = await open('n=0&chats=1&lag=50', touch ? 390 : 900); await p.waitForSelector('[data-row-key]'); await p.waitForTimeout(400);
             await p.evaluate(() => { window.cancels = 0; FK.skapi.cancelForwardRequest = async () => { cancels++; return { removed: false }; }; });
             await p.locator('textarea').first().fill('Add up'); await p.keyboard.press('Enter'); await p.waitForFunction(() => window.turn); await p.waitForTimeout(400);
-            const gap = () => p.evaluate(() => { const x = [...document.querySelectorAll('.bq-cancel-wait-btn')].pop(); return Math.round(x.getBoundingClientRect().left - x.parentNode.querySelector('.bq-activity-text').getBoundingClientRect().right); }); const g0 = await gap();
+            const gap = () => p.evaluate(() => { const x = [...document.querySelectorAll('.bq-stop-btn')].pop(), r = x.getBoundingClientRect(), l = x.parentNode.querySelector('.bq-activity-text').getBoundingClientRect(); return [x.innerText, r.top >= l.bottom, r.height >= 32, Math.round(r.left - x.parentNode.querySelector('.bq-loader').getBoundingClientRect().left), Math.round(r.top - l.bottom)].join(); }); const g0 = await gap();
             await p.evaluate(() => { turn.say({ type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } }); turn.say({ type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'word and '.repeat(110) } }); }); await p.waitForTimeout(700);
             const g1 = await gap(); const len = await p.evaluate(() => document.querySelector('.bq-working').parentNode.innerText.length);
             // pressed in the page itself, where the button is at that moment: the row moves down as the text grows
@@ -44,7 +44,7 @@ const T = {
     async 'a turn that says "this will take a while" and works on keeps its progress line'() {
         const p = await open('n=0&chats=1&lag=50', +process.env.WIDTH || 900); await p.waitForSelector('[data-row-key]'); await p.waitForTimeout(600);
         await p.locator('textarea').first().fill('Add up every file'); await p.keyboard.press('Enter'); await p.waitForFunction(() => window.turn);
-        const say = (...l) => p.evaluate((l) => l.forEach((e) => turn.say(e)), l), look = () => p.evaluate(() => { const b = [...document.querySelectorAll('.bq-message.is-assistant')].pop(), w = b.querySelector('.bq-working'), d = w && w.querySelector('.bq-loader'); return { text: b.innerText.replace(/\s+/g, ' ').trim(), line: w ? w.querySelector('.bq-activity-text').innerText : '', moving: !!d && getComputedStyle(d).animationName === 'bq-pulse' && d.offsetWidth > 5, stop: !!b.querySelector('.bq-cancel-wait-btn') }; });
+        const say = (...l) => p.evaluate((l) => l.forEach((e) => turn.say(e)), l), look = () => p.evaluate(() => { const b = [...document.querySelectorAll('.bq-message.is-assistant')].pop(), w = b.querySelector('.bq-working'), d = w && w.querySelector('.bq-loader'); return { text: b.innerText.replace(/\s+/g, ' ').trim(), line: w ? w.querySelector('.bq-activity-text').innerText : '', moving: !!d && getComputedStyle(d).animationName === 'bq-pulse' && d.offsetWidth > 5, stop: !!b.querySelector('.bq-stop-btn') }; });
         const start = (index, content_block) => ({ type: 'content_block_start', index, content_block }), text = (index, text) => ({ type: 'content_block_delta', index, delta: { type: 'text_delta', text } });
         await say({ type: 'message_start', message: { role: 'assistant', content: [] } }, start(0, { type: 'text', text: '' }), text(0, 'This will take a while. Let me go through every file.')); await p.waitForTimeout(3500); const writing = await look();
         await say({ type: 'content_block_stop', index: 0 }, start(1, { type: 'mcp_tool_use', id: 't1', name: 'searchText', input: {} }), { type: 'content_block_delta', index: 1, delta: { type: 'input_json_delta', partial_json: '{"query":"settlement"}' } }, { type: 'content_block_stop', index: 1 }); await p.waitForTimeout(2200); const working = await look();
@@ -52,6 +52,27 @@ const T = {
         await say(start(2, { type: 'mcp_tool_result', tool_use_id: 't1', content: [] }), { type: 'content_block_stop', index: 2 }, start(3, { type: 'text', text: '' }), text(3, 'The total is 42.'), { type: 'content_block_stop', index: 3 }, { type: 'message_delta', delta: { stop_reason: 'end_turn' } }, { type: 'message_stop' }); await p.waitForTimeout(400);
         await p.evaluate(() => turn.done({ status: 'resolved', id: 'x1', in_queue: 0 })); await p.waitForTimeout(3500); const over = await look();
         return [/^This will/.test(working.text) && /Searching your files for "settlement"|Checking every page/.test(working.line) && working.moving && working.stop && writing.moving && /42/.test(over.text) && !over.line && !over.stop && !p.errs.length, { writing, working, over }, p.errs];
+    },
+    async 'the button that stops the reply has its name on it, under the line, in English and Korean, wide and narrow'() {
+        const got = [], errs = [];
+        for (const [lang, width] of [['en-US', 900], ['ko-KR', 390]]) {
+            const ctx = await b.newContext({ locale: lang, viewport: { width, height: 800 } }), p = await open('n=0&chats=1&lag=50', width, ctx); await p.waitForSelector('[data-row-key]'); await p.waitForTimeout(500);
+            await p.evaluate(() => { window.cancels = 0; FK.skapi.cancelForwardRequest = () => { cancels++; return new Promise((ok) => { window.letGo = () => ok({ removed: true }); }); }; const st = document.createElement('style'); st.textContent = 'button:hover{background:#0069d9;transform:translateY(-1px)}'; document.head.appendChild(st); });
+            await p.locator('textarea').first().fill(lang === 'ko-KR' ? '매출을 모두 더해줘' : 'Add up every file'); await p.keyboard.press('Enter'); await p.waitForFunction(() => window.turn); await p.waitForTimeout(700);
+            const look = () => p.evaluate(() => { const x = document.querySelectorAll('.bq-stop-btn'); if (x.length !== 1) return x.length; const r = x[0].getBoundingClientRect(), l = x[0].parentNode.querySelector('.bq-activity-text').getBoundingClientRect(), m = document.querySelector('.bq-messages').getBoundingClientRect(); return [x[0].innerText.trim(), r.top >= l.bottom, r.right <= m.right, document.querySelectorAll('.bq-cancel-wait-btn').length].join(); });
+            const thinking = await look(); if (process.env.SHOTS) await p.screenshot({ path: `${process.env.SHOTS}/widget-${lang}-${width}-thinking.png` });
+            await p.evaluate((t) => { turn.say({ type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } }); turn.say({ type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: t } }); }, lang === 'ko-KR' ? '현재 자료에서 라온테크는 501호 임차인으로 나옵니다. 나머지 자료도 검색하겠습니다. 약 2분 걸립니다.' : 'Raon Tech rents unit 501. I am going on through all files, about 2 minutes.'); await p.waitForTimeout(3500);
+            const text = await look(); if (process.env.SHOTS) await p.screenshot({ path: `${process.env.SHOTS}/widget-${lang}-${width}-text.png` });
+            await p.locator('.bq-stop-btn').focus(); await p.evaluate(() => turn.say({ type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: ' More.' } })); await p.waitForTimeout(400);
+            const kept = await p.evaluate(() => document.activeElement.className.includes('bq-stop-btn')); await p.locator('.bq-stop-btn').hover(); const own = await p.evaluate(() => { const c = getComputedStyle(document.querySelector('.bq-stop-btn')); return c.transform === 'none' && c.backgroundColor !== 'rgb(0, 105, 217)'; });
+            await p.locator('.bq-stop-btn').click(); await p.waitForTimeout(600); const stopping = await look();
+            // what the eye gets: every opacity from the button up
+            const seen = await p.evaluate(() => { let o = 1; for (let e = document.querySelector('.bq-stop-btn'); e; e = e.parentElement) o *= +getComputedStyle(e).opacity; return o >= 0.7; }); if (process.env.SHOTS) await p.screenshot({ path: `${process.env.SHOTS}/widget-${lang}-${width}-stopping.png` });
+            await p.evaluate(() => letGo && letGo()); await p.waitForTimeout(600);
+            got.push([thinking, text, stopping, await look(), [kept, own, seen, await p.evaluate(() => cancels)].join()]); errs.push(...p.errs); await ctx.close();
+        }
+        const want = (a, z) => [a + ',true,true,0', a + ',true,true,0', z + ',true,true,0', 0, 'true,true,true,1'];
+        return [JSON.stringify(got) === JSON.stringify([want('Stop response', 'Stopping...'), want('응답 중지', '중지하는 중...')]), got, errs];
     },
     async 'a reload while the answer is being worked on: "this will take a few minutes" is still there'() {
         const got = [];
